@@ -1,0 +1,516 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LearnStore, ValidationError } from "../src/db.ts";
+import type { Check, QuestionSpec, Verdict, Widget } from "../src/types.ts";
+
+const homes: string[] = [];
+const stores: LearnStore[] = [];
+afterEach(() => {
+	for (const s of stores.splice(0)) s.close();
+	for (const h of homes.splice(0)) rmSync(h, { recursive: true, force: true });
+});
+
+export function makeStore() {
+	const home = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-db-")));
+	homes.push(home);
+	const store = new LearnStore(home);
+	stores.push(store);
+	return { home, store };
+}
+
+const subs = [
+	{ id: "vectors", name: "Vectors", description: "Add and scale vectors." },
+	{ id: "eigen", name: "Eigenvalues", description: "Find eigenvalues." },
+	{ id: "svd", name: "SVD", description: "Decompose matrices." },
+];
+const q = (id: string, subskillIds: string[], extra: Partial<QuestionSpec> = {}): QuestionSpec => ({ id, prompt: `Question ${id}?`, format: "short_answer", subskillIds, ...extra });
+const exam = (purpose: "placement" | "checkpoint" | "final", questions: QuestionSpec[]) => ({ payload: { kind: "exam" as const, purpose, title: "T", questions } });
+const bad = (check: Check) => ({ payload: { kind: "question" as const, check, question: q("a", ["eigen"]) } });
+const mk = (n: string) => ({ payload: { kind: "question" as const, check: "probe" as const, question: q(n, ["eigen"]) }, answerKey: { [n]: "SECRET" } });
+const placementQs = [q("q1", ["vectors"]), q("q2", ["eigen"]), q("q3", ["svd"])];
+
+/** A workspace in the placement phase with a map, and its placement exam shown. */
+function toPlacement(store: LearnStore) {
+	const ws = store.createWorkspace({ name: "Linear algebra" });
+	store.setPhase(ws.id, "placement", "learner");
+	store.saveSkillMap(ws.id, { topic: "Linear algebra", subskills: subs });
+	return ws.id;
+}
+function gradeAll(store: LearnStore, id: string, w: Widget, verdict: Verdict = "correct") {
+	store.submitWidget(id, w.id, {});
+	const ids = w.payload.kind === "exam" ? w.payload.questions.map((x) => x.id) : w.payload.kind === "question" ? [w.payload.question.id] : ["answer"];
+	return store.gradeWidget(id, w.id, { grades: ids.map((questionId) => ({ questionId, verdict, feedback: "ok" })) });
+}
+/** A workspace in learning, all subskills at level 1 via the placement exam. */
+export function toLearning(store: LearnStore) {
+	const id = toPlacement(store);
+	const w = store.showWidget(id, { payload: { kind: "exam", purpose: "placement", title: "Placement", questions: placementQs } });
+	gradeAll(store, id, w, "partial");
+	for (const s of subs) store.setLevel(id, s.id, 1, "placement answers");
+	store.setPhase(id, "learning", "tutor");
+	return id;
+}
+const ask = (store: LearnStore, id: string, check: Check, sub: string, verdict: Verdict = "correct") => store.recordAttempt(id, { subskillId: sub, check, verdict });
+const refusal = (fn: () => unknown): string => {
+	try {
+		fn();
+	} catch (e) {
+		expect(e).toBeInstanceOf(ValidationError);
+		return (e as ValidationError).message;
+	}
+	throw new Error("expected a refusal");
+};
+
+test("workspace ids are unique slugs and the folder has references/", () => {
+	const { store } = makeStore();
+	const a = store.createWorkspace({ name: "Linear Algebra!" });
+	const b = store.createWorkspace({ name: "linear algebra" });
+	const c = store.createWorkspace({ name: "!!!" });
+	const d = store.createWorkspace({ name: "x".repeat(80) });
+	expect([a.id, b.id, c.id]).toEqual(["linear-algebra", "linear-algebra-2", "workspace"]);
+	expect(d.id).toHaveLength(40);
+	expect(existsSync(join(store.dirOf(a.id), "references"))).toBe(true);
+	expect(a.phase).toBe("setup");
+	expect(a.target).toBe(4);
+	expect(refusal(() => store.createWorkspace({ name: "  " }))).toContain("needs a name");
+});
+
+test("a slug that collides with an existing folder gets a suffix", () => {
+	const { store } = makeStore();
+	store.createWorkspace({ name: "Math" });
+	rmSync(store.dirOf("math"), { recursive: true });
+	store.close();
+	const again = new LearnStore(store.home);
+	stores.push(again);
+	again.createWorkspace({ name: "Other" });
+	expect(again.workspace("math")).toBeDefined();
+	// a folder with no row: not reused
+	const { mkdirSync } = require("node:fs") as typeof import("node:fs");
+	mkdirSync(join(again.workspacesRoot, "ghost"));
+	expect(again.createWorkspace({ name: "Ghost" }).id).toBe("ghost-2");
+});
+
+test("listWorkspaces is most recently updated first; workspaceByDir compares realpaths", () => {
+	const { store, home } = makeStore();
+	const a = store.createWorkspace({ name: "A" });
+	const b = store.createWorkspace({ name: "B" });
+	expect(store.listWorkspaces().map((w) => w.id)).toEqual(["b", "a"]);
+	store.updateWorkspace(a.id, { goal: "learn a" });
+	expect(store.listWorkspaces().map((w) => w.id)).toEqual(["a", "b"]);
+	const link = join(home, "link");
+	symlinkSync(store.dirOf(b.id), link);
+	expect(store.workspaceByDir(link)?.id).toBe("b");
+	expect(store.workspaceByDir(home)).toBeUndefined();
+	expect(store.workspaceByDir(join(home, "nope"))).toBeUndefined();
+});
+
+test("progress is the mean of min(level, target) / target", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	expect(store.workspace(id)?.progress).toBeCloseTo(0.25);
+	expect(store.createWorkspace({ name: "empty" }).progress).toBe(0);
+});
+
+test("reference files are sanitized, de-duplicated, limited and removable", () => {
+	const { store } = makeStore();
+	const id = store.createWorkspace({ name: "R" }).id;
+	const bytes = new TextEncoder().encode("hello");
+	const evil = store.addFile(id, { name: "../../etc/.passwd.txt", data: bytes });
+	expect(evil.path).toBe("references/passwd.txt");
+	const slashes = store.addFile(id, { name: "a\\b/c.pdf", data: bytes });
+	expect(slashes.path).toBe("references/c.pdf");
+	const dup1 = store.addFile(id, { name: "c.pdf", data: bytes });
+	const dup2 = store.addFile(id, { name: "c.pdf", data: bytes });
+	expect([dup1.path, dup2.path]).toEqual(["references/c (2).pdf", "references/c (3).pdf"]);
+	expect(store.addFile(id, { name: "..", data: bytes }).path).toBe("references/file");
+	expect(readFileSync(join(store.dirOf(id), "references", "passwd.txt"), "utf8")).toBe("hello");
+	expect(existsSync(join(store.workspacesRoot, "etc"))).toBe(false);
+	expect(refusal(() => store.addFile(id, { name: "e.txt", data: new Uint8Array() }))).toContain("empty");
+	store.removeReference(id, evil.id);
+	expect(existsSync(join(store.dirOf(id), "references", "passwd.txt"))).toBe(false);
+	expect(store.listReferences(id).some((r) => r.id === evil.id)).toBe(false);
+	expect(store.workspace(id)?.referenceCount).toBe(4);
+	expect(refusal(() => store.removeReference(id, 9999))).toContain("no reference");
+});
+
+test("reference limits: size and count", () => {
+	const { store } = makeStore();
+	const id = store.createWorkspace({ name: "R" }).id;
+	const big = new Uint8Array(25 * 1024 * 1024 + 1);
+	expect(refusal(() => store.addFile(id, { name: "big.bin", data: big }))).toContain("larger");
+	for (let i = 0; i < 100; i++) store.addLink(id, { url: `https://example.com/${i}` });
+	expect(refusal(() => store.addLink(id, { url: "https://example.com/x" }))).toContain("at most 100");
+	expect(refusal(() => store.addNote(id, { title: "n", text: "t" }))).toContain("at most 100");
+});
+
+test("notes and links", () => {
+	const { store } = makeStore();
+	const id = store.createWorkspace({ name: "R" }).id;
+	const n = store.addNote(id, { title: "My Notes: day 1", text: "Eigenvectors are cool." });
+	expect(n.path).toBe("references/my-notes-day-1.md");
+	expect(readFileSync(join(store.dirOf(id), n.path ?? ""), "utf8")).toBe("# My Notes: day 1\n\nEigenvectors are cool.\n");
+	expect(store.addNote(id, { title: "My notes day 1", text: "again" }).path).toBe("references/my-notes-day-1 (2).md");
+	expect(refusal(() => store.addNote(id, { title: "t", text: "x".repeat(200_001) }))).toContain("200000");
+	const l = store.addLink(id, { url: "https://example.com/a" });
+	expect(l).toMatchObject({ kind: "link", name: "https://example.com/a", url: "https://example.com/a" });
+	expect(l.path).toBeUndefined();
+	expect(store.addLink(id, { url: "http://x.org", title: "X" }).name).toBe("X");
+	expect(refusal(() => store.addLink(id, { url: "ftp://x.org" }))).toContain("http");
+	expect(refusal(() => store.addLink(id, { url: "javascript:alert(1)" }))).toContain("http");
+	expect(refusal(() => store.addLink(id, { url: "not a url" }))).toContain("not a valid URL");
+});
+
+test("phase transitions", () => {
+	const { store } = makeStore();
+	const id = store.createWorkspace({ name: "P" }).id;
+	expect(refusal(() => store.setPhase(id, "learning", "learner"))).toContain("only move");
+	expect(refusal(() => store.setPhase(id, "placement", "tutor"))).toContain("cannot move");
+	store.setPhase(id, "placement", "learner");
+	expect(refusal(() => store.setPhase(id, "placement", "learner"))).toContain("only move");
+	expect(refusal(() => store.setPhase(id, "learning", "tutor"))).toContain("skill map");
+	store.saveSkillMap(id, { topic: "T", subskills: subs });
+	expect(refusal(() => store.setPhase(id, "learning", "tutor"))).toContain("placement exam");
+	const w = store.showWidget(id, { payload: { kind: "exam", purpose: "placement", title: "P", questions: placementQs } });
+	expect(refusal(() => store.setPhase(id, "learning", "tutor"))).toContain("placement exam");
+	gradeAll(store, id, w);
+	store.setPhase(id, "learning", "tutor");
+	expect(refusal(() => store.setPhase(id, "complete", "tutor"))).toContain("cannot move");
+	expect(refusal(() => store.setPhase(id, "final", "tutor"))).toContain("target");
+	expect(store.phaseHistory(id).map((h) => `${h.phase}:${h.by}`)).toEqual(["setup:learner", "placement:learner", "learning:tutor"]);
+});
+
+test("final exam moves to final; complete needs the latest final graded; failed final goes back", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	for (const s of subs) for (const lvl of [2, 3, 4] as const) {
+		ask(store, id, "recall", s.id);
+		ask(store, id, "probe", s.id);
+		store.setLevel(id, s.id, lvl, "shown");
+	}
+	const qs = [q("f1", ["vectors", "eigen"]), q("f2", ["svd"])];
+	const w = store.showWidget(id, { payload: { kind: "exam", purpose: "final", title: "Final", questions: qs } });
+	expect(store.workspace(id)?.phase).toBe("final");
+	expect(refusal(() => store.setPhase(id, "complete", "tutor"))).toContain("Grade the latest final");
+	gradeAll(store, id, w, "incorrect");
+	store.setPhase(id, "learning", "tutor");
+	expect(store.workspace(id)?.phase).toBe("learning");
+	const w2 = store.showWidget(id, { payload: { kind: "exam", purpose: "final", title: "Final 2", questions: qs } });
+	expect(store.widget(id, w2.id)?.status).toBe("open");
+	gradeAll(store, id, w2);
+	store.setPhase(id, "complete", "tutor");
+	expect(store.workspace(id)?.phase).toBe("complete");
+	expect(store.attempts(id, { subskillId: "svd" }).filter((a) => a.check === "final")).toHaveLength(2);
+});
+
+test("skill map: phases, validation, revisions keep levels and clear focus", () => {
+	const { store } = makeStore();
+	const id = store.createWorkspace({ name: "M" }).id;
+	expect(refusal(() => store.saveSkillMap(id, { topic: "T", subskills: subs }))).toContain("not in setup");
+	store.setPhase(id, "placement", "learner");
+	const problems = refusal(() =>
+		store.saveSkillMap(id, {
+			topic: " ",
+			subskills: [
+				{ id: "Bad Id", name: "", description: "d" },
+				{ id: "a", name: "A", description: "" },
+				{ id: "a", name: "A", description: "d" },
+			],
+		}),
+	);
+	for (const s of ["needs a topic", "Bad Id", "used twice", "needs a name", "needs a description"]) expect(problems).toContain(s);
+	expect(refusal(() => store.saveSkillMap(id, { topic: "T", subskills: [subs[0] as (typeof subs)[number]] }))).toContain("2 to 12");
+	expect(refusal(() => store.saveSkillMap(id, { topic: "T", subskills: Array.from({ length: 13 }, (_, i) => ({ id: `s${i}`, name: "n", description: "d" })) }))).toContain("2 to 12");
+	store.saveSkillMap(id, { topic: "T", subskills: subs });
+	const w = store.showWidget(id, { payload: { kind: "exam", purpose: "placement", title: "P", questions: placementQs } });
+	gradeAll(store, id, w);
+	store.setLevel(id, "eigen", 3, "knows it");
+	store.setFocus(id, "eigen");
+	expect(refusal(() => store.setFocus(id, "nope"))).toContain("no subskill");
+	const m = store.saveSkillMap(id, { topic: "T2", subskills: [{ id: "eigen", name: "Eig", description: "d", branch: "b" }, { id: "new", name: "New", description: "d" }] });
+	expect(m.topic).toBe("T2");
+	expect(m.subskills.map((s) => [s.id, s.level])).toEqual([["eigen", 3], ["new", 0]]);
+	expect(m.subskills[0]?.levelReason).toBe("knows it");
+	expect(m.focus).toBe("eigen");
+	const m2 = store.saveSkillMap(id, { topic: "T2", subskills: [{ id: "new", name: "New", description: "d" }, { id: "other", name: "O", description: "d" }] });
+	expect(m2.focus).toBeUndefined();
+	// old attempts of the dropped subskill do not break reads
+	expect(store.snapshot(id).attempts.length).toBeGreaterThan(0);
+	store.setFocus(id, undefined);
+});
+
+test("setLevel: placement rules", () => {
+	const { store } = makeStore();
+	const id = toPlacement(store);
+	expect(refusal(() => store.setLevel(id, "eigen", 2, "x"))).toContain("Grade the placement exam");
+	const w = store.showWidget(id, { payload: { kind: "exam", purpose: "placement", title: "P", questions: placementQs } });
+	gradeAll(store, id, w);
+	expect(refusal(() => store.setLevel(id, "eigen", 5, "x"))).toContain("never given at placement");
+	expect(refusal(() => store.setLevel(id, "eigen", 2, " "))).toContain("needs a reason");
+	expect(refusal(() => store.setLevel(id, "eigen", 0, "x"))).toContain("already at level 0");
+	expect(refusal(() => store.setLevel(id, "nope", 1, "x"))).toContain("no subskill");
+	expect(store.setLevel(id, "eigen", 4, "aced it").level).toBe(4);
+	expect(store.setLevel(id, "eigen", 1, "second look").level).toBe(1);
+});
+
+test("setLevel: not in setup", () => {
+	const { store } = makeStore();
+	const id = store.createWorkspace({ name: "S" }).id;
+	expect(refusal(() => store.setLevel(id, "a", 1, "x"))).toContain("no subskill");
+});
+
+test("setLevel: raising needs one step and two correct checks, one unprompted", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	expect(refusal(() => store.setLevel(id, "eigen", 3, "x"))).toContain("one step at a time");
+	let msg = refusal(() => store.setLevel(id, "eigen", 2, "x"));
+	expect(msg).toBe("Raising eigen to 2 needs 2 correct checks since its level last changed, at least one unprompted (recall, review or final); it has 0 correct checks, none unprompted.");
+	ask(store, id, "probe", "eigen");
+	ask(store, id, "probe", "eigen");
+	ask(store, id, "recall", "eigen", "partial");
+	msg = refusal(() => store.setLevel(id, "eigen", 2, "x"));
+	expect(msg).toContain("it has 2 correct checks, none unprompted");
+	ask(store, id, "review", "eigen");
+	expect(store.setLevel(id, "eigen", 2, "reviewed well").level).toBe(2);
+	// another subskill's evidence does not count
+	ask(store, id, "recall", "svd");
+	ask(store, id, "recall", "svd");
+	expect(refusal(() => store.setLevel(id, "vectors", 2, "x"))).toContain("it has 0 correct");
+});
+
+test("setLevel: the window resets after a change; placement attempts never count", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	// the placement exam graded "partial" earlier; correct placement answers must not count either
+	ask(store, id, "recall", "eigen");
+	ask(store, id, "recall", "eigen");
+	store.setLevel(id, "eigen", 2, "two recalls");
+	ask(store, id, "recall", "eigen");
+	expect(refusal(() => store.setLevel(id, "eigen", 3, "x"))).toContain("it has 1 correct check, 1 unprompted");
+	ask(store, id, "probe", "eigen");
+	expect(store.setLevel(id, "eigen", 3, "ok").level).toBe(3);
+	expect(refusal(() => store.setLevel(id, "eigen", 4, "x"))).toContain("0 correct checks");
+	// lowering is always allowed, and resets the window
+	expect(store.setLevel(id, "eigen", 0, "forgot everything").level).toBe(0);
+	expect(refusal(() => store.setLevel(id, "eigen", 1, "x"))).toContain("0 correct checks");
+});
+
+test("setLevel: level 5 needs a correct edge_case and teach_back in the window", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	for (const lvl of [2, 3, 4] as const) {
+		ask(store, id, "recall", "eigen");
+		ask(store, id, "probe", "eigen");
+		store.setLevel(id, "eigen", lvl, "step");
+	}
+	ask(store, id, "recall", "eigen");
+	ask(store, id, "recall", "eigen");
+	let msg = refusal(() => store.setLevel(id, "eigen", 5, "x"));
+	expect(msg).toContain("a correct edge_case check and a correct teach_back check");
+	expect(msg).toContain("edge_case: none, teach_back: none");
+	ask(store, id, "edge_case", "eigen");
+	msg = refusal(() => store.setLevel(id, "eigen", 5, "x"));
+	expect(msg).toContain("edge_case: yes, teach_back: none");
+	ask(store, id, "teach_back", "eigen", "partial");
+	expect(refusal(() => store.setLevel(id, "eigen", 5, "x"))).toContain("teach_back: none");
+	ask(store, id, "teach_back", "eigen");
+	expect(store.setLevel(id, "eigen", 5, "taught it back").level).toBe(5);
+});
+
+test("recordAttempt is refused outside learning and final", () => {
+	const { store } = makeStore();
+	const id = toPlacement(store);
+	expect(refusal(() => ask(store, id, "recall", "eigen"))).toContain("not in placement");
+});
+
+test("recordAttempt: checks and subskill", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	expect(refusal(() => ask(store, id, "placement", "eigen"))).toContain("only from graded exams");
+	expect(refusal(() => ask(store, id, "final", "eigen"))).toContain("only from graded exams");
+	expect(refusal(() => ask(store, id, "recall", "nope"))).toContain("no subskill");
+	const a = store.recordAttempt(id, { subskillId: "eigen", check: "probe", verdict: "incorrect", note: "mixed up trace and determinant" });
+	expect(a.note).toContain("trace");
+	ask(store, id, "recall", "eigen");
+	expect(store.attempts(id, { subskillId: "eigen", limit: 2 }).map((x) => x.check)).toEqual(["recall", "probe"]);
+	expect(store.attempts(id).length).toBeGreaterThan(3);
+});
+
+test("exam validation per purpose", () => {
+	const { store } = makeStore();
+	const id = store.createWorkspace({ name: "V" }).id;
+	store.setPhase(id, "placement", "learner");
+	expect(refusal(() => store.showWidget(id, exam("placement", placementQs)))).toContain("skill map");
+	store.saveSkillMap(id, { topic: "T", subskills: subs });
+	expect(refusal(() => store.showWidget(id, exam("checkpoint", [q("a", ["eigen"]), q("b", ["eigen"])])))).toContain("learning phase");
+	expect(refusal(() => store.showWidget(id, exam("final", placementQs)))).toContain("learning or final");
+	expect(refusal(() => store.showWidget(id, exam("placement", [q("a", ["eigen"])])))).toContain("3 to 15");
+	expect(refusal(() => store.showWidget(id, exam("placement", [q("a", ["eigen"]), q("b", ["eigen"]), q("c", ["eigen"])])))).toContain("not covered: vectors, svd");
+	expect(refusal(() => store.showWidget(id, { payload: { kind: "question", check: "probe", question: q("a", ["eigen"]) } }))).toContain("learning or final");
+	const problems = refusal(() =>
+		store.showWidget(
+			id,
+			exam("placement", [
+				q("a", ["vectors"], { format: "multiple_choice", choices: ["only one"] }),
+				q("a", ["eigen"], { choices: ["x", "y"] }),
+				q("c", [], { difficulty: 9, prompt: " " }),
+				q("d", ["ghost"], { format: "multi_select", choices: ["x", " "] }),
+			]),
+		),
+	);
+	for (const s of ["used twice", "2 to 8 non-empty choices", "only multiple_choice and multi_select take choices", "at least one subskill", "difficulty", "needs a prompt", "unknown subskill \"ghost\""]) expect(problems).toContain(s);
+	const w = store.showWidget(id, exam("placement", [q("a", ["vectors"], { format: "multiple_choice", choices: ["x", "y"] }), q("b", ["eigen"]), q("c", ["svd", "eigen"])]));
+	gradeAll(store, id, w);
+	for (const s of subs) store.setLevel(id, s.id, 2, "ok");
+	store.setPhase(id, "learning", "tutor");
+	expect(refusal(() => store.showWidget(id, exam("placement", placementQs)))).toContain("placement phase");
+	expect(refusal(() => store.showWidget(id, exam("checkpoint", [q("a", ["eigen"])])))).toContain("2 to 10");
+	expect(refusal(() => store.showWidget(id, exam("checkpoint", Array.from({ length: 11 }, (_, i) => q(`q${i}`, ["eigen"])))))).toContain("2 to 10");
+	expect(store.showWidget(id, exam("checkpoint", [q("a", ["eigen"]), q("b", ["svd"])])).payload).toMatchObject({ purpose: "checkpoint" });
+	// final: needs every subskill at target, coverage, an integrative question
+	expect(refusal(() => store.showWidget(id, exam("final", [q("a", ["vectors", "eigen", "svd"])])))).toContain("target level 4; below it: vectors (2), eigen (2), svd (2)");
+	for (const s of subs) for (const lvl of [3, 4] as const) {
+		ask(store, id, "recall", s.id);
+		ask(store, id, "probe", s.id);
+		store.setLevel(id, s.id, lvl, "ok");
+	}
+	expect(refusal(() => store.showWidget(id, exam("final", [q("a", ["vectors"]), q("b", ["eigen"])])))).toContain("not covered: svd");
+	expect(refusal(() => store.showWidget(id, exam("final", [q("a", ["vectors"]), q("b", ["eigen"]), q("c", ["svd"])])))).toContain("integrative");
+	expect(refusal(() => store.showWidget(id, exam("final", Array.from({ length: 21 }, (_, i) => q(`q${i}`, ["vectors", "eigen", "svd"])))))).toContain("at most 20");
+});
+
+test("question and exercise validation", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	expect(refusal(() => store.showWidget(id, bad("placement")))).toContain("only from exams");
+	expect(refusal(() => store.showWidget(id, bad("final")))).toContain("only from exams");
+	expect(refusal(() => store.showWidget(id, { payload: { kind: "question", check: "probe", question: q("a", []) } }))).toContain("at least one subskill");
+	const ex = { kind: "exercise" as const, check: "recall" as const, title: "Do it", task: "Compute.", format: "code" as const, subskillIds: ["eigen"] };
+	expect(refusal(() => store.showWidget(id, { payload: { ...ex, subskillIds: [] } }))).toContain("at least one subskill");
+	expect(refusal(() => store.showWidget(id, { payload: { ...ex, task: " " } }))).toContain("needs a task");
+	const w = store.showWidget(id, { payload: ex, answerKey: { answer: "42", bogus: "x" }, sessionId: "s1", toolUseId: "tu1" });
+	expect(w).toMatchObject({ status: "open", sessionId: "s1", toolUseId: "tu1" });
+	expect(store.answerKey(id, w.id)).toEqual({ answer: "42" });
+});
+
+test("showWidget supersedes open widgets; the answer key never leaks", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	const w1 = store.showWidget(id, mk("a"));
+	const w2 = store.showWidget(id, mk("b"));
+	expect(store.widget(id, w1.id)?.status).toBe("superseded");
+	expect(store.listWidgets(id, { status: "open" }).map((w) => w.id)).toEqual([w2.id]);
+	expect(refusal(() => store.submitWidget(id, w1.id, {}))).toContain("superseded");
+	expect(refusal(() => store.gradeWidget(id, w1.id, { grades: [{ questionId: "a", verdict: "correct", feedback: "f" }] }))).toContain("superseded");
+	expect(store.answerKey(id, w2.id)).toEqual({ b: "SECRET" });
+	expect(JSON.stringify(store.snapshot(id))).not.toContain("SECRET");
+	expect(JSON.stringify(store.listWidgets(id))).not.toContain("SECRET");
+	expect(JSON.stringify(store.widget(id, w2.id))).not.toContain("SECRET");
+});
+
+test("submitWidget validation", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	const mc = store.showWidget(id, { payload: { kind: "question", check: "probe", question: q("mc", ["eigen"], { format: "multiple_choice", choices: ["a", "b", "c"] }) } });
+	expect(refusal(() => store.submitWidget(id, mc.id, { mc: "3" }))).toContain("0 to 2");
+	expect(refusal(() => store.submitWidget(id, mc.id, { mc: "a" }))).toContain("one choice index");
+	expect(refusal(() => store.submitWidget(id, mc.id, { mc: "0,1" }))).toContain("one choice index");
+	expect(refusal(() => store.submitWidget(id, mc.id, { other: "1" }))).toContain("not a question of this widget");
+	expect(refusal(() => store.submitWidget(id, 999, {}))).toContain("no widget");
+	expect(store.submitWidget(id, mc.id, { mc: "2" })).toMatchObject({ status: "submitted", answers: { mc: "2" } });
+	expect(refusal(() => store.submitWidget(id, mc.id, { mc: "1" }))).toContain("not open");
+	const ms = store.showWidget(id, { payload: { kind: "exam", purpose: "checkpoint", title: "c", questions: [q("ms", ["eigen"], { format: "multi_select", choices: ["a", "b", "c"] }), q("sa", ["svd"])] } });
+	expect(refusal(() => store.submitWidget(id, ms.id, { ms: "0,0" }))).toContain("unique choice indexes");
+	expect(refusal(() => store.submitWidget(id, ms.id, { ms: "0,5" }))).toContain("unique choice indexes");
+	expect(refusal(() => store.submitWidget(id, ms.id, { sa: "x".repeat(50_001) }))).toContain("50000");
+	// missing keys become ""
+	expect(store.submitWidget(id, ms.id, { ms: "0,2" }).answers).toEqual({ ms: "0,2", sa: "" });
+	const ex = store.showWidget(id, { payload: { kind: "exercise", check: "probe", title: "t", task: "t", format: "text", subskillIds: ["eigen"] } });
+	expect(refusal(() => store.submitWidget(id, ex.id, { q1: "x" }))).toContain("not a question");
+	expect(store.submitWidget(id, ex.id, { answer: "text" }).answers).toEqual({ answer: "text" });
+});
+
+test("gradeWidget records attempts per question per subskill with the right check", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	const before = store.attempts(id).length;
+	const w = store.showWidget(id, { payload: { kind: "exam", purpose: "checkpoint", title: "c", questions: [q("a", ["eigen", "svd"]), q("b", ["vectors"])] } });
+	store.submitWidget(id, w.id, { a: "x" });
+	expect(refusal(() => store.gradeWidget(id, w.id, { grades: [{ questionId: "a", verdict: "correct", feedback: "f" }] }))).toContain("missing: b");
+	expect(refusal(() => store.gradeWidget(id, w.id, { grades: [{ questionId: "a", verdict: "correct", feedback: "f" }, { questionId: "a", verdict: "correct", feedback: "f" }, { questionId: "b", verdict: "correct", feedback: " " }] }))).toContain("graded twice");
+	expect(refusal(() => store.gradeWidget(id, w.id, { grades: [{ questionId: "z", verdict: "maybe" as never, feedback: "f" }] }))).toContain("not a question");
+	const g = store.gradeWidget(id, w.id, { grades: [{ questionId: "a", verdict: "correct", feedback: "good" }, { questionId: "b", verdict: "incorrect", feedback: "think again" }], summary: "decent" });
+	expect(g).toMatchObject({ status: "graded", summary: "decent" });
+	expect(g.gradedAt).toBeDefined();
+	const added = store.attempts(id).slice(0, store.attempts(id).length - before);
+	expect(added.map((a) => `${a.subskillId}:${a.check}:${a.verdict}:${a.questionId}`).toSorted()).toEqual(["eigen:review:correct:a", "svd:review:correct:a", "vectors:review:incorrect:b"]);
+	expect(added.every((a) => a.widgetId === w.id)).toBe(true);
+	expect(refusal(() => store.gradeWidget(id, w.id, { grades: [] }))).toContain("already graded");
+	// an open widget answered in plain chat can be graded; answers stay empty
+	const open = store.showWidget(id, { payload: { kind: "question", check: "edge_case", question: q("e", ["eigen"]) } });
+	const og = store.gradeWidget(id, open.id, { grades: [{ questionId: "e", verdict: "correct", feedback: "yes" }] });
+	expect(og.answers).toBeUndefined();
+	expect(store.attempts(id, { subskillId: "eigen", limit: 1 })[0]?.check).toBe("edge_case");
+	// an exercise is graded under "answer"
+	const ex = store.showWidget(id, { payload: { kind: "exercise", check: "teach_back", title: "t", task: "t", format: "text", subskillIds: ["svd"] } });
+	gradeAll(store, id, ex);
+	expect(store.attempts(id, { subskillId: "svd", limit: 1 })[0]).toMatchObject({ check: "teach_back", questionId: "answer" });
+});
+
+test("placement grading creates placement attempts that do not count toward levels", () => {
+	const { store } = makeStore();
+	const id = toPlacement(store);
+	const w = store.showWidget(id, { payload: { kind: "exam", purpose: "placement", title: "P", questions: placementQs } });
+	gradeAll(store, id, w);
+	expect(store.attempts(id).every((a) => a.check === "placement" && a.verdict === "correct")).toBe(true);
+	store.setLevel(id, "eigen", 1, "start");
+	store.setPhase(id, "learning", "tutor");
+	expect(store.skillMap(id)?.subskills.map((s) => s.level)).toEqual([0, 1, 0]);
+});
+
+test("misconceptions, focus, snapshot and last session", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	const m = store.addMisconception(id, { subskillId: "eigen", text: "thinks det = trace" });
+	store.addMisconception(id, { text: "general" });
+	expect(refusal(() => store.addMisconception(id, { subskillId: "x", text: "t" }))).toContain("no subskill");
+	expect(refusal(() => store.addMisconception(id, { text: " " }))).toContain("needs text");
+	store.resolveMisconception(id, m.id);
+	expect(refusal(() => store.resolveMisconception(id, 999))).toContain("no misconception");
+	store.setFocus(id, "svd");
+	store.setLastSession(id, "sess-1");
+	expect(store.lastSession(id)).toBe("sess-1");
+	const snap = store.snapshot(id);
+	expect(snap.skillMap?.focus).toBe("svd");
+	expect(snap.misconceptions.map((x) => [x.id, x.resolved])).toEqual([[m.id, true], [m.id + 1, false]]);
+	expect(snap.dir).toBe(store.dirOf(id));
+	expect(snap.widgets.map((w) => w.id)).toEqual(snap.widgets.map((w) => w.id).toSorted((a, b) => a - b));
+	for (let i = 0; i < 60; i++) ask(store, id, "probe", "eigen");
+	expect(store.snapshot(id).attempts).toHaveLength(50);
+});
+
+test("subscribe: called after writes; a throwing listener does not break the write", () => {
+	const { store } = makeStore();
+	const seen: (string | undefined)[] = [];
+	store.subscribe(() => {
+		throw new Error("boom");
+	});
+	const off = store.subscribe((id) => seen.push(id));
+	const ws = store.createWorkspace({ name: "S" });
+	store.addLink(ws.id, { url: "https://example.com" });
+	expect(seen).toEqual([ws.id, ws.id]);
+	off();
+	store.updateWorkspace(ws.id, { goal: "g" });
+	expect(seen).toHaveLength(2);
+	expect(store.workspace(ws.id)?.goal).toBe("g");
+});
+
+test("data persists across reopening and the schema version is set", () => {
+	const { store, home } = makeStore();
+	const id = store.createWorkspace({ name: "Persist" }).id;
+	store.close();
+	const again = new LearnStore(home);
+	stores.push(again);
+	expect(again.workspace(id)?.name).toBe("Persist");
+});

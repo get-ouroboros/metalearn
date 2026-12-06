@@ -1,0 +1,974 @@
+// The learning store: one SQLite database at <home>/metalearn.db holding the workspaces, their references, skill maps,
+// widgets (what the tutor shows in the chat), attempts (the evidence) and misconceptions, plus the workspace folders
+// under <home>/workspaces/<id>/ where the references live as files. All validation sits here so the tutor's tools and
+// the page bridge share it, including the evidence rules that decide when a skill level may rise.
+
+import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import {
+	ANSWER_FORMATS,
+	type Answers,
+	type Attempt,
+	CHECKS,
+	type Check,
+	DEFAULT_TARGET,
+	EXAM_PURPOSES,
+	type ExamPayload,
+	type Grade,
+	LEVELS,
+	type Level,
+	type LearnStoreApi,
+	MAX_NOTE_CHARS,
+	MAX_REFERENCE_BYTES,
+	MAX_REFERENCES,
+	MAX_SUBSKILLS,
+	MIN_SUBSKILLS,
+	type Misconception,
+	type Phase,
+	PHASES,
+	type QuestionSpec,
+	type Reference,
+	type SkillMap,
+	type Subskill,
+	UNPROMPTED_CHECKS,
+	VERDICTS,
+	type Verdict,
+	type Widget,
+	type WidgetPayload,
+	type WidgetStatus,
+	type LevelEvidenceReport,
+	type WorkspaceSnapshot,
+	type WorkspaceSummary,
+} from "./types.ts";
+
+/** Thrown for a refused write; message is the problems as plain sentences. */
+export class ValidationError extends Error {
+	constructor(readonly problems: string[]) {
+		super(problems.map((p) => (/[.!?]$/.test(p) ? p : `${p}.`)).join(" "));
+		this.name = "ValidationError";
+	}
+}
+
+/** Longest answer, in characters, a learner may submit for one question. */
+export const MAX_ANSWER_CHARS = 50_000;
+/** Ids of subskills: a short slug. */
+export const SUBSKILL_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** The widget check an exam's answers are recorded under, by exam purpose. */
+export const EXAM_CHECK = { placement: "placement", checkpoint: "review", final: "final" } as const;
+
+const refuse = (...problems: string[]): never => {
+	throw new ValidationError(problems);
+};
+
+/** A lowercase ascii slug, `-` separated, at most `max` characters; `fallback` when nothing is left. */
+export function slugify(text: string, max: number, fallback: string): string {
+	const s = text
+		.normalize("NFKD")
+		.replace(/[̀-ͯ]/g, "")
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.slice(0, max)
+		.replace(/-+$/g, "");
+	return s || fallback;
+}
+
+/** The question ids a widget is answered and graded by: an exam's question ids, a question's id, "answer" for an exercise. */
+export function questionIdsOf(p: WidgetPayload): string[] {
+	return p.kind === "exam" ? p.questions.map((q) => q.id) : p.kind === "question" ? [p.question.id] : ["answer"];
+}
+
+/** The subskills each question id of a widget tests. */
+function subskillsByQuestion(p: WidgetPayload): Map<string, string[]> {
+	if (p.kind === "exam") return new Map(p.questions.map((q) => [q.id, q.subskillIds]));
+	if (p.kind === "question") return new Map([[p.question.id, p.question.subskillIds]]);
+	return new Map([["answer", p.subskillIds]]);
+}
+
+// --- the evidence rules ---
+
+/** What a subskill has shown since its level last changed. */
+export interface LevelEvidence {
+	/** Correct, non-placement attempts since the level last changed. */
+	correct: number;
+	/** Of those, with a check in UNPROMPTED_CHECKS. */
+	unprompted: number;
+	edgeCase: number;
+	teachBack: number;
+}
+
+/** Counts a subskill's evidence: its correct attempts created after its level last changed (all of them if never),
+ *  placement-check attempts excluded. `attempts` may hold any attempts; other subskills' are ignored. */
+export function levelEvidence(sub: Pick<Subskill, "id" | "levelChangedAt">, attempts: readonly Attempt[]): LevelEvidence {
+	const e: LevelEvidence = { correct: 0, unprompted: 0, edgeCase: 0, teachBack: 0 };
+	for (const a of attempts) {
+		if (a.subskillId !== sub.id || a.verdict !== "correct" || a.check === "placement") continue;
+		if (sub.levelChangedAt && a.createdAt <= sub.levelChangedAt) continue;
+		e.correct++;
+		if (UNPROMPTED_CHECKS.includes(a.check)) e.unprompted++;
+		if (a.check === "edge_case") e.edgeCase++;
+		if (a.check === "teach_back") e.teachBack++;
+	}
+	return e;
+}
+
+/** What is still missing before `sub` may be raised to level+1, or [] when the evidence suffices (the level cap of 5 aside). */
+export function missingForRaise(sub: Pick<Subskill, "id" | "level" | "levelChangedAt">, e: LevelEvidence): string[] {
+	const to = sub.level + 1;
+	const missing: string[] = [];
+	if (e.correct < 2) missing.push(`${2 - e.correct} more correct check${2 - e.correct === 1 ? "" : "s"}`);
+	if (e.unprompted < 1) missing.push("one unprompted correct check (recall, review or final)");
+	if (to >= 5) {
+		if (!e.edgeCase) missing.push("a correct edge_case check");
+		if (!e.teachBack) missing.push("a correct teach_back check");
+	}
+	return missing;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** The plain sentence a refused raise gets: what the level needs and what the subskill has. */
+function raiseRefusal(sub: Subskill, to: number, e: LevelEvidence): string {
+	const has = [`${plural(e.correct, "correct check")}`, e.unprompted ? `${e.unprompted} unprompted` : "none unprompted"];
+	let s = `Raising ${sub.id} to ${to} needs 2 correct checks since its level last changed, at least one unprompted (recall, review or final)`;
+	let have = `it has ${has[0]}, ${has[1]}`;
+	if (to >= 5) {
+		s += ", plus a correct edge_case check and a correct teach_back check";
+		have += `; edge_case: ${e.edgeCase ? "yes" : "none"}, teach_back: ${e.teachBack ? "yes" : "none"}`;
+	}
+	return `${s}; ${have}.`;
+}
+
+// --- rows ---
+
+interface WsRow {
+	id: string;
+	name: string;
+	goal: string;
+	target: number;
+	phase: string;
+	created_at: string;
+	updated_at: string;
+	last_session: string | null;
+}
+interface RefRow {
+	id: number;
+	kind: string;
+	name: string;
+	path: string | null;
+	url: string | null;
+	size: number | null;
+	mime_type: string | null;
+	added_at: string;
+}
+interface SubRow {
+	id: string;
+	name: string;
+	description: string;
+	branch: string | null;
+	level: number;
+	level_changed_at: string | null;
+	level_reason: string | null;
+}
+interface WidgetRow {
+	id: number;
+	workspace_id: string;
+	session_id: string | null;
+	tool_use_id: string | null;
+	payload: string;
+	answer_key: string | null;
+	status: string;
+	answers: string | null;
+	submitted_at: string | null;
+	grades: string | null;
+	summary: string | null;
+	graded_at: string | null;
+	created_at: string;
+}
+interface AttemptRow {
+	id: number;
+	subskill_id: string;
+	check_kind: string;
+	verdict: string;
+	widget_id: number | null;
+	question_id: string | null;
+	note: string | null;
+	created_at: string;
+}
+interface MisRow {
+	id: number;
+	subskill_id: string | null;
+	text: string;
+	resolved: number;
+	created_at: string;
+}
+
+const widgetOf = (r: WidgetRow): Widget => ({
+	id: r.id,
+	workspaceId: r.workspace_id,
+	...(r.session_id ? { sessionId: r.session_id } : {}),
+	...(r.tool_use_id ? { toolUseId: r.tool_use_id } : {}),
+	payload: JSON.parse(r.payload) as WidgetPayload,
+	status: r.status as WidgetStatus,
+	...(r.answers ? { answers: JSON.parse(r.answers) as Answers } : {}),
+	...(r.submitted_at ? { submittedAt: r.submitted_at } : {}),
+	...(r.grades ? { grades: JSON.parse(r.grades) as Grade[] } : {}),
+	...(r.summary ? { summary: r.summary } : {}),
+	...(r.graded_at ? { gradedAt: r.graded_at } : {}),
+	createdAt: r.created_at,
+});
+const attemptOf = (r: AttemptRow): Attempt => ({
+	id: r.id,
+	subskillId: r.subskill_id,
+	check: r.check_kind as Check,
+	verdict: r.verdict as Verdict,
+	...(r.widget_id !== null ? { widgetId: r.widget_id } : {}),
+	...(r.question_id ? { questionId: r.question_id } : {}),
+	...(r.note ? { note: r.note } : {}),
+	createdAt: r.created_at,
+});
+const subskillOf = (r: SubRow): Subskill => ({
+	id: r.id,
+	name: r.name,
+	description: r.description,
+	...(r.branch ? { branch: r.branch } : {}),
+	level: r.level as Level,
+	...(r.level_changed_at ? { levelChangedAt: r.level_changed_at } : {}),
+	...(r.level_reason ? { levelReason: r.level_reason } : {}),
+});
+const refOf = (r: RefRow): Reference => ({
+	id: r.id,
+	kind: r.kind as Reference["kind"],
+	name: r.name,
+	...(r.path ? { path: r.path } : {}),
+	...(r.url ? { url: r.url } : {}),
+	...(r.size !== null ? { size: r.size } : {}),
+	...(r.mime_type ? { mimeType: r.mime_type } : {}),
+	addedAt: r.added_at,
+});
+
+/** Schema migrations; PRAGMA user_version is the number applied. Append only. */
+const MIGRATIONS: string[] = [
+	`
+CREATE TABLE workspaces (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	goal TEXT NOT NULL DEFAULT '',
+	target INTEGER NOT NULL,
+	phase TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	last_session TEXT
+);
+CREATE TABLE phase_history (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+	phase TEXT NOT NULL,
+	by TEXT NOT NULL,
+	at TEXT NOT NULL
+);
+CREATE TABLE refs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+	kind TEXT NOT NULL,
+	name TEXT NOT NULL,
+	path TEXT,
+	url TEXT,
+	size INTEGER,
+	mime_type TEXT,
+	added_at TEXT NOT NULL
+);
+CREATE TABLE skill_maps (
+	workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+	topic TEXT NOT NULL,
+	focus TEXT,
+	updated_at TEXT NOT NULL
+);
+CREATE TABLE subskills (
+	workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+	id TEXT NOT NULL,
+	position INTEGER NOT NULL,
+	name TEXT NOT NULL,
+	description TEXT NOT NULL,
+	branch TEXT,
+	level INTEGER NOT NULL DEFAULT 0,
+	level_changed_at TEXT,
+	level_reason TEXT,
+	PRIMARY KEY (workspace_id, id)
+);
+CREATE TABLE widgets (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+	session_id TEXT,
+	tool_use_id TEXT,
+	payload TEXT NOT NULL,
+	answer_key TEXT,
+	status TEXT NOT NULL,
+	answers TEXT,
+	submitted_at TEXT,
+	grades TEXT,
+	summary TEXT,
+	graded_at TEXT,
+	created_at TEXT NOT NULL
+);
+CREATE TABLE attempts (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+	subskill_id TEXT NOT NULL,
+	check_kind TEXT NOT NULL,
+	verdict TEXT NOT NULL,
+	widget_id INTEGER,
+	question_id TEXT,
+	note TEXT,
+	created_at TEXT NOT NULL
+);
+CREATE INDEX attempts_by_subskill ON attempts (workspace_id, subskill_id, id);
+CREATE TABLE misconceptions (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+	subskill_id TEXT,
+	text TEXT NOT NULL,
+	resolved INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL
+);
+`,
+];
+
+/** Turns a file name into a safe one for references/: no path parts, no leading dots, no control characters. */
+export function sanitizeFileName(name: string): string {
+	// eslint-disable-next-line no-control-regex
+	const base = (name.split(/[\\/]/).pop() ?? "").replace(/[\u0000-\u001f\u007f:*?"<>|]/g, "").trim().replace(/^\.+/, "").trim();
+	return base.slice(0, 120) || "file";
+}
+
+/** "report.pdf" -> "report (2).pdf" for n = 2. */
+function numbered(name: string, n: number): string {
+	if (n < 2) return name;
+	const dot = name.lastIndexOf(".");
+	return dot > 0 ? `${name.slice(0, dot)} (${n})${name.slice(dot)}` : `${name} (${n})`;
+}
+
+export class LearnStore implements LearnStoreApi {
+	readonly workspacesRoot: string;
+	private readonly db: Database;
+	private readonly listeners = new Set<(id: string | undefined) => void>();
+	private lastStamp = 0;
+
+	constructor(readonly home: string) {
+		mkdirSync(home, { recursive: true });
+		this.workspacesRoot = join(home, "workspaces");
+		mkdirSync(this.workspacesRoot, { recursive: true });
+		this.db = new Database(join(home, "metalearn.db"));
+		this.db.exec("PRAGMA busy_timeout = 5000");
+		this.db.exec("PRAGMA journal_mode = WAL");
+		this.db.exec("PRAGMA foreign_keys = ON");
+		const { user_version: v } = this.db.query("PRAGMA user_version").get() as { user_version: number };
+		for (let i = v; i < MIGRATIONS.length; i++) {
+			this.db.transaction(() => {
+				this.db.exec(MIGRATIONS[i] as string);
+				this.db.exec(`PRAGMA user_version = ${i + 1}`);
+			})();
+		}
+	}
+
+	close(): void {
+		this.db.close();
+	}
+
+	/** An ISO timestamp strictly later than any this store issued before, so "created after" comparisons never tie. */
+	private now(): string {
+		this.lastStamp = Math.max(Date.now(), this.lastStamp + 1);
+		return new Date(this.lastStamp).toISOString();
+	}
+
+	private emit(id: string | undefined): void {
+		for (const fn of this.listeners) {
+			try {
+				fn(id);
+			} catch {
+				// a listener's failure must not break the write
+			}
+		}
+	}
+
+	subscribe(fn: (workspaceId: string | undefined) => void): () => void {
+		this.listeners.add(fn);
+		return () => void this.listeners.delete(fn);
+	}
+
+	private touch(id: string, at = this.now()): void {
+		this.db.query("UPDATE workspaces SET updated_at = ? WHERE id = ?").run(at, id);
+	}
+
+	private row(id: string): WsRow {
+		const r = this.db.query("SELECT * FROM workspaces WHERE id = ?").get(id) as WsRow | null;
+		if (!r) throw new ValidationError([`There is no workspace "${id}"`]);
+		return r;
+	}
+
+	private summaryOf(r: WsRow): WorkspaceSummary {
+		const subs = this.db.query("SELECT level FROM subskills WHERE workspace_id = ?").all(r.id) as { level: number }[];
+		const progress = subs.length && r.target > 0 ? subs.reduce((sum, s) => sum + Math.min(s.level, r.target) / r.target, 0) / subs.length : 0;
+		const { n } = this.db.query("SELECT COUNT(*) AS n FROM refs WHERE workspace_id = ?").get(r.id) as { n: number };
+		return {
+			id: r.id,
+			name: r.name,
+			goal: r.goal,
+			target: r.target as Level,
+			phase: r.phase as Phase,
+			progress,
+			referenceCount: n,
+			createdAt: r.created_at,
+			updatedAt: r.updated_at,
+		};
+	}
+
+	// --- workspaces ---
+
+	listWorkspaces(): WorkspaceSummary[] {
+		const rows = this.db.query("SELECT * FROM workspaces ORDER BY updated_at DESC, created_at DESC").all() as WsRow[];
+		return rows.map((r) => this.summaryOf(r));
+	}
+
+	workspace(id: string): WorkspaceSummary | undefined {
+		const r = this.db.query("SELECT * FROM workspaces WHERE id = ?").get(id) as WsRow | null;
+		return r ? this.summaryOf(r) : undefined;
+	}
+
+	dirOf(id: string): string {
+		return join(this.workspacesRoot, id);
+	}
+
+	workspaceByDir(dir: string): WorkspaceSummary | undefined {
+		let real: string;
+		try {
+			real = realpathSync(dir);
+		} catch {
+			return undefined;
+		}
+		for (const w of this.listWorkspaces()) {
+			try {
+				if (realpathSync(this.dirOf(w.id)) === real) return w;
+			} catch {
+				// folder gone: cannot match
+			}
+		}
+		return undefined;
+	}
+
+	createWorkspace(input: { name: string; goal?: string; target?: Level }): WorkspaceSummary {
+		const name = input.name.trim();
+		const target = input.target ?? DEFAULT_TARGET;
+		const problems: string[] = [];
+		if (!name) problems.push("The workspace needs a name");
+		if (name.length > 100) problems.push("The workspace name may be at most 100 characters");
+		if (!LEVELS.includes(target) || target < 1) problems.push("The target level must be an integer from 1 to 5");
+		if (problems.length) throw new ValidationError(problems);
+		const base = slugify(name, 40, "workspace");
+		let id = base;
+		for (let n = 2; this.workspace(id) || existsSync(this.dirOf(id)); n++) id = `${base.slice(0, 40 - `-${n}`.length).replace(/-+$/, "")}-${n}`;
+		const at = this.now();
+		mkdirSync(join(this.dirOf(id), "references"), { recursive: true });
+		this.db.transaction(() => {
+			this.db.query("INSERT INTO workspaces (id, name, goal, target, phase, created_at, updated_at) VALUES (?, ?, ?, ?, 'setup', ?, ?)").run(id, name, (input.goal ?? "").trim(), target, at, at);
+			this.db.query("INSERT INTO phase_history (workspace_id, phase, by, at) VALUES (?, 'setup', 'learner', ?)").run(id, at);
+		})();
+		this.emit(id);
+		return this.workspace(id) as WorkspaceSummary;
+	}
+
+	updateWorkspace(id: string, patch: { name?: string; goal?: string; target?: Level }): WorkspaceSummary {
+		const r = this.row(id);
+		const problems: string[] = [];
+		const name = patch.name === undefined ? r.name : patch.name.trim();
+		if (!name) problems.push("The workspace needs a name");
+		if (name.length > 100) problems.push("The workspace name may be at most 100 characters");
+		const target = patch.target ?? (r.target as Level);
+		if (!LEVELS.includes(target) || target < 1) problems.push("The target level must be an integer from 1 to 5");
+		if (problems.length) throw new ValidationError(problems);
+		this.db.query("UPDATE workspaces SET name = ?, goal = ?, target = ? WHERE id = ?").run(name, patch.goal === undefined ? r.goal : patch.goal.trim(), target, id);
+		this.touch(id);
+		this.emit(id);
+		return this.workspace(id) as WorkspaceSummary;
+	}
+
+	/** Who moved the workspace to which phase, when, oldest first. */
+	phaseHistory(id: string): { phase: Phase; by: "learner" | "tutor"; at: string }[] {
+		this.row(id);
+		return this.db.query("SELECT phase, by, at FROM phase_history WHERE workspace_id = ? ORDER BY id").all(id) as { phase: Phase; by: "learner" | "tutor"; at: string }[];
+	}
+
+	snapshot(id: string): WorkspaceSnapshot {
+		const workspace = this.workspace(id);
+		if (!workspace) throw new ValidationError([`There is no workspace "${id}"`]);
+		const map = this.skillMap(id);
+		return {
+			workspace,
+			dir: this.dirOf(id),
+			references: this.listReferences(id),
+			...(map ? { skillMap: map } : {}),
+			widgets: this.listWidgets(id),
+			attempts: this.attempts(id, { limit: 50 }),
+			misconceptions: this.misconceptions(id),
+		};
+	}
+
+	lastSession(id: string): string | undefined {
+		return this.row(id).last_session ?? undefined;
+	}
+
+	setLastSession(id: string, sessionId: string): void {
+		this.row(id);
+		this.db.query("UPDATE workspaces SET last_session = ? WHERE id = ?").run(sessionId, id);
+		this.emit(id);
+	}
+
+	// --- references ---
+
+	listReferences(id: string): Reference[] {
+		return (this.db.query("SELECT * FROM refs WHERE workspace_id = ? ORDER BY id").all(id) as RefRow[]).map(refOf);
+	}
+
+	private checkRoom(id: string): void {
+		const { n } = this.db.query("SELECT COUNT(*) AS n FROM refs WHERE workspace_id = ?").get(id) as { n: number };
+		if (n >= MAX_REFERENCES) refuse(`A workspace holds at most ${MAX_REFERENCES} references; remove one first`);
+	}
+
+	/** Writes `bytes` to references/<name> under a name not yet taken, and returns the name used. */
+	private writeReference(id: string, wanted: string, bytes: Uint8Array | string): string {
+		const dir = join(this.dirOf(id), "references");
+		mkdirSync(dir, { recursive: true });
+		const taken = new Set((this.db.query("SELECT path FROM refs WHERE workspace_id = ?").all(id) as { path: string | null }[]).map((r) => r.path));
+		let name = wanted;
+		for (let n = 2; taken.has(`references/${name}`) || existsSync(join(dir, name)); n++) name = numbered(wanted, n);
+		writeFileSync(join(dir, name), bytes);
+		return name;
+	}
+
+	private insertReference(id: string, r: Omit<RefRow, "id" | "added_at">): Reference {
+		const at = this.now();
+		const res = this.db.query("INSERT INTO refs (workspace_id, kind, name, path, url, size, mime_type, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(id, r.kind, r.name, r.path, r.url, r.size, r.mime_type, at);
+		this.touch(id, at);
+		this.emit(id);
+		return refOf(this.db.query("SELECT * FROM refs WHERE id = ?").get(Number(res.lastInsertRowid)) as RefRow);
+	}
+
+	addFile(id: string, input: { name: string; mimeType?: string; data: Uint8Array }): Reference {
+		this.row(id);
+		this.checkRoom(id);
+		if (!input.data.byteLength) refuse("The file is empty");
+		if (input.data.byteLength > MAX_REFERENCE_BYTES) refuse(`The file is larger than the ${Math.round(MAX_REFERENCE_BYTES / 1024 / 1024)} MB limit`);
+		const name = this.writeReference(id, sanitizeFileName(input.name), input.data);
+		return this.insertReference(id, { kind: "file", name, path: `references/${name}`, url: null, size: input.data.byteLength, mime_type: input.mimeType || null });
+	}
+
+	addNote(id: string, input: { title: string; text: string }): Reference {
+		this.row(id);
+		this.checkRoom(id);
+		const title = input.title.trim();
+		const problems: string[] = [];
+		if (!title) problems.push("The note needs a title");
+		if (!input.text.trim()) problems.push("The note is empty");
+		if (input.text.length > MAX_NOTE_CHARS) problems.push(`The note is longer than ${MAX_NOTE_CHARS} characters`);
+		if (problems.length) throw new ValidationError(problems);
+		const body = `# ${title}\n\n${input.text.trim()}\n`;
+		const name = this.writeReference(id, `${slugify(title, 60, "note")}.md`, body);
+		return this.insertReference(id, { kind: "note", name: title, path: `references/${name}`, url: null, size: Buffer.byteLength(body), mime_type: "text/markdown" });
+	}
+
+	addLink(id: string, input: { url: string; title?: string }): Reference {
+		this.row(id);
+		this.checkRoom(id);
+		let url: URL;
+		try {
+			url = new URL(input.url.trim());
+		} catch {
+			return refuse("The link is not a valid URL");
+		}
+		if (url.protocol !== "http:" && url.protocol !== "https:") refuse("Only http and https links can be added");
+		return this.insertReference(id, { kind: "link", name: input.title?.trim() || url.href, path: null, url: url.href, size: null, mime_type: null });
+	}
+
+	removeReference(id: string, referenceId: number): void {
+		const r = this.db.query("SELECT * FROM refs WHERE id = ? AND workspace_id = ?").get(referenceId, id) as RefRow | null;
+		if (!r) refuse(`There is no reference ${referenceId} in this workspace`);
+		const ref = r as RefRow;
+		this.db.query("DELETE FROM refs WHERE id = ?").run(referenceId);
+		if (ref.path) {
+			const file = join(this.dirOf(id), "references", basename(ref.path));
+			rmSync(file, { force: true });
+		}
+		this.touch(id);
+		this.emit(id);
+	}
+
+	// --- phases ---
+
+	private setPhaseRow(id: string, phase: Phase, by: "learner" | "tutor"): void {
+		const at = this.now();
+		this.db.query("UPDATE workspaces SET phase = ? WHERE id = ?").run(phase, id);
+		this.db.query("INSERT INTO phase_history (workspace_id, phase, by, at) VALUES (?, ?, ?, ?)").run(id, phase, by, at);
+		this.touch(id, at);
+	}
+
+	private examWidgets(id: string, purpose: string): Widget[] {
+		return this.listWidgets(id).filter((w) => w.payload.kind === "exam" && w.payload.purpose === purpose);
+	}
+
+	setPhase(id: string, phase: Phase, by: "learner" | "tutor"): void {
+		const from = this.row(id).phase as Phase;
+		if (!PHASES.includes(phase)) refuse(`"${phase}" is not a phase`);
+		if (by === "learner") {
+			if (!(from === "setup" && phase === "placement")) refuse(`The learner can only move a workspace from setup to placement, not from ${from} to ${phase}`);
+		} else {
+			const map = this.skillMap(id);
+			const key = `${from}->${phase}`;
+			if (key === "placement->learning") {
+				if (!map) refuse("Save the skill map before moving from placement to learning");
+				if (!this.examWidgets(id, "placement").some((w) => w.status === "graded")) refuse("Grade the placement exam before moving from placement to learning");
+			} else if (key === "learning->final") {
+				if (!map || !map.subskills.every((s) => s.level >= this.target(id))) refuse("The final phase starts when every subskill has reached the target level; show a final exam once it has");
+			} else if (key === "final->learning") {
+				// a failed final exam: back to teaching
+			} else if (key === "final->complete") {
+				const finals = this.examWidgets(id, "final");
+				const latest = finals[finals.length - 1];
+				if (!latest || latest.status !== "graded") refuse("Grade the latest final exam before completing the course");
+			} else {
+				refuse(`The tutor cannot move a workspace from ${from} to ${phase}`);
+			}
+		}
+		this.db.transaction(() => this.setPhaseRow(id, phase, by))();
+		this.emit(id);
+	}
+
+	private target(id: string): Level {
+		return this.row(id).target as Level;
+	}
+
+	// --- skill map ---
+
+	skillMap(id: string): SkillMap | undefined {
+		const m = this.db.query("SELECT * FROM skill_maps WHERE workspace_id = ?").get(id) as { topic: string; focus: string | null; updated_at: string } | null;
+		if (!m) return undefined;
+		const subs = this.db.query("SELECT * FROM subskills WHERE workspace_id = ? ORDER BY position").all(id) as SubRow[];
+		return { topic: m.topic, subskills: subs.map(subskillOf), ...(m.focus ? { focus: m.focus } : {}), updatedAt: m.updated_at };
+	}
+
+	saveSkillMap(id: string, input: { topic: string; subskills: { id: string; name: string; description: string; branch?: string }[] }): SkillMap {
+		const phase = this.row(id).phase;
+		const problems: string[] = [];
+		if (!["placement", "learning", "final"].includes(phase)) problems.push(`The skill map can be saved in the placement, learning and final phases, not in ${phase}`);
+		if (!input.topic.trim()) problems.push("The skill map needs a topic");
+		const subs = input.subskills;
+		if (subs.length < MIN_SUBSKILLS || subs.length > MAX_SUBSKILLS) problems.push(`The skill map needs ${MIN_SUBSKILLS} to ${MAX_SUBSKILLS} subskills, not ${subs.length}`);
+		const seen = new Set<string>();
+		for (const s of subs) {
+			if (!SUBSKILL_ID_RE.test(s.id)) problems.push(`Subskill id "${s.id}" must be a lowercase slug of letters, digits and hyphens (at most 40 characters, not starting with a hyphen)`);
+			else if (seen.has(s.id)) problems.push(`Subskill id "${s.id}" is used twice`);
+			seen.add(s.id);
+			if (!s.name.trim()) problems.push(`Subskill "${s.id}" needs a name`);
+			if (!s.description.trim()) problems.push(`Subskill "${s.id}" needs a description`);
+		}
+		if (problems.length) throw new ValidationError(problems);
+		const at = this.now();
+		this.db.transaction(() => {
+			const old = new Map((this.db.query("SELECT * FROM subskills WHERE workspace_id = ?").all(id) as SubRow[]).map((s) => [s.id, s]));
+			const prev = this.db.query("SELECT focus FROM skill_maps WHERE workspace_id = ?").get(id) as { focus: string | null } | null;
+			const focus = prev?.focus && seen.has(prev.focus) ? prev.focus : null;
+			this.db.query("DELETE FROM subskills WHERE workspace_id = ?").run(id);
+			subs.forEach((s, i) => {
+				const o = old.get(s.id);
+				this.db
+					.query("INSERT INTO subskills (workspace_id, id, position, name, description, branch, level, level_changed_at, level_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+					.run(id, s.id, i, s.name.trim(), s.description.trim(), s.branch?.trim() || null, o?.level ?? 0, o?.level_changed_at ?? null, o?.level_reason ?? null);
+			});
+			this.db
+				.query("INSERT INTO skill_maps (workspace_id, topic, focus, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET topic = excluded.topic, focus = excluded.focus, updated_at = excluded.updated_at")
+				.run(id, input.topic.trim(), focus, at);
+			this.touch(id, at);
+		})();
+		this.emit(id);
+		return this.skillMap(id) as SkillMap;
+	}
+
+	setFocus(id: string, subskillId: string | undefined): void {
+		const map = this.skillMap(id);
+		if (subskillId !== undefined) {
+			if (!map) refuse("There is no skill map yet");
+			if (!map?.subskills.some((s) => s.id === subskillId)) refuse(`There is no subskill "${subskillId}" in the skill map`);
+		} else if (!map) return;
+		this.db.query("UPDATE skill_maps SET focus = ? WHERE workspace_id = ?").run(subskillId ?? null, id);
+		this.touch(id);
+		this.emit(id);
+	}
+
+	evidenceFor(id: string, subskillId: string): LevelEvidenceReport | undefined {
+		const sub = this.skillMap(id)?.subskills.find((s) => s.id === subskillId);
+		if (!sub) return undefined;
+		const e = levelEvidence(sub, this.attempts(id, { subskillId, limit: 100_000 }));
+		return { ...e, missing: missingForRaise(sub, e) };
+	}
+
+	setLevel(id: string, subskillId: string, level: Level, reason: string): Subskill {
+		const phase = this.row(id).phase as Phase;
+		const map = this.skillMap(id);
+		const sub = map?.subskills.find((s) => s.id === subskillId);
+		if (!sub) return refuse(`There is no subskill "${subskillId}" in the skill map`);
+		if (!LEVELS.includes(level)) refuse("The level must be an integer from 0 to 5");
+		if (!reason.trim()) refuse("A level change needs a reason: what the learner showed");
+		if (level === sub.level) refuse(`${subskillId} is already at level ${level}`);
+		if (phase === "setup") refuse("Levels cannot be set before the placement phase");
+		else if (phase === "placement") {
+			if (!this.examWidgets(id, "placement").some((w) => w.status === "graded")) refuse("Grade the placement exam before setting starting levels");
+			if (level > 4) refuse("Level 5 is never given at placement; it has to be earned with edge-case and teach-back checks while learning");
+		} else if (level > sub.level) {
+			const e = levelEvidence(sub, this.attempts(id, { subskillId, limit: 100_000 }));
+			if (level !== sub.level + 1) refuse(`A level rises one step at a time: ${subskillId} is at ${sub.level}, so the next level is ${sub.level + 1}, not ${level}`);
+			if (missingForRaise(sub, e).length) refuse(raiseRefusal(sub, level, e));
+		}
+		const at = this.now();
+		this.db.query("UPDATE subskills SET level = ?, level_changed_at = ?, level_reason = ? WHERE workspace_id = ? AND id = ?").run(level, at, reason.trim(), id, subskillId);
+		this.touch(id, at);
+		this.emit(id);
+		return subskillOf(this.db.query("SELECT * FROM subskills WHERE workspace_id = ? AND id = ?").get(id, subskillId) as SubRow);
+	}
+
+	// --- widgets ---
+
+	/** The refusal reasons for showing `payload` now (empty when fine). Shared by every show_* tool and the store. */
+	private payloadProblems(id: string, payload: WidgetPayload): string[] {
+		const phase = this.row(id).phase as Phase;
+		const map = this.skillMap(id);
+		const ids = new Set(map?.subskills.map((s) => s.id));
+		const problems: string[] = [];
+		const questions: QuestionSpec[] = payload.kind === "exam" ? payload.questions : payload.kind === "question" ? [payload.question] : [];
+		const testsOf = (q: { subskillIds: string[] }, label: string) => {
+			if (!q.subskillIds?.length) problems.push(`${label} must name at least one subskill it tests`);
+			for (const s of q.subskillIds ?? []) if (!ids.has(s)) problems.push(`${label} names the unknown subskill "${s}"`);
+		};
+		const seen = new Set<string>();
+		for (const q of questions) {
+			const label = `Question "${q.id}"`;
+			if (!q.id?.trim()) problems.push("Every question needs an id");
+			else if (seen.has(q.id)) problems.push(`Question id "${q.id}" is used twice`);
+			seen.add(q.id);
+			if (!q.prompt?.trim()) problems.push(`${label} needs a prompt`);
+			if (!ANSWER_FORMATS.includes(q.format)) problems.push(`${label} has an unknown format "${q.format}"`);
+			const choiceFormat = q.format === "multiple_choice" || q.format === "multi_select";
+			if (choiceFormat) {
+				if (!q.choices || q.choices.length < 2 || q.choices.length > 8 || q.choices.some((c) => !c.trim())) problems.push(`${label} needs 2 to 8 non-empty choices`);
+			} else if (q.choices?.length) problems.push(`${label} has choices but its format is ${q.format}; only multiple_choice and multi_select take choices`);
+			if (q.difficulty !== undefined && !(Number.isInteger(q.difficulty) && q.difficulty >= 1 && q.difficulty <= 5)) problems.push(`${label} has a difficulty outside 1 to 5`);
+			testsOf(q, label);
+		}
+		if (payload.kind === "exam") {
+			const p: ExamPayload = payload;
+			if (!EXAM_PURPOSES.includes(p.purpose)) problems.push(`The exam purpose must be one of ${EXAM_PURPOSES.join(", ")}`);
+			if (!p.title?.trim()) problems.push("The exam needs a title");
+			const n = p.questions.length;
+			const covered = new Set(p.questions.flatMap((q) => q.subskillIds ?? []));
+			const uncovered = () => (map?.subskills ?? []).filter((s) => !covered.has(s.id)).map((s) => s.id);
+			if (p.purpose === "placement") {
+				if (phase !== "placement") problems.push(`A placement exam can only be shown in the placement phase, not in ${phase}`);
+				if (!map) problems.push("Save the skill map before the placement exam");
+				if (n < 3 || n > 15) problems.push(`A placement exam has 3 to 15 questions, not ${n}`);
+				if (map && uncovered().length) problems.push(`Every subskill needs at least one placement question; not covered: ${uncovered().join(", ")}`);
+			} else if (p.purpose === "checkpoint") {
+				if (phase !== "learning") problems.push(`A checkpoint exam can only be shown in the learning phase, not in ${phase}`);
+				if (n < 2 || n > 10) problems.push(`A checkpoint exam has 2 to 10 questions, not ${n}`);
+			} else if (p.purpose === "final") {
+				if (phase !== "learning" && phase !== "final") problems.push(`A final exam can only be shown in the learning or final phase, not in ${phase}`);
+				const target = this.target(id);
+				const below = (map?.subskills ?? []).filter((s) => s.level < target).map((s) => `${s.id} (${s.level})`);
+				if (!map) problems.push("There is no skill map to examine");
+				else if (below.length) problems.push(`A final exam needs every subskill at the target level ${target}; below it: ${below.join(", ")}`);
+				if (n > 20) problems.push(`A final exam has at most 20 questions, not ${n}`);
+				if (map && uncovered().length) problems.push(`Every subskill needs at least one final question; not covered: ${uncovered().join(", ")}`);
+				if (!p.questions.some((q) => new Set(q.subskillIds).size >= 2)) problems.push("A final exam needs at least one integrative question that tests two or more subskills");
+			}
+		} else {
+			if (phase !== "learning" && phase !== "final") problems.push(`Questions and exercises can only be shown in the learning or final phase, not in ${phase}`);
+			if (!CHECKS.includes(payload.check)) problems.push(`Unknown check "${payload.check}"`);
+			else if (payload.check === "placement" || payload.check === "final") problems.push(`The check "${payload.check}" comes only from exams; use probe, recall, review, edge_case, teach_back or devils_advocate`);
+			if (payload.kind === "exercise") {
+				if (!payload.title?.trim()) problems.push("The exercise needs a title");
+				if (!payload.task?.trim()) problems.push("The exercise needs a task");
+				if (!["code", "text", "math"].includes(payload.format)) problems.push("The exercise format must be code, text or math");
+				testsOf(payload, "The exercise");
+			}
+		}
+		return problems;
+	}
+
+	showWidget(id: string, input: { payload: WidgetPayload; answerKey?: Record<string, string>; sessionId?: string; toolUseId?: string }): Widget {
+		const problems = this.payloadProblems(id, input.payload);
+		if (problems.length) throw new ValidationError(problems);
+		const valid = new Set(questionIdsOf(input.payload));
+		const key = Object.entries(input.answerKey ?? {}).filter(([k, v]) => valid.has(k) && v.trim());
+		const at = this.now();
+		let widgetId = 0;
+		this.db.transaction(() => {
+			this.db.query("UPDATE widgets SET status = 'superseded' WHERE workspace_id = ? AND status = 'open'").run(id);
+			const res = this.db
+				.query("INSERT INTO widgets (workspace_id, session_id, tool_use_id, payload, answer_key, status, created_at) VALUES (?, ?, ?, ?, ?, 'open', ?)")
+				.run(id, input.sessionId ?? null, input.toolUseId ?? null, JSON.stringify(input.payload), key.length ? JSON.stringify(Object.fromEntries(key)) : null, at);
+			widgetId = Number(res.lastInsertRowid);
+			if (input.payload.kind === "exam" && input.payload.purpose === "final" && this.row(id).phase === "learning") this.setPhaseRow(id, "final", "tutor");
+			else this.touch(id, at);
+		})();
+		this.emit(id);
+		return this.widget(id, widgetId) as Widget;
+	}
+
+	widget(id: string, widgetId: number): Widget | undefined {
+		const r = this.db.query("SELECT * FROM widgets WHERE id = ? AND workspace_id = ?").get(widgetId, id) as WidgetRow | null;
+		return r ? widgetOf(r) : undefined;
+	}
+
+	answerKey(id: string, widgetId: number): Record<string, string> | undefined {
+		const r = this.db.query("SELECT answer_key FROM widgets WHERE id = ? AND workspace_id = ?").get(widgetId, id) as { answer_key: string | null } | null;
+		return r?.answer_key ? (JSON.parse(r.answer_key) as Record<string, string>) : undefined;
+	}
+
+	listWidgets(id: string, opts?: { status?: WidgetStatus }): Widget[] {
+		const rows = opts?.status
+			? (this.db.query("SELECT * FROM widgets WHERE workspace_id = ? AND status = ? ORDER BY id").all(id, opts.status) as WidgetRow[])
+			: (this.db.query("SELECT * FROM widgets WHERE workspace_id = ? ORDER BY id").all(id) as WidgetRow[]);
+		return rows.map(widgetOf);
+	}
+
+	private needWidget(id: string, widgetId: number): Widget {
+		const w = this.widget(id, widgetId);
+		if (!w) return refuse(`There is no widget ${widgetId} in this workspace`);
+		return w;
+	}
+
+	submitWidget(id: string, widgetId: number, answers: Answers): Widget {
+		const w = this.needWidget(id, widgetId);
+		if (w.status !== "open") refuse(`Widget ${widgetId} is ${w.status}, not open, so it cannot take answers`);
+		const specs = new Map<string, QuestionSpec | undefined>();
+		if (w.payload.kind === "exam") for (const q of w.payload.questions) specs.set(q.id, q);
+		else if (w.payload.kind === "question") specs.set(w.payload.question.id, w.payload.question);
+		else specs.set("answer", undefined);
+		const problems: string[] = [];
+		for (const [k, v] of Object.entries(answers)) {
+			if (!specs.has(k)) {
+				problems.push(`"${k}" is not a question of this widget (its questions: ${[...specs.keys()].join(", ")})`);
+				continue;
+			}
+			if (typeof v !== "string") {
+				problems.push(`The answer to "${k}" must be text`);
+				continue;
+			}
+			if (v.length > MAX_ANSWER_CHARS) problems.push(`The answer to "${k}" is longer than ${MAX_ANSWER_CHARS} characters`);
+			const q = specs.get(k);
+			const n = q?.choices?.length ?? 0;
+			if (q?.format === "multiple_choice" && v !== "" && !(/^\d+$/.test(v) && Number(v) < n)) problems.push(`The answer to "${k}" must be one choice index from 0 to ${n - 1}, or empty`);
+			if (q?.format === "multi_select" && v !== "") {
+				const parts = v.split(",");
+				if (!parts.every((p) => /^\d+$/.test(p) && Number(p) < n) || new Set(parts).size !== parts.length) problems.push(`The answer to "${k}" must be unique choice indexes from 0 to ${n - 1} joined with commas, or empty`);
+			}
+		}
+		if (problems.length) throw new ValidationError(problems);
+		const full: Answers = {};
+		for (const k of specs.keys()) full[k] = answers[k] ?? "";
+		const at = this.now();
+		this.db.query("UPDATE widgets SET status = 'submitted', answers = ?, submitted_at = ? WHERE id = ?").run(JSON.stringify(full), at, widgetId);
+		this.touch(id, at);
+		this.emit(id);
+		return this.widget(id, widgetId) as Widget;
+	}
+
+	gradeWidget(id: string, widgetId: number, input: { grades: Grade[]; summary?: string }): Widget {
+		const w = this.needWidget(id, widgetId);
+		if (w.status === "graded") refuse(`Widget ${widgetId} was already graded`);
+		if (w.status === "superseded") refuse(`Widget ${widgetId} was superseded before it was answered, so it cannot be graded`);
+		const wanted = questionIdsOf(w.payload);
+		const problems: string[] = [];
+		const seen = new Set<string>();
+		for (const g of input.grades) {
+			if (!wanted.includes(g.questionId)) problems.push(`"${g.questionId}" is not a question of this widget (its questions: ${wanted.join(", ")})`);
+			else if (seen.has(g.questionId)) problems.push(`Question "${g.questionId}" is graded twice`);
+			seen.add(g.questionId);
+			if (!VERDICTS.includes(g.verdict)) problems.push(`The verdict for "${g.questionId}" must be correct, partial or incorrect`);
+			if (!g.feedback?.trim()) problems.push(`The grade for "${g.questionId}" needs feedback for the learner`);
+		}
+		const missing = wanted.filter((q) => !seen.has(q));
+		if (missing.length) problems.push(`Every question must be graded exactly once; missing: ${missing.join(", ")}`);
+		if (problems.length) throw new ValidationError(problems);
+		const check: Check = w.payload.kind === "exam" ? EXAM_CHECK[w.payload.purpose] : w.payload.check;
+		const tests = subskillsByQuestion(w.payload);
+		const known = new Set(this.skillMap(id)?.subskills.map((s) => s.id));
+		const at = this.now();
+		this.db.transaction(() => {
+			this.db.query("UPDATE widgets SET status = 'graded', grades = ?, summary = ?, graded_at = ? WHERE id = ?").run(JSON.stringify(input.grades.map((g) => ({ questionId: g.questionId, verdict: g.verdict, feedback: g.feedback.trim() }))), input.summary?.trim() || null, at, widgetId);
+			for (const g of input.grades) {
+				for (const s of tests.get(g.questionId) ?? []) {
+					if (!known.has(s)) continue;
+					this.db.query("INSERT INTO attempts (workspace_id, subskill_id, check_kind, verdict, widget_id, question_id, note, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)").run(id, s, check, g.verdict, widgetId, g.questionId, this.now());
+				}
+			}
+			this.touch(id);
+		})();
+		this.emit(id);
+		return this.widget(id, widgetId) as Widget;
+	}
+
+	// --- attempts and misconceptions ---
+
+	recordAttempt(id: string, input: { subskillId: string; check: Check; verdict: Verdict; note?: string }): Attempt {
+		const phase = this.row(id).phase;
+		const problems: string[] = [];
+		if (phase !== "learning" && phase !== "final") problems.push(`Attempts are recorded in the learning and final phases, not in ${phase}`);
+		if (!this.skillMap(id)?.subskills.some((s) => s.id === input.subskillId)) problems.push(`There is no subskill "${input.subskillId}" in the skill map`);
+		if (!CHECKS.includes(input.check)) problems.push(`Unknown check "${input.check}"`);
+		else if (input.check === "placement" || input.check === "final") problems.push(`The check "${input.check}" comes only from graded exams, not from record_attempt`);
+		if (!VERDICTS.includes(input.verdict)) problems.push("The verdict must be correct, partial or incorrect");
+		if (problems.length) throw new ValidationError(problems);
+		const at = this.now();
+		const res = this.db.query("INSERT INTO attempts (workspace_id, subskill_id, check_kind, verdict, note, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, input.subskillId, input.check, input.verdict, input.note?.trim() || null, at);
+		this.touch(id, at);
+		this.emit(id);
+		return attemptOf(this.db.query("SELECT * FROM attempts WHERE id = ?").get(Number(res.lastInsertRowid)) as AttemptRow);
+	}
+
+	attempts(id: string, opts?: { subskillId?: string; limit?: number }): Attempt[] {
+		const limit = opts?.limit ?? 50;
+		const rows = opts?.subskillId
+			? (this.db.query("SELECT * FROM attempts WHERE workspace_id = ? AND subskill_id = ? ORDER BY id DESC LIMIT ?").all(id, opts.subskillId, limit) as AttemptRow[])
+			: (this.db.query("SELECT * FROM attempts WHERE workspace_id = ? ORDER BY id DESC LIMIT ?").all(id, limit) as AttemptRow[]);
+		return rows.map(attemptOf);
+	}
+
+	private misconceptions(id: string): Misconception[] {
+		return (this.db.query("SELECT * FROM misconceptions WHERE workspace_id = ? ORDER BY id").all(id) as MisRow[]).map((r) => ({
+			id: r.id,
+			...(r.subskill_id ? { subskillId: r.subskill_id } : {}),
+			text: r.text,
+			resolved: r.resolved === 1,
+			createdAt: r.created_at,
+		}));
+	}
+
+	addMisconception(id: string, input: { subskillId?: string; text: string }): Misconception {
+		this.row(id);
+		const problems: string[] = [];
+		if (!input.text.trim()) problems.push("The misconception needs text");
+		if (input.subskillId !== undefined && !this.skillMap(id)?.subskills.some((s) => s.id === input.subskillId)) problems.push(`There is no subskill "${input.subskillId}" in the skill map`);
+		if (problems.length) throw new ValidationError(problems);
+		const at = this.now();
+		const res = this.db.query("INSERT INTO misconceptions (workspace_id, subskill_id, text, created_at) VALUES (?, ?, ?, ?)").run(id, input.subskillId ?? null, input.text.trim(), at);
+		this.touch(id, at);
+		this.emit(id);
+		return this.misconceptions(id).find((m) => m.id === Number(res.lastInsertRowid)) as Misconception;
+	}
+
+	resolveMisconception(id: string, misconceptionId: number): void {
+		const res = this.db.query("UPDATE misconceptions SET resolved = 1 WHERE id = ? AND workspace_id = ?").run(misconceptionId, id);
+		if (!res.changes) refuse(`There is no misconception ${misconceptionId} in this workspace`);
+		this.touch(id);
+		this.emit(id);
+	}
+}
