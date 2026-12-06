@@ -5,12 +5,13 @@
 // Activity: recent checks and open misconceptions. Everything the tutor or the learner wrote reaches the page as
 // textContent; the page builds the DOM from the snapshot and replaces a tab's content when the snapshot changes
 // (the reference forms are built once, so a half-written note survives). Files upload one by one through
-// uploadFilesTo (also for files attached in the lobby's create form, which start once the page is in the new
-// workspace); while one of the current workspace's uploads is in flight its placement quiz cannot start.
+// uploadFilesTo (also for files attached in the lobby's create form, which upload and then start the placement quiz
+// by themselves, with the panel left closed so the chat stays first); while a workspace's uploads or automatic start
+// are in flight its Start button is disabled.
 
 import { confirmDialog } from "@get-ouroboros/ouroboros-web/src/confirm.ts";
 import { el, icon, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
-import { type ActionButton, addComposerButton, addPanel, type Panel, switchSession } from "@get-ouroboros/ouroboros-web/src/extend.ts";
+import { type ActionButton, addComposerButton, addPanel, type Panel } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import { MAX_NOTE_CHARS, MAX_REFERENCE_BYTES, MAX_REFERENCES, type Reference, type WorkspaceSnapshot } from "../src/types.ts";
 import {
 	formatSize,
@@ -27,7 +28,7 @@ import {
 	timeAgo,
 } from "./learn.ts";
 import { failure, field, fileDropZone, input, LINK_ICON, phaseBadge, progressBar, textarea, verdictChip } from "./parts.ts";
-import { ask, currentSessionId, currentSnapshot, learn, subscribe } from "./state.ts";
+import { ask, currentSessionId, currentSnapshot, learn, openSession, subscribe } from "./state.ts";
 import { onOpenCount } from "./widgets.ts";
 import s from "./workspace.module.css";
 
@@ -54,17 +55,42 @@ const idOf = (snap: WorkspaceSnapshot) => {
 };
 /** The "Start placement quiz" button in the composer bar, present while the workspace is in setup. */
 let composerStart: ActionButton | undefined;
-let starting = false;
 /** Uploads in flight by workspace id; the placement quiz of a workspace waits for its own. */
 const uploading = new Map<string, number>();
 const uploadingHere = () => uploading.get(learn.currentId ?? "") ?? 0;
-/** A workspace just created: its panel opens on the References tab, and its attachments upload, once the page is in it. */
-let openOnArrival: { id: string; files: File[] } | undefined;
+/** Placement starts in flight by workspace id (by hand, or automatic: its attachments' upload, then the request). */
+const startState = new Map<string, "uploading" | "starting">();
+/** What keeps the current workspace's quiz from starting by hand right now, as the start button's label. */
+function busyLabel(): string | undefined {
+	const state = startState.get(learn.currentId ?? "");
+	if (state === "starting") return "Starting…";
+	if (state === "uploading" || uploadingHere() > 0) return "Uploading files…";
+}
 
-/** Switches to a just-created workspace's session; once the page is in it, opens References and uploads the files. */
+/** Switches to a just-created workspace's session (the chat stays first, the panel closed) and starts it at once:
+ *  once the new socket is open, uploads the attachments, then asks for the placement quiz in the session the create
+ *  reply named, so it does not depend on which session the page shows later. On failure the composer's Start button
+ *  stays as the manual fallback. */
 export function enterCreatedWorkspace(workspaceId: string, sessionId: string, files: File[]) {
-	openOnArrival = { id: workspaceId, files };
-	switchSession(sessionId);
+	startState.set(workspaceId, files.length > 0 ? "uploading" : "starting");
+	render();
+	void (async () => {
+		try {
+			// Requests sent before the switched socket opens would be dropped.
+			await openSession(sessionId);
+			if (files.length > 0) {
+				await uploadFilesTo(workspaceId, files);
+				startState.set(workspaceId, "starting");
+				render();
+			}
+			await ask({ type: "learn.startPlacement", workspaceId, sessionId });
+		} catch (e) {
+			failure(e);
+		} finally {
+			startState.delete(workspaceId);
+			render();
+		}
+	})();
 }
 
 function selectTab(next: Tab, focus = false) {
@@ -84,7 +110,7 @@ function selectTab(next: Tab, focus = false) {
 async function startPlacement() {
 	const snap = currentSnapshot();
 	const sessionId = currentSessionId();
-	if (!snap || starting || uploadingHere() > 0) return;
+	if (!snap || busyLabel()) return;
 	if (!sessionId) {
 		failure(new Error("No session to start the quiz in yet."));
 		return;
@@ -97,23 +123,24 @@ async function startPlacement() {
 		});
 		if (!ok) return;
 	}
-	starting = true;
+	const id = snap.workspace.id;
+	startState.set(id, "starting");
 	render();
 	try {
-		await ask({ type: "learn.startPlacement", workspaceId: snap.workspace.id, sessionId });
+		await ask({ type: "learn.startPlacement", workspaceId: id, sessionId });
 		panel.close();
 	} catch (e) {
 		failure(e);
 	} finally {
-		starting = false;
+		startState.delete(id);
 		render();
 	}
 }
 
 function startButton(): HTMLButtonElement {
-	const b = el("button", `${ui.primary} ${s.primary}`, starting ? "Starting…" : uploadingHere() > 0 ? "Uploading files…" : "Start placement quiz");
+	const b = el("button", `${ui.primary} ${s.primary}`, busyLabel() ?? "Start placement quiz");
 	b.type = "button";
-	b.disabled = starting || uploadingHere() > 0 || !learn.online;
+	b.disabled = !!busyLabel() || !learn.online;
 	b.addEventListener("click", () => void startPlacement());
 	return b;
 }
@@ -460,7 +487,11 @@ function render() {
 		composerStart.remove();
 		composerStart = undefined;
 	}
-	if (composerStart) composerStart.button.disabled = starting || uploadingHere() > 0 || !learn.online;
+	if (composerStart) {
+		const busy = busyLabel();
+		composerStart.setLabel(busy ?? "Start placement quiz", busy ? undefined : "Take a short quiz so the tutor knows where you start");
+		composerStart.button.disabled = !!busy || !learn.online;
+	}
 
 	for (const row of uploads.children) (row as HTMLElement).hidden = (row as HTMLElement).dataset.workspaceId !== learn.currentId;
 	if (!snap) return;
@@ -469,7 +500,7 @@ function render() {
 	activityCount.textContent = String(misconceptions);
 	if (tab === "progress") {
 		// The Progress tab holds the start button, so it is also redrawn when the connection or the request changes.
-		const key = `${idOf(snap)}|${starting}|${uploadingHere() > 0}|${learn.online}`;
+		const key = `${idOf(snap)}|${busyLabel()}|${learn.online}`;
 		if (drawn.progress !== key) {
 			drawn.progress = key;
 			renderProgress(snap);
@@ -530,17 +561,6 @@ export function initWorkspace() {
 	// The open count on the header button.
 	onOpenCount((n) => panel.setBadge(n ? String(n) : undefined, `${n} open ${n === 1 ? "question" : "questions"}`));
 
-	subscribe(() => {
-		if (openOnArrival && learn.currentId === openOnArrival.id && currentSnapshot()) {
-			const { id, files } = openOnArrival;
-			openOnArrival = undefined;
-			tab = "references";
-			selectTab("references");
-			panel.open();
-			void uploadFilesTo(id, files);
-			return;
-		}
-		render();
-	});
+	subscribe(render);
 	selectTab("progress");
 }

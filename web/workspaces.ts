@@ -1,8 +1,8 @@
 // The lobby card: a session in the workspaces root itself (the lobby) has nothing to learn in, so the chat shows a
 // card above its transcript with the form that creates a workspace (name, goal, attachments, target) and the list of
 // existing workspaces to open. The card is built once, so a half-typed form survives re-renders; only the list is
-// refreshed. Attachments chosen in the form upload as references once the page is in the new workspace, with
-// progress in its References tab.
+// refreshed. Creating switches to the new workspace's chat, uploads the attachments as references (progress in its
+// References tab) and starts the placement quiz by itself; the Workspace panel stays closed.
 //
 // The pane's log is rebuilt by upstream on every session switch and replay, so a MutationObserver puts the card back
 // as the log's first child while the session is the lobby, and takes it out otherwise. Entering the lobby scrolls the
@@ -133,9 +133,9 @@ function buildForm(): HTMLFormElement {
 		r.checked = level === DEFAULT_TARGET;
 		l.append(document.createTextNode(label));
 	}
-	const submit = el("button", `${ui.primary} ${s.primary}`, "Create workspace");
+	const submit = el("button", `${ui.primary} ${s.primary}`, "Create and start");
 	submit.type = "submit";
-	form.append(field("Name", nameInput), field("What do you want to learn, and why?", goal, true), attachments, target, error, submit);
+	form.append(field("Name", nameInput), field("What do you want to learn, and why?", goal, true), attachments, target, error, el("p", s.muted, "The tutor reads your attachments and starts with a short placement quiz in the chat. You can add more references later in the Workspace panel."), submit);
 	form.addEventListener("submit", (e) => {
 		e.preventDefault();
 		const name = nameInput.value.trim();
