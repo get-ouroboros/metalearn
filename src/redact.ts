@@ -70,18 +70,9 @@ export function redactEvent(e: AgentEvent): AgentEvent | undefined {
 	}
 }
 
-/** The backend with its events redacted before anything sees them (the session, the page, the saved history). Other
- *  members pass through, functions bound to the backend, and `instanceof` still holds. */
-export function redacting<B extends Backend>(backend: B): B {
-	const send: Backend["send"] = (prompt, onEvent, images) =>
-		backend.send(
-			prompt,
-			(e) => {
-				const r = redactEvent(e);
-				if (r) onEvent(r);
-			},
-			images,
-		);
+/** The backend with `send` replaced. Other members pass through, functions bound to the backend, and `instanceof`
+ *  still holds. */
+export function withSend<B extends Backend>(backend: B, send: Backend["send"]): B {
 	return new Proxy(backend, {
 		get(target, prop) {
 			if (prop === "send") return send;
@@ -89,6 +80,20 @@ export function redacting<B extends Backend>(backend: B): B {
 			return typeof v === "function" ? v.bind(target) : v;
 		},
 	});
+}
+
+/** The backend with its events redacted before anything sees them (the session, the page, the saved history). */
+export function redacting<B extends Backend>(backend: B): B {
+	return withSend(backend, (prompt, onEvent, images) =>
+		backend.send(
+			prompt,
+			(e) => {
+				const r = redactEvent(e);
+				if (r) onEvent(r);
+			},
+			images,
+		),
+	);
 }
 
 /** A saved transcript with the same redaction, for sessions saved before it existed. */
