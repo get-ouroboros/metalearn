@@ -64,9 +64,12 @@ export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnl
  *  readOnly: should `configure` ever not be applied, upstream gives no edits.
  *  taskNote: false keeps the note upstream puts in front of prompts, written for coding tasks, off.
  *  onOutstandingQuestion, which upstream's Session always passes, is dropped: it would give the tutor upstream's
- *  submit_question tool, which the replaced system prompt does not mention. */
+ *  submit_question tool, which the replaced system prompt does not mention.
+ *  suggestSessions, which upstream's Session passes to every backend, is dropped for the same reason: it would add the
+ *  suggest_new_session tool ("chat" server), its hook and a coding-oriented prompt note, none of which the replaced prompt
+ *  mentions (and the lobby has no tools at all). */
 export function tutorBackendOptions(opts: TutorBackendOptions): ClaudeBackendOptions {
-	const { store, sessionId, workspaceId, code, onOutstandingQuestion: _questions, ...upstream } = opts;
+	const { store, sessionId, workspaceId, code, onOutstandingQuestion: _questions, suggestSessions: _suggest, ...upstream } = opts;
 	const config: TutorBackendConfig = { store, sessionId, workspaceId, code };
 	return {
 		...upstream,

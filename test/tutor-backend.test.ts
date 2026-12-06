@@ -157,10 +157,11 @@ test("the lobby: a cwd that is no workspace gets no tools, no learn server and t
 
 test("configure: an idle query gets the isolation only; the backend is upstream's", () => {
 	const { store, ws, dir } = setup();
-	const opts = tutorBackendOptions({ role: "tutor", cwd: scratchDir(dir), model: "m", store, workspaceId: ws.id, onOutstandingQuestion: () => {} });
+	const opts = tutorBackendOptions({ role: "tutor", cwd: scratchDir(dir), model: "m", store, workspaceId: ws.id, onOutstandingQuestion: () => {}, suggestSessions: true });
 	expect(opts.readOnly).toBe(true);
 	expect(opts.taskNote).toBe(false);
 	expect(opts.onOutstandingQuestion).toBeUndefined();
+	expect(opts.suggestSessions).toBeUndefined();
 	const idle = opts.configure!({ cwd: dir }, { idle: true, side: false });
 	expect(idle.settingSources).toEqual(["user"]);
 	expect(idle.mcpServers).toBeUndefined();
