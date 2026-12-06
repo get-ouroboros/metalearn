@@ -1,7 +1,7 @@
 // The page's pure logic (web/learn.ts): workspace matching, answer encoding and drafts, scoring, finding a widget from
 // a tool call, widget placement and the skill-map and list formatting. No DOM involved.
 import { expect, test } from "bun:test";
-import { widgetMarker, type QuestionSpec, type Subskill, type Widget } from "../src/types.ts";
+import { DONT_KNOW, widgetMarker, type QuestionSpec, type Subskill, type Widget } from "../src/types.ts";
 import {
 	answerProgress,
 	buildAnswers,
@@ -252,4 +252,16 @@ test("chooseAttachments handles a mixed batch without mutating the current list"
 	expect(r.chosen.map((f) => f.name)).toEqual(["a", "g"]);
 	expect(r.problems).toHaveLength(2);
 	expect(current).toHaveLength(1);
+});
+
+test("DONT_KNOW counts as answered for every format, even with a starter, and is passed through", () => {
+	const choice = q({ id: "c", format: "multiple_choice" });
+	const multi = q({ id: "m", format: "multi_select" });
+	const text = q({ id: "t" });
+	const code = q({ id: "k", format: "code", starter: "def f():" });
+	for (const question of [choice, multi, text, code]) expect(isAnswered(question, DONT_KNOW)).toBe(true);
+	expect(decodeMulti(DONT_KNOW)).toEqual([]);
+	const qs = [choice, multi, text, code];
+	expect(answerProgress(qs, { c: DONT_KNOW, m: "", t: DONT_KNOW, k: "def f():" })).toMatchObject({ answered: 2, total: 4 });
+	expect(buildAnswers(qs, { c: DONT_KNOW, m: "1,2", t: DONT_KNOW, k: DONT_KNOW })).toEqual({ c: DONT_KNOW, m: "1,2", t: DONT_KNOW, k: DONT_KNOW });
 });

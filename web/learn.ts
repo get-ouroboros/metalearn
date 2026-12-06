@@ -4,6 +4,7 @@
 
 import {
 	type Answers,
+	DONT_KNOW,
 	type Attempt,
 	type Grade,
 	LEVEL_LABELS,
@@ -80,7 +81,7 @@ export const encodeMulti = (indexes: Iterable<number>) => [...new Set(indexes)].
 
 /** The indexes in a multi_select answer. */
 export function decodeMulti(value: string | undefined): number[] {
-	if (!value) return [];
+	if (!value || value === DONT_KNOW) return [];
 	return [...new Set(value.split(",").map((x) => Number.parseInt(x, 10)).filter((n) => Number.isInteger(n) && n >= 0))].toSorted((a, b) => a - b);
 }
 
@@ -90,6 +91,7 @@ export const choiceLetter = (index: number) => String.fromCharCode(65 + index);
 /** Whether the learner has answered: a choice picked, or text that differs from the starter and is not blank. */
 export function isAnswered(q: Pick<QuestionSpec, "format" | "starter">, value: string | undefined): boolean {
 	if (value === undefined) return false;
+	if (value === DONT_KNOW) return true;
 	if (q.format === "multiple_choice" || q.format === "multi_select") return value.trim() !== "";
 	const text = value.trim();
 	return text !== "" && text !== (q.starter ?? "").trim();

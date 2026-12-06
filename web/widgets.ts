@@ -20,7 +20,7 @@ import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
 import { panes } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import { storageKey } from "@get-ouroboros/ouroboros-web/src/store.ts";
 import type { ToolData } from "@get-ouroboros/ouroboros-web/src/transcript.ts";
-import type { Answers, ExamPurpose, Grade, QuestionSpec, Verdict, Widget } from "../src/types.ts";
+import { type Answers, DONT_KNOW, type ExamPurpose, type Grade, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
 import {
 	answerKey,
 	answerProgress,
@@ -154,7 +154,7 @@ function choiceInputs(q: QuestionSpec, name: string, values: Answers, onChange: 
 		input.type = multi ? "checkbox" : "radio";
 		input.name = name;
 		input.value = String(i);
-		input.checked = multi ? chosen.has(i) : values[answerKey(q)] === String(i);
+		input.checked = multi ? chosen.has(i) : values[answerKey(q)] === String(i); // never true for the don't-know sentinel
 		label.append(el("span", s.letter, `${choiceLetter(i)}.`), markdown(s.choiceText, text));
 		input.addEventListener("change", () => {
 			if (multi) {
@@ -177,14 +177,19 @@ function autosize(area: HTMLTextAreaElement) {
 	area.style.height = `${Math.min(area.scrollHeight + 2, 480)}px`;
 }
 
+/** What a text question holds when nothing is typed: the starter of code and long answers, else "". */
+const emptyValue = (q: QuestionSpec) => (q.starter && (q.format === "code" || q.format === "long_answer") ? q.starter : "");
+
 function textInput(q: QuestionSpec, label: string, values: Answers, onChange: () => void, onEnter?: () => void): HTMLElement {
 	const key = answerKey(q);
+	// The "I don't know" sentinel is never shown in the box; the box keeps what it had.
+	const shown = values[key] === DONT_KNOW ? emptyValue(q) : (values[key] ?? "");
 	if (q.format === "short_answer") {
 		const input = el("input", s.input);
 		input.type = "text";
 		input.autocomplete = "off";
 		input.setAttribute("aria-label", label);
-		input.value = values[key] ?? "";
+		input.value = shown;
 		input.addEventListener("input", () => {
 			values[key] = input.value;
 			onChange();
@@ -201,7 +206,7 @@ function textInput(q: QuestionSpec, label: string, values: Answers, onChange: ()
 	const area = el("textarea", `${s.area}${isCode ? ` ${s.code}` : ""}`);
 	area.setAttribute("aria-label", label);
 	area.rows = isCode ? 8 : 5;
-	area.value = values[key] ?? "";
+	area.value = shown;
 	area.spellcheck = !isCode;
 	if (isCode) {
 		area.autocapitalize = "off";
@@ -237,6 +242,36 @@ function textInput(q: QuestionSpec, label: string, values: Answers, onChange: ()
 	return wrap;
 }
 
+/** Adds the "I don't know" checkbox under a question's inputs; checking it answers DONT_KNOW and disables the inputs. */
+function addDontKnow(q: QuestionSpec, body: HTMLElement, values: Answers, onChange: () => void) {
+	const key = answerKey(q);
+	// The answer's own controls, taken before the checkbox joins them.
+	const controls = [...body.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")];
+	// What the question held before "I don't know" was checked, restored on uncheck.
+	let previous = values[key] === DONT_KNOW ? emptyValue(q) : (values[key] ?? "");
+	const apply = (on: boolean) => {
+		for (const c of controls) {
+			c.toggleAttribute("data-dk", on);
+			c.disabled = on;
+		}
+	};
+	const label = el("label", s.dontKnow);
+	const box = label.appendChild(el("input"));
+	box.type = "checkbox";
+	box.checked = values[key] === DONT_KNOW;
+	label.append(document.createTextNode("I don't know"));
+	box.addEventListener("change", () => {
+		if (box.checked) {
+			if (values[key] !== DONT_KNOW) previous = values[key] ?? "";
+			values[key] = DONT_KNOW;
+		} else values[key] = previous;
+		apply(box.checked);
+		onChange();
+	});
+	apply(box.checked);
+	body.append(label);
+}
+
 /** One question as an input: a fieldset whose legend is the prompt. */
 function questionInput(q: QuestionSpec, index: number, numbered: boolean, values: Answers, uid: string, onChange: () => void, onEnter?: () => void): HTMLElement {
 	const set = el("fieldset", s.question);
@@ -251,6 +286,7 @@ function questionInput(q: QuestionSpec, index: number, numbered: boolean, values
 			body.prepend(hint);
 		}
 	} else body.append(textInput(q, `${legendText(index, numbered)}: your answer`, values, onChange, onEnter));
+	addDontKnow(q, body, values, onChange);
 	set.append(body);
 	return set;
 }
@@ -262,7 +298,10 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 	const uid = `mlw${++counter}`;
 	const titleId = `${uid}-title`;
 	const values: Answers = {};
-	for (const q of questions) if (q.starter && (q.format === "code" || q.format === "long_answer")) values[answerKey(q)] = q.starter;
+	for (const q of questions) {
+		const init = emptyValue(q);
+		if (init) values[answerKey(q)] = init;
+	}
 	Object.assign(values, loadDraft(w.workspaceId, w));
 
 	const form = el("form");
@@ -271,7 +310,7 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 	form.append(header(w, "open", title, titleId));
 	if (p.kind === "exam") {
 		if (p.instructions) form.append(markdown(s.instructions, p.instructions));
-		if (p.purpose === "placement") form.append(el("p", s.note, "It's fine to leave a question blank or say you don't know. This only shows the tutor where to start."));
+		if (p.purpose === "placement") form.append(el("p", s.note, "It's fine to choose “I don't know” or leave a question blank. This only shows the tutor where to start."));
 	}
 	if (p.kind === "exercise") {
 		form.append(markdown(s.instructions, p.task));
@@ -310,6 +349,7 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 		const set = el("fieldset", `${s.question} ${s.single}`);
 		set.append(el("legend", s.srOnly, "Your answer"));
 		set.append(textInput(q, "Your answer", values, changed));
+		addDontKnow(q, set, values, changed);
 		box.append(set);
 		form.append(box);
 	} else {
@@ -379,7 +419,7 @@ async function send(entry: Entry, w: Widget, questions: QuestionSpec[], values: 
 /** Disables the inputs while offline or sending, and enables them again after. */
 function lock(entry: Entry) {
 	const locked = !learn.online || entry.sending;
-	for (const c of entry.root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>("input, textarea, button")) c.disabled = locked;
+	for (const c of entry.root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>("input, textarea, button")) c.disabled = locked || c.hasAttribute("data-dk");
 	(entry.root.querySelector("form") as (HTMLFormElement & { refresh?: () => void }) | null)?.refresh?.();
 	const submit = entry.root.querySelector<HTMLButtonElement>("button[data-primary]");
 	if (submit) submit.textContent = entry.sending ? "Sending\u2026" : (submit.dataset.label ?? "Submit");
@@ -391,6 +431,10 @@ function lock(entry: Entry) {
 function answerView(q: QuestionSpec, value: string | undefined): HTMLElement {
 	const box = el("div", s.answer);
 	box.append(el("div", s.answerLabel, "Your answer"));
+	if (value === DONT_KNOW) {
+		box.append(el("p", `${s.answerText} ${s.blank}`, "I don't know"));
+		return box;
+	}
 	const empty = value === undefined || value.trim() === "";
 	if (empty) {
 		box.append(el("p", `${s.answerText} ${s.blank}`, "Left blank"));
