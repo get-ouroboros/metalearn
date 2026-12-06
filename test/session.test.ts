@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { ClaudeBackend, loadSaved } from "@get-ouroboros/ouroboros-server";
 import { LearnStore } from "../src/db.ts";
 import { TUTOR } from "../src/defaults.ts";
-import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, createSessionManager, SessionStores, type SessionDeps, backendFactory } from "../src/session.ts";
+import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory } from "../src/session.ts";
 import { FakeTutor } from "./fake-tutor.ts";
 
 const dirs: string[] = [];
@@ -226,4 +226,40 @@ test("the stores: started sessions are listed, and flushing writes their history
 	await sessions.get(sessionId).session.chat(TUTOR, "hi");
 	expect(deps.stores.startedSessionIds()).toEqual([sessionId]);
 	deps.stores.flushHistory();
+});
+
+test("resumeSession: a workspace session and a lobby session come back with their transcript", async () => {
+	const first = setup();
+	const ws = first.store.createWorkspace({ name: "A" });
+	const w = first.sessions.add("w1", undefined, first.store.dirOf(ws.id));
+	const l = first.sessions.add("l1");
+	await w.session.chat(TUTOR, "teach me");
+	await l.session.chat(TUTOR, "hello lobby");
+	first.deps.stores.flushHistory();
+
+	const tutors: FakeTutor[] = [];
+	const deps: SessionDeps = { ...first.deps, stores: new SessionStores(), createTutor: (o) => (tutors.push(new FakeTutor(o)), tutors.at(-1)!) };
+	const sessions = createSessionManager(deps);
+	closers.push(() => sessions.closeAll());
+	expect(resumeSession(deps, sessions, "w1")).toEqual({ sessionId: "w1" });
+	expect(resumeSession(deps, sessions, "l1")).toEqual({ sessionId: "l1" });
+	const a = sessions.get("w1").session;
+	const b = sessions.get("l1").session;
+	expect(a.cwd).toBe(first.store.dirOf(ws.id));
+	expect(b.cwd).toBe(first.store.workspacesRoot);
+	expect(a.history().some((e) => e.type === "user" && e.text === "teach me")).toBe(true);
+	expect(b.history().some((e) => e.type === "user" && e.text === "hello lobby")).toBe(true);
+	expect(tutors.some((t) => t.opts.resumeSessionId === "c-1")).toBe(true);
+	expect(() => resumeSession(deps, sessions, "w1")).toThrow("already open");
+});
+
+test("resumeSession: a session from an unknown folder is refused", async () => {
+	const first = setup();
+	const s = first.sessions.add("x1");
+	await s.session.chat(TUTOR, "hi");
+	first.deps.stores.flushHistory();
+	const other = setup({ sessionsDir: first.deps.sessionsDir });
+	// Same saved sessions, but another home: the session's folder is not its workspaces root.
+	expect(() => resumeSession(other.deps, other.sessions, "x1")).toThrow("not a workspace");
+	expect(() => resumeSession(other.deps, other.sessions, "missing")).toThrow();
 });

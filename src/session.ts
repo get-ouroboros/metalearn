@@ -206,18 +206,33 @@ export function createSessionManager(deps: SessionDeps, folders: Iterable<string
 	return sessions;
 }
 
-/** The saved session `id` if it is a tutor session of workspace `workspaceId`; throws otherwise. */
-function savedFor(deps: SessionDeps, id: string, workspaceId: string): SavedSession {
+type Sessions = Pick<SessionManager, "all" | "add" | "create" | "root">;
+
+/** Re-adds saved session `id` under `dir` (undefined: the lobby) with its tutor's conversation and transcript restored. */
+function addSaved(deps: SessionDeps, sessions: Sessions, id: string, saved: SavedSession, dir: string | undefined): { sessionId: string } {
+	const resume: ResumeState = { sessionId: saved.roles[TUTOR]?.sessionId, costUsd: saved.roles[TUTOR]?.costUsd, restore: loadHistory(id, deps.sessionsDir), role: saved.roles[TUTOR] };
+	const entry = sessions.add(id, (sid, _peers, cwd) => buildSession(deps, sid, () => peerNote(sessions, sid), cwd, resume), dir);
+	return { sessionId: entry.id };
+}
+
+/**
+ * Resumes saved session `id`, which must have run in a workspace's folder or in the lobby (its tutor's conversation
+ * and transcript restored). Throws a sentence when it is already live, cannot be loaded or belongs elsewhere.
+ */
+export function resumeSession(deps: SessionDeps, sessions: Sessions, id: string): { sessionId: string } {
+	if (sessions.all().some((e) => e.id === id)) throw new Error(`session ${id} is already open`);
 	const saved = loadSaved(id, deps.sessionsDir, [TUTOR]);
-	if (deps.store.workspaceByDir(saved.cwd)?.id !== workspaceId) throw new Error(`saved session ${id} belongs to ${saved.cwd}`);
-	return saved;
+	if (saved.cwd === deps.store.workspacesRoot) return addSaved(deps, sessions, id, saved, undefined);
+	const ws = deps.store.workspaceByDir(saved.cwd);
+	if (!ws) throw new Error(`saved session ${id} belongs to ${saved.cwd}, which is not a workspace`);
+	return addSaved(deps, sessions, id, saved, deps.store.dirOf(ws.id));
 }
 
 /**
  * Opens a workspace's session: its live one, else the latest saved one (its tutor's conversation and transcript
  * restored), else a new one in the workspace folder. Throws a sentence when the workspace does not exist.
  */
-export function openWorkspace(deps: SessionDeps, sessions: Pick<SessionManager, "all" | "add" | "create" | "root">, workspaceId: string): { sessionId: string } {
+export function openWorkspace(deps: SessionDeps, sessions: Sessions, workspaceId: string): { sessionId: string } {
 	if (!deps.store.workspace(workspaceId)) throw new Error(`There is no workspace "${workspaceId}".`);
 	const dir = deps.store.dirOf(workspaceId);
 	const live = sessions.all().find((e) => deps.store.workspaceByDir(e.session.cwd)?.id === workspaceId);
@@ -226,10 +241,9 @@ export function openWorkspace(deps: SessionDeps, sessions: Pick<SessionManager, 
 	const last = deps.store.lastSession(workspaceId);
 	if (last && !sessions.all().some((e) => e.id === last)) {
 		try {
-			const saved = savedFor(deps, last, workspaceId);
-			const resume: ResumeState = { sessionId: saved.roles[TUTOR]?.sessionId, costUsd: saved.roles[TUTOR]?.costUsd, restore: loadHistory(last, deps.sessionsDir), role: saved.roles[TUTOR] };
-			const entry = sessions.add(last, (sid, _peers, cwd) => buildSession(deps, sid, () => peerNote(sessions, sid), cwd, resume), dir);
-			return { sessionId: entry.id };
+			const saved = loadSaved(last, deps.sessionsDir, [TUTOR]);
+			if (deps.store.workspaceByDir(saved.cwd)?.id !== workspaceId) throw new Error(`saved session ${last} belongs to ${saved.cwd}`);
+			return addSaved(deps, sessions, last, saved, dir);
 		} catch (e) {
 			// An unreadable or mismatched saved session must not stop the workspace from opening.
 			deps.onNotice?.(`could not resume the saved session of ${workspaceId}: ${(e as Error).message}`);
