@@ -20,8 +20,8 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.337",
-    "@get-ouroboros/ouroboros-server": "^1.0.0",
-    "@get-ouroboros/ouroboros-web": "^1.0.0",
+    "@get-ouroboros/ouroboros-server": "^2.0.0",
+    "@get-ouroboros/ouroboros-web": "^2.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
