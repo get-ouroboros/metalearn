@@ -202,12 +202,16 @@ export interface ExamPayload {
 	title: string;
 	instructions?: string;
 	questions: QuestionSpec[];
+	/** Closed book: see `isClosedBook`. A final exam is closed book whatever this says. */
+	closedBook?: boolean;
 }
 
 export interface QuestionPayload {
 	kind: "question";
 	check: Check;
 	question: QuestionSpec;
+	/** Closed book: see `isClosedBook`. */
+	closedBook?: boolean;
 }
 
 export interface ExercisePayload {
@@ -223,9 +227,23 @@ export interface ExercisePayload {
 	/** Shown as a collapsed hint, only if the tutor gave one. */
 	hint?: string;
 	subskillIds: string[];
+	/** Closed book: see `isClosedBook`. */
+	closedBook?: boolean;
 }
 
 export type WidgetPayload = ExamPayload | QuestionPayload | ExercisePayload;
+
+/**
+ * Whether a widget is a closed-book test: while it is open, the learner cannot look back. The page hides the earlier
+ * conversation (in every chat of the workspace) and the Workspace panel's activity and level-change reasons, and /btw
+ * side questions are refused, until the learner submits it. The tutor asks for it with `closed_book`; a final exam
+ * always is one.
+ */
+export const isClosedBook = (payload: WidgetPayload) => payload.closedBook === true || (payload.kind === "exam" && payload.purpose === "final");
+
+/** The open closed-book widget among a workspace's widgets, if any (a workspace has at most one open widget). */
+export const openClosedBook = <W extends Pick<Widget, "status" | "payload">>(widgets: readonly W[]): W | undefined =>
+	widgets.find((w) => w.status === "open" && isClosedBook(w.payload));
 
 /** open: answerable. submitted: answered, waiting for the tutor. graded: the tutor recorded its verdicts.
  *  superseded: a newer widget replaced it before it was answered (no longer answerable). */

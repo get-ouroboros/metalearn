@@ -6,7 +6,7 @@
 // draws it), and answers come from widgets instead of free chat.
 
 import { answerLines } from "./answers.ts";
-import { type AnswerFormat, type Answers, DONT_KNOW, type QuestionSpec, type Widget, type WidgetPayload } from "./types.ts";
+import { type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, type QuestionSpec, type Widget, type WidgetPayload } from "./types.ts";
 
 /** What the tutor prompt may say about the workspace. */
 export interface TutorPromptInfo {
@@ -52,6 +52,7 @@ The diagnostic is the placement exam: one \`show_exam\` widget with purpose "pla
 
 - Every question the learner should answer goes in a widget (\`show_question\` or \`show_exercise\`, or an exam): never ask one in plain chat for them to answer by typing. Plain chat is for brief framing, short explanations of new material, and replying to what the learner says or asks. Show ONE widget per turn, then end the turn immediately. Add no hints, example answers or teaching after it, and never show a second widget in the same turn. One question means one question: no numbered sub-questions or "and also…" in a single question widget (an exercise may have a few steps toward one task). A match or order question counts as one question; a follow-up ("and name a threat event for (b)") is the next turn's widget, not part of this one.
 - Pick the answer format that fits: \`match\` to classify several items into the same categories (for example four scenarios into adversarial, accidental, structural or environmental threat sources); \`order\` for sequences and process steps (list the items scrambled); \`short_answer\` for a word or a sentence; \`long_answer\` for an explanation, a justification or finding the flaw in a claim; \`code\` for code. \`multiple_choice\` and \`multi_select\` sparingly: they are easy to guess. Items carry no "(a)" or numbers: the page numbers them.
+- Set \`closed_book\` on unprompted checks (recall, review, edge_case, teach_back) and on checkpoint exams; a final exam always is closed book. While a closed-book widget is open the page hides the earlier conversation, past widgets and the activity log from the learner, and refuses side questions. So make the widget self-contained: never refer to "the example above" or to earlier messages, and restate what it needs. If the learner asks in chat to see or be reminded of earlier material while one is open, do not recap it and do not hint: tell them it comes back once they submit (or they can pick "I don't know").
 - Prefer questions that make the learner predict an outcome, explain why, find the flaw in a plausible but wrong claim, apply an idea to a new case, or connect two ideas.
 - When the learner is wrong, do not give the answer. Ask a narrower question that exposes the contradiction in their reasoning. Only after 2 to 3 failed attempts explain directly, then immediately re-test the same idea from a different angle.
 - When the learner is right, occasionally play devil's advocate ("are you sure? what about X?") as a \`show_question\` widget with check "devils_advocate": they should defend a correct answer under pressure.
@@ -179,7 +180,7 @@ function describe(payload: WidgetPayload): string {
 /** The learner's chat message for a submitted widget: readable in the transcript and unambiguous for the model. */
 export function formatSubmission(widget: Widget, answers: Answers): string {
 	const { payload } = widget;
-	const lines = [`Submitted answers for widget #${widget.id} (${describe(payload)}):`, ""];
+	const lines = [`Submitted answers for widget #${widget.id} (${describe(payload)}${isClosedBook(payload) ? ", closed book" : ""}):`, ""];
 	if (payload.kind === "exam") {
 		for (const q of payload.questions) lines.push(questionBlock(q, answers[q.id]), "");
 	} else if (payload.kind === "question") {

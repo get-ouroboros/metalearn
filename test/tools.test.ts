@@ -252,3 +252,18 @@ test("show_question takes items for match and refuses them elsewhere", async () 
 	expect(bad.isError).toBe(true);
 	expect(bad.text).toContain("only match and order take items");
 });
+
+test("closed_book is stored only when true and shows in widget_get and workspace_status", async () => {
+	const s = setup();
+	await toLearning(s);
+	await s.call("show_question", { check: "recall", question: qa("c1", ["eigen"]), closed_book: true });
+	const w = s.store.listWidgets(s.id).at(-1)!;
+	expect(w.payload).toMatchObject({ kind: "question", closedBook: true });
+	expect((await s.call("widget_get", { widgetId: w.id })).text).toContain("question (recall), closed book, open");
+	expect((await s.call("workspace_status")).text).toContain(`Widget ${w.id}: question (recall), closed book, open`);
+	s.store.submitWidget(s.id, w.id, { c1: "x" });
+	await s.call("show_question", { check: "recall", question: qa("c2", ["eigen"]), closed_book: false });
+	expect("closedBook" in s.store.listWidgets(s.id).at(-1)!.payload).toBe(false);
+	await s.call("show_exercise", { check: "teach_back", title: "T", task: "t", format: "text", subskillIds: ["eigen"], closed_book: true });
+	expect(s.store.listWidgets(s.id).at(-1)!.payload).toMatchObject({ kind: "exercise", closedBook: true });
+});

@@ -16,6 +16,7 @@ import {
 	DONT_KNOW,
 	EXAM_PURPOSES,
 	LEVEL_LABELS,
+	isClosedBook,
 	type Level,
 	type LearnStoreApi,
 	type QuestionSpec,
@@ -119,7 +120,7 @@ const answerText = (w: Widget, id: string): string => {
 function widgetHeading(w: Widget): string {
 	const p = w.payload;
 	const what = p.kind === "exam" ? `exam (${p.purpose}) "${p.title}", ${p.questions.length} questions` : p.kind === "question" ? `question (${p.check})` : `exercise (${p.check}) "${p.title}"`;
-	return `Widget ${w.id}: ${what}, ${w.status}`;
+	return `Widget ${w.id}: ${what}${isClosedBook(p) ? ", closed book" : ""}, ${w.status}`;
 }
 
 /** The choices (or categories) and items of a question, one per line, numbered the way the page shows them. */
@@ -212,6 +213,7 @@ const questionShape = {
 	subskillIds: z.array(z.string()).describe("Ids of the subskills this question tests (at least one; an integrative question tests two or more)."),
 	difficulty: z.number().int().min(1).max(5).optional().describe("1 easy to 5 hard."),
 };
+const closedBookField = z.boolean().optional().describe("Closed book: while the widget is open the learner sees only this turn (the earlier conversation, past widgets and the activity log are hidden, and side questions are refused) until they submit it. Use it for unprompted checks (recall, review, edge_case, teach_back) and checkpoint exams; a final exam is always closed book. Make the widget self-contained: never refer to earlier messages.");
 const answerKeyField = z.string().optional().describe("Your private model answer or grading notes. The learner never sees it; read it back with widget_get when grading.");
 const examQuestion = z.object({ ...questionShape, answer_key: answerKeyField });
 const nonExamCheck = z.enum(CHECKS).describe("What kind of check this is (probe, recall, review, edge_case, teach_back or devils_advocate; placement and final come only from exams).");
@@ -281,30 +283,31 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 		),
 		tool(
 			"show_exam",
-			"Show an exam widget in the chat. purpose placement (placement phase, after the skill map): 3 to 15 questions covering every subskill, to find the starting levels. checkpoint (learning phase): 2 to 10 questions as a spaced review. final (learning or final phase, only when every subskill is at the target): up to 20 questions covering every subskill with at least one integrative question testing two or more. Question ids are unique. Formats: multiple_choice, multi_select, match (sort items into categories), order (arrange items into a sequence), short_answer, long_answer, code; choices (2 to 8) are for multiple_choice, multi_select and match, items (2 to 10) for match and order. Give each question an answer_key for your own grading. After this call, end your turn: the learner answers on screen and their answers come back as the next message.",
+			"Show an exam widget in the chat. purpose placement (placement phase, after the skill map): 3 to 15 questions covering every subskill, to find the starting levels. checkpoint (learning phase): 2 to 10 questions as a spaced review. final (learning or final phase, only when every subskill is at the target): up to 20 questions covering every subskill with at least one integrative question testing two or more. Question ids are unique. Formats: multiple_choice, multi_select, match (sort items into categories), order (arrange items into a sequence), short_answer, long_answer, code; choices (2 to 8) are for multiple_choice, multi_select and match, items (2 to 10) for match and order. Give each question an answer_key for your own grading. Set closed_book for a checkpoint exam (a final exam always is closed book). After this call, end your turn: the learner answers on screen and their answers come back as the next message.",
 			{
 				purpose: z.enum(EXAM_PURPOSES).describe("placement, checkpoint or final."),
 				title: z.string().describe("The exam's title."),
 				instructions: z.string().optional().describe("Shown above the questions, e.g. that an honest \"I don't know\" is fine."),
 				questions: z.array(examQuestion).describe("The questions."),
+				closed_book: closedBookField,
 			},
 			guarded((a, extra) => {
 				const key: Record<string, string> = {};
 				for (const q of a.questions) if (q.answer_key) key[q.id] = q.answer_key;
-				return show({ kind: "exam", purpose: a.purpose, title: a.title, ...(a.instructions ? { instructions: a.instructions } : {}), questions: a.questions.map(toSpec) }, key, extra);
+				return show({ kind: "exam", purpose: a.purpose, title: a.title, ...(a.instructions ? { instructions: a.instructions } : {}), questions: a.questions.map(toSpec), ...(a.closed_book ? { closedBook: true } : {}) }, key, extra);
 			}),
 			{ annotations: { title: "Show an exam", ...WRITE } },
 		),
 		tool(
 			"show_question",
-			"Show one question widget in the chat (learning phase; also the final phase, for a follow-up). Use it for a Socratic check: one question at a time, then end your turn. Every question for the learner goes in a widget. Pick the format that fits: match to classify items into categories, order for a sequence, multiple_choice or multi_select sparingly, short_answer, long_answer or code. Name the subskills it tests and what kind of check it is: probe (prompted, right after teaching), recall (unprompted), review (spaced re-test of an earlier subskill), edge_case, teach_back or devils_advocate. Only unprompted checks (recall, review) count toward raising a level the way the rules require. The learner's answer comes back as the next message.",
-			{ check: nonExamCheck, question: z.object({ ...questionShape, answer_key: answerKeyField }).describe("The question.") },
-			guarded((a, extra) => show({ kind: "question", check: a.check, question: toSpec(a.question) }, a.question.answer_key ? { [a.question.id]: a.question.answer_key } : undefined, extra)),
+			"Show one question widget in the chat (learning phase; also the final phase, for a follow-up). Use it for a Socratic check: one question at a time, then end your turn. Every question for the learner goes in a widget. Pick the format that fits: match to classify items into categories, order for a sequence, multiple_choice or multi_select sparingly, short_answer, long_answer or code. Name the subskills it tests and what kind of check it is: probe (prompted, right after teaching), recall (unprompted), review (spaced re-test of an earlier subskill), edge_case, teach_back or devils_advocate. Only unprompted checks (recall, review) count toward raising a level the way the rules require. Set closed_book for an unprompted check: the learner then cannot look back at the conversation while it is open. The learner's answer comes back as the next message.",
+			{ check: nonExamCheck, question: z.object({ ...questionShape, answer_key: answerKeyField }).describe("The question."), closed_book: closedBookField },
+			guarded((a, extra) => show({ kind: "question", check: a.check, question: toSpec(a.question), ...(a.closed_book ? { closedBook: true } : {}) }, a.question.answer_key ? { [a.question.id]: a.question.answer_key } : undefined, extra)),
 			{ annotations: { title: "Show a question", ...WRITE } },
 		),
 		tool(
 			"show_exercise",
-			"Show a practice exercise widget in the chat (learning phase; also final): a task the learner answers with code, text or math, for apply-it checks and teach-back. Name the subskills it tests and its check kind (as for show_question). Give a hint only if you mean the learner to see it. After this call, end your turn; the learner's submission comes back as the next message.",
+			"Show a practice exercise widget in the chat (learning phase; also final): a task the learner answers with code, text or math, for apply-it checks and teach-back. Name the subskills it tests and its check kind (as for show_question). Give a hint only if you mean the learner to see it. Set closed_book for an unprompted check (as for show_question). After this call, end your turn; the learner's submission comes back as the next message.",
 			{
 				check: nonExamCheck,
 				title: z.string().describe("The exercise's title."),
@@ -315,10 +318,11 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 				hint: z.string().optional().describe("Shown to the learner as a collapsed hint."),
 				subskillIds: z.array(z.string()).describe("Ids of the subskills tested (at least one)."),
 				answer_key: answerKeyField.describe("Your private model solution or rubric. The learner never sees it."),
+				closed_book: closedBookField,
 			},
 			guarded((a, extra) => {
-				const { answer_key, ...rest } = a;
-				return show({ kind: "exercise", ...rest }, answer_key ? { answer: answer_key } : undefined, extra);
+				const { answer_key, closed_book, ...rest } = a;
+				return show({ kind: "exercise", ...rest, ...(closed_book ? { closedBook: true } : {}) }, answer_key ? { answer: answer_key } : undefined, extra);
 			}),
 			{ annotations: { title: "Show an exercise", ...WRITE } },
 		),

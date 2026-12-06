@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LearnStore, ValidationError } from "../src/db.ts";
-import { type Check, DONT_KNOW, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
+import { type Check, DONT_KNOW, isClosedBook, openClosedBook, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
 
 const homes: string[] = [];
 const stores: LearnStore[] = [];
@@ -564,4 +564,15 @@ test("submitWidget validates match and order answers and allows partial ones", (
 		const w = open(q("o", ["eigen"], { format: "order", items: ["a", "b", "c"] }));
 		expect(store.submitWidget(id, w.id, { o: ok }).answers).toEqual({ o: ok });
 	}
+});
+
+test("closedBook survives the round trip; a final exam is closed book without it", () => {
+	const { store } = makeStore();
+	const id = toPlacement(store);
+	const w = store.showWidget(id, { payload: { kind: "exam", purpose: "placement", title: "T", questions: placementQs, closedBook: true } });
+	expect(store.widget(id, w.id)?.payload).toMatchObject({ closedBook: true });
+	expect(isClosedBook(store.widget(id, w.id)!.payload)).toBe(true);
+	expect(openClosedBook(store.listWidgets(id, { status: "open" }))?.id).toBe(w.id);
+	expect(isClosedBook(exam("final", []).payload)).toBe(true);
+	expect(isClosedBook(exam("checkpoint", []).payload)).toBe(false);
 });

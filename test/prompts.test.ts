@@ -114,3 +114,10 @@ test("the tutor prompt: running code rules with the scratch path, or a statement
 	expect(off).toContain("You cannot run code");
 	expect(off).not.toContain("# Running code");
 });
+
+test("a closed-book widget is named in the submission and the prompt explains closed_book", () => {
+	const q: QuestionPayload = { kind: "question", check: "recall", closedBook: true, question: { id: "q1", prompt: "Pick one", format: "multiple_choice", choices: ["a", "b"], subskillIds: ["s"] } };
+	expect(formatSubmission(widget(2, q), { q1: "1" })).toContain("widget #2 (question, check recall, closed book)");
+	expect(formatSubmission(widget(2, { ...q, closedBook: undefined }), { q1: "1" })).not.toContain("closed book");
+	expect(tutorPrompt()).toContain("closed_book");
+});
