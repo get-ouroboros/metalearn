@@ -3,9 +3,8 @@
 
 import { lstatSync, mkdirSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, sep } from "node:path";
-import type { HookCallback, HookCallbackMatcher, Options } from "@anthropic-ai/claude-agent-sdk";
+import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeBackend, type ClaudeBackendOptions, FEEDBACK_LIST_NOTE, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER } from "@get-ouroboros/ouroboros-server";
-import { reviewerOnly } from "@get-ouroboros/ouroboros-server/backends/claude";
 import { TASK_WAIT_MS } from "./defaults.ts";
 import { FEEDBACK_NOTE, lobbyPrompt, SIDE_APPEND, tutorPrompt } from "./prompts.ts";
 import { createLearnServer, LEARN_SERVER, learnTool, SIDE_TOOLS, TUTOR_TOOLS } from "./tools.ts";
@@ -56,12 +55,14 @@ export interface TutorBackendConfig {
 export type CodeMode = "sandbox" | "open" | "off";
 
 /** Upstream's options (`side`: a /btw side chat, read-only) and ours. */
-export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnly" | "configure" | "taskNote" | "taskWaitMs">, TutorBackendConfig {}
+export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnly" | "configure" | "taskNote" | "taskWaitMs" | "reviewers" | "readOnlyBash">, TutorBackendConfig {}
 
 /** Upstream's ClaudeBackend options for the tutor (or its side chat): `configure` puts metalearn's tools and isolation
  *  in place. An idle query (model list, plan usage; never a turn) gets the isolation only: it runs in the workspace, so
  *  without it the workspace's settings and hooks would load.
  *  readOnly: should `configure` ever not be applied, upstream gives no edits.
+ *  reviewers, readOnlyBash: false leaves out the reviewer agent, the Agent tool, Bash and their hooks, which a read-only
+ *  backend would otherwise carry (the tutor has no subagents; its Bash comes from tutorOptions, with the sandbox).
  *  taskNote: false keeps the note upstream puts in front of prompts, written for coding tasks, off.
  *  onOutstandingQuestion, which upstream's Session always passes, is dropped: it would give the tutor upstream's
  *  submit_question tool, which the replaced system prompt does not mention.
@@ -74,6 +75,8 @@ export function tutorBackendOptions(opts: TutorBackendOptions): ClaudeBackendOpt
 	return {
 		...upstream,
 		readOnly: true,
+		reviewers: false,
+		readOnlyBash: false,
 		taskNote: false,
 		taskWaitMs: TASK_WAIT_MS,
 		configure: (options, { idle, side }) => (idle ? { ...options, ...isolation() } : tutorOptions(config, options, side)),
@@ -208,23 +211,19 @@ export function sandboxFor(dir: string, scratch: string, blocked: string[] = [])
 
 /** Upstream's options for a turn (the tutor's, or a side chat's when `side`) with metalearn's tools and isolation in
  *  place of upstream's. Kept from upstream: cwd, model, fallback, effort, resume, abort, streaming, thinking, the
- *  permission mode with its canUseTool, and the feedback server and hooks (when upstream was given onFeedback).
+ *  permission mode with its canUseTool, and the feedback server and every hook (the feedback tool's, AskUserQuestion's).
+ *  Upstream's tools are replaced; it brings no agents, as tutorBackendOptions leaves the reviewers out.
  *  A session without a workspace id (the lobby) gets no tools at all. */
 export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean): Options {
 	const iso = isolation();
-	const { PreToolUse: upPre = [], ...upHooks } = up.hooks ?? {};
+	const upPre = up.hooks?.PreToolUse ?? [];
 	const feedback = !side && FEEDBACK_SERVER in (up.mcpServers ?? {});
 	const listFeedback = feedback && upPre.some((m) => m.matcher === FEEDBACK_LIST_TOOL);
 	const withFeedback = (prompt: string) => (feedback ? `${prompt}\n\n${FEEDBACK_NOTE}${listFeedback ? ` ${FEEDBACK_LIST_NOTE}` : ""}` : prompt);
 	const workspace = o.workspaceId === undefined ? undefined : o.store.workspace(o.workspaceId);
 
 	const options: Options = { ...up, ...iso };
-	// Upstream's hooks are kept (the feedback tool's approval, AskUserQuestion), except two that readOnly brings: the
-	// Bash gate (there is no Bash) and the reviewers' Agent gate (there are no subagents). The Bash gate is matched by
-	// its matcher, as upstream does not export it.
-	const preToolUse: HookCallbackMatcher[] = upPre.filter((m) => m.matcher !== "Bash" && !m.hooks.includes(reviewerOnly));
-	options.hooks = { ...upHooks, ...(preToolUse.length && { PreToolUse: preToolUse }) };
-	delete options.agents;
+	// Upstream's hooks stay as given (options spreads them); metalearn's are appended below.
 
 	if (!workspace) {
 		// The lobby: nothing to read, nothing to call.

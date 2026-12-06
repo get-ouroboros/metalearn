@@ -3,8 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
-import { ClaudeBackend, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, FEEDBACK_TOOL } from "@get-ouroboros/ouroboros-server";
-import { reviewerOnly } from "@get-ouroboros/ouroboros-server/backends/claude";
+import { ClaudeBackend, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, FEEDBACK_TOOL, SUGGEST_SERVER, SUGGEST_TOOL } from "@get-ouroboros/ouroboros-server";
 import { LearnStore } from "../src/db.ts";
 import { FEEDBACK_NOTE, lobbyPrompt, SIDE_APPEND } from "../src/prompts.ts";
 import { createTutorBackend, linkHosts, SANDBOX_DENY_READ, scratchDir, tutorBackendOptions, tutorOptions } from "../src/tutor-backend.ts";
@@ -27,18 +26,15 @@ function setup() {
 }
 
 const noop: HookCallback = async () => ({});
-const bashGate: HookCallback = async () => ({});
-/** What upstream's ClaudeBackend hands configure for a read-only turn with the feedback tool on. */
+/** What upstream's ClaudeBackend hands configure for a read-only turn with the feedback tool on, reviewers and
+ *  readOnlyBash off (as tutorBackendOptions sets them): no Bash, no Agent, no agents, no gates for them. */
 const upstream = (cwd: string): Options => ({
 	cwd,
 	model: "claude-opus-5-5",
-	tools: ["Read", "Grep", "Glob", "Bash", "Agent"],
-	agents: { reviewer: { description: "r", prompt: "p" } },
+	tools: ["Read", "Grep", "Glob"],
 	mcpServers: { [FEEDBACK_SERVER]: { type: "sdk", name: FEEDBACK_SERVER } as never },
 	hooks: {
 		PreToolUse: [
-			{ matcher: "Bash", hooks: [bashGate] },
-			{ matcher: "^(Agent|Task)$", hooks: [reviewerOnly] },
 			{ matcher: FEEDBACK_TOOL, hooks: [noop] },
 			{ matcher: FEEDBACK_LIST_TOOL, hooks: [noop] },
 			{ matcher: "AskUserQuestion", hooks: [noop] },
@@ -108,13 +104,12 @@ test("links added later apply on the next query", () => {
 	expect(tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false).sandbox!.network!.deniedDomains).toEqual(["later.example.net"]);
 });
 
-test("upstream's hooks: the Bash and reviewer gates go, the rest stay", () => {
+test("upstream's hooks stay, metalearn's are appended", () => {
 	const { store, ws, dir } = setup();
 	const o = tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false);
 	const pre = o.hooks!.PreToolUse!;
 	expect(pre.map((m) => m.matcher)).toEqual([FEEDBACK_TOOL, FEEDBACK_LIST_TOOL, "AskUserQuestion", "Write|Edit", "WebFetch"]);
 	expect(tutorOptions({ store, workspaceId: ws.id, code: "off" }, upstream(scratchDir(dir)), false).hooks!.PreToolUse!.map((m) => m.matcher)).toEqual([FEEDBACK_TOOL, FEEDBACK_LIST_TOOL, "AskUserQuestion", "WebFetch"]);
-	expect(pre.some((m) => m.hooks.includes(reviewerOnly))).toBe(false);
 	expect(o.hooks!.PostToolUse).toHaveLength(1);
 });
 
@@ -168,7 +163,47 @@ test("configure: an idle query gets the isolation only; the backend is upstream'
 	expect(idle.tools).toBeUndefined();
 	const turn = opts.configure!(upstream(scratchDir(dir)), { idle: false, side: false });
 	expect(turn.tools).toContain("WebFetch");
+	expect(opts.reviewers).toBe(false);
+	expect(opts.readOnlyBash).toBe(false);
 	expect(createTutorBackend({ role: "tutor", cwd: dir, model: "m", readOnly: true, store } as never)).toBeInstanceOf(ClaudeBackend);
+});
+
+class Probe extends ClaudeBackend {
+	options(): Options {
+		return this.buildOptions(new AbortController());
+	}
+}
+
+test("end to end: upstream's buildOptions brings no suggest tool, no Bash or reviewer agent, no gates for them", () => {
+	const { store, ws, dir } = setup();
+	const probe = (side: boolean) =>
+		new Probe(
+			tutorBackendOptions({
+				role: "tutor",
+				cwd: scratchDir(dir),
+				model: "claude-opus-5-5",
+				store,
+				workspaceId: ws.id,
+				side,
+				suggestSessions: true,
+				onOutstandingQuestion: () => {},
+				onFeedback: async () => ({ id: "f" }) as never,
+			}),
+		).options();
+	for (const side of [false, true]) {
+		const o = probe(side);
+		expect(Object.keys(o.mcpServers ?? {})).not.toContain(SUGGEST_SERVER);
+		const matchers = (o.hooks?.PreToolUse ?? []).map((m) => m.matcher);
+		expect(matchers).not.toContain(SUGGEST_TOOL);
+		// upstream's Bash gate and reviewer gate are never there; metalearn's own hooks are fine
+		expect(matchers).not.toContain("Bash");
+		expect(matchers).not.toContain("^(Agent|Task)$");
+		expect(o.agents).toBeUndefined();
+		expect(o.tools).not.toContain("Agent");
+		expect(prompt(o)).not.toContain("suggest_new_session");
+	}
+	// the tutor's Bash comes from tutorOptions, not from upstream
+	expect(probe(false).tools).toContain("Bash");
 });
 
 const hookFor = (o: Options) => o.hooks!.PreToolUse!.find((m) => m.matcher === "Write|Edit")!.hooks[0]!;
