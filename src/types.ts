@@ -1,0 +1,368 @@
+// The contract shared by the server (src/) and the page (web/): the learning data model, the widgets the tutor shows
+// in the chat, the messages the page and server exchange beside upstream's own, and the store API the tutor's tools and
+// the page bridge use. Type declarations and constants only (no Bun, node or DOM imports), so web/ can import it.
+
+/** The executable's name: page title, storage keys, ~/.metalearn. */
+export const APP_NAME = "metalearn";
+
+/** The id of metalearn's only role, shown as "Tutor". */
+export const TUTOR = "tutor";
+
+// --- levels and phases ---
+
+/** Skill levels, from the socratic-tutor method. */
+export const LEVELS = [0, 1, 2, 3, 4, 5] as const;
+export type Level = (typeof LEVELS)[number];
+export const LEVEL_LABELS: Record<Level, string> = {
+	0: "unaware",
+	1: "heard of it",
+	2: "can follow along",
+	3: "can do with help",
+	4: "can do independently",
+	5: "can teach it / handle edge cases",
+};
+/** Default target level (5 when the learner asks for full mastery). */
+export const DEFAULT_TARGET: Level = 4;
+
+/**
+ * Where a workspace is in the course:
+ * - setup: created; the learner adds references and starts the placement quiz when ready.
+ * - placement: the tutor builds the skill map from the references and runs the placement exam; no teaching yet.
+ * - learning: the Socratic teaching loop over the subskills, with spaced review.
+ * - final: every subskill reached the target; the final mixed exam is out.
+ * - complete: the final exam was passed.
+ */
+export const PHASES = ["setup", "placement", "learning", "final", "complete"] as const;
+export type Phase = (typeof PHASES)[number];
+
+// --- workspaces and references ---
+
+/** A learning workspace. Its folder is <home>/workspaces/<id>/ (the sessions' cwd), references in references/. */
+export interface WorkspaceSummary {
+	/** The folder name: a slug of the name, unique ("linear-algebra", "linear-algebra-2"). */
+	id: string;
+	name: string;
+	/** What the learner wants to learn and why, in their words (may be empty). */
+	goal: string;
+	target: Level;
+	phase: Phase;
+	/** Overall progress 0..1: mean of min(level, target) / target over the subskills; 0 without a skill map. */
+	progress: number;
+	referenceCount: number;
+	createdAt: string;
+	updatedAt: string;
+}
+
+export const REFERENCE_KINDS = ["file", "note", "link"] as const;
+export type ReferenceKind = (typeof REFERENCE_KINDS)[number];
+
+export interface Reference {
+	id: number;
+	kind: ReferenceKind;
+	/** Display name: the file name, the note's title, or the link's title (else its URL). */
+	name: string;
+	/** file and note: path relative to the workspace folder ("references/notes-1.md"); link: undefined. */
+	path?: string;
+	/** link only. */
+	url?: string;
+	size?: number;
+	mimeType?: string;
+	addedAt: string;
+}
+
+/** Largest reference file the page may upload (decoded). */
+export const MAX_REFERENCE_BYTES = 25 * 1024 * 1024;
+/** Most references per workspace. */
+export const MAX_REFERENCES = 100;
+/** Largest pasted note. */
+export const MAX_NOTE_CHARS = 200_000;
+
+// --- skill map ---
+
+export interface Subskill {
+	/** A short slug, unique in the map ("eigenvalues"). Kept across map revisions so levels survive. */
+	id: string;
+	name: string;
+	description: string;
+	/** For a two-level tree on a broad topic: the branch it belongs to (display only). */
+	branch?: string;
+	level: Level;
+	/** When the level last changed, and why (the tutor's reason). */
+	levelChangedAt?: string;
+	levelReason?: string;
+}
+
+export interface SkillMap {
+	topic: string;
+	subskills: Subskill[];
+	/** The subskill being worked on, if any. */
+	focus?: string;
+	updatedAt: string;
+}
+
+/** Subskills per map. */
+export const MIN_SUBSKILLS = 2;
+export const MAX_SUBSKILLS = 12;
+
+// --- evidence ---
+
+/**
+ * What kind of check an attempt was, which decides what it can prove:
+ * - placement: a placement-exam answer (sets the starting level only).
+ * - probe: a prompted question right after teaching or a hint.
+ * - recall: unprompted recall, not right after the learner was told the answer.
+ * - review: an unannounced spaced-review re-test of an earlier subskill (also unprompted).
+ * - edge_case: an edge case or adversarial question.
+ * - teach_back: the learner explains the idea well enough to teach it.
+ * - devils_advocate: defending a correct answer under pushback.
+ * - final: a final-exam answer (unprompted).
+ */
+export const CHECKS = ["placement", "probe", "recall", "review", "edge_case", "teach_back", "devils_advocate", "final"] as const;
+export type Check = (typeof CHECKS)[number];
+/** Checks that count as unprompted recall when raising a level. */
+export const UNPROMPTED_CHECKS: readonly Check[] = ["recall", "review", "final"];
+
+export const VERDICTS = ["correct", "partial", "incorrect"] as const;
+/** partial counts as not correct for levels. */
+export type Verdict = (typeof VERDICTS)[number];
+
+export interface Attempt {
+	id: number;
+	subskillId: string;
+	check: Check;
+	verdict: Verdict;
+	/** The widget (and exam question) it came from; absent for a check made in plain chat (record_attempt). */
+	widgetId?: number;
+	questionId?: string;
+	/** The tutor's note: what the learner showed or missed. */
+	note?: string;
+	createdAt: string;
+}
+
+export interface Misconception {
+	id: number;
+	subskillId?: string;
+	text: string;
+	resolved: boolean;
+	createdAt: string;
+}
+
+// --- widgets: what the tutor shows in the chat ---
+
+export const WIDGET_KINDS = ["exam", "question", "exercise"] as const;
+export type WidgetKind = (typeof WIDGET_KINDS)[number];
+
+/** How the learner answers a question. */
+export const ANSWER_FORMATS = ["multiple_choice", "multi_select", "short_answer", "long_answer", "code"] as const;
+export type AnswerFormat = (typeof ANSWER_FORMATS)[number];
+
+/** One question, as the page shows it (the answer key never reaches the page). Markdown in prompt and choices. */
+export interface QuestionSpec {
+	/** Unique within its widget ("q1"). */
+	id: string;
+	prompt: string;
+	format: AnswerFormat;
+	/** multiple_choice / multi_select: 2..8 choices. */
+	choices?: string[];
+	/** code: the language, for the editor label and highlighting. */
+	language?: string;
+	/** code / long_answer: text the answer box starts with. */
+	starter?: string;
+	/** The subskills it tests (exam questions may test several; an integrative question at least two). */
+	subskillIds: string[];
+	/** 1 easy .. 5 hard. */
+	difficulty?: number;
+}
+
+export const EXAM_PURPOSES = ["placement", "checkpoint", "final"] as const;
+export type ExamPurpose = (typeof EXAM_PURPOSES)[number];
+
+export interface ExamPayload {
+	kind: "exam";
+	purpose: ExamPurpose;
+	title: string;
+	instructions?: string;
+	questions: QuestionSpec[];
+}
+
+export interface QuestionPayload {
+	kind: "question";
+	check: Check;
+	question: QuestionSpec;
+}
+
+export interface ExercisePayload {
+	kind: "exercise";
+	check: Check;
+	title: string;
+	/** The task, markdown. */
+	task: string;
+	/** What the submission is: code (editor), text, or math (text with LaTeX-ish notation). */
+	format: "code" | "text" | "math";
+	language?: string;
+	starter?: string;
+	/** Shown as a collapsed hint, only if the tutor gave one. */
+	hint?: string;
+	subskillIds: string[];
+}
+
+export type WidgetPayload = ExamPayload | QuestionPayload | ExercisePayload;
+
+/** open: answerable. submitted: answered, waiting for the tutor. graded: the tutor recorded its verdicts.
+ *  superseded: a newer widget replaced it before it was answered (no longer answerable). */
+export const WIDGET_STATUSES = ["open", "submitted", "graded", "superseded"] as const;
+export type WidgetStatus = (typeof WIDGET_STATUSES)[number];
+
+/** The learner's answers: per question id (a question or exercise widget uses its question id, "answer" for an exercise).
+ *  multiple_choice: the choice index as a string; multi_select: indexes joined with ","; others: the text. */
+export type Answers = Record<string, string>;
+
+export interface Grade {
+	/** The question id (an exam's), or the question's / "answer" for a single-question widget. */
+	questionId: string;
+	verdict: Verdict;
+	/** Shown to the learner under their answer. On a wrong answer, a nudge or a narrower question, not the answer. */
+	feedback: string;
+}
+
+export interface Widget {
+	id: number;
+	workspaceId: string;
+	/** The ouroboros session it was shown in, and the tool call that showed it (the page places it there). */
+	sessionId?: string;
+	toolUseId?: string;
+	payload: WidgetPayload;
+	status: WidgetStatus;
+	answers?: Answers;
+	submittedAt?: string;
+	grades?: Grade[];
+	/** The tutor's overall comment on an exam. */
+	summary?: string;
+	gradedAt?: string;
+	createdAt: string;
+}
+
+/** The marker every widget tool's result text contains, so the page can find a widget from the tool row's output when
+ *  the tool call carried no tool_use id. */
+export const widgetMarker = (id: number) => `[metalearn-widget:${id}]`;
+export const WIDGET_MARKER_RE = /\[metalearn-widget:(\d+)\]/;
+
+// --- the snapshot the page renders ---
+
+export interface WorkspaceSnapshot {
+	workspace: WorkspaceSummary;
+	/** Absolute path of the workspace folder: the page matches it against the session's cwd. */
+	dir: string;
+	references: Reference[];
+	skillMap?: SkillMap;
+	/** Every widget of the workspace, oldest first (answer keys left out). */
+	widgets: Widget[];
+	/** The latest 50 attempts, newest first. */
+	attempts: Attempt[];
+	misconceptions: Misconception[];
+}
+
+// --- page <-> server messages (beside upstream's; each client request carries upstream's string `id`) ---
+
+/** Client -> server. */
+export type LearnClientMessage =
+	| { type: "learn.list"; id?: string }
+	| { type: "learn.get"; id?: string; workspaceId: string }
+	| { type: "learn.create"; id?: string; name: string; goal?: string; target?: Level }
+	| { type: "learn.update"; id?: string; workspaceId: string; name?: string; goal?: string; target?: Level }
+	/** Opens the workspace's session (its live one, else the latest saved one, else a new one); replies learn.opened. */
+	| { type: "learn.open"; id?: string; workspaceId: string }
+	/** data: base64 without a data: prefix. */
+	| { type: "learn.addFile"; id?: string; workspaceId: string; name: string; mimeType?: string; data: string }
+	| { type: "learn.addNote"; id?: string; workspaceId: string; title: string; text: string }
+	| { type: "learn.addLink"; id?: string; workspaceId: string; url: string; title?: string }
+	| { type: "learn.removeReference"; id?: string; workspaceId: string; referenceId: number }
+	/** Sets the phase to placement and sends the tutor the placement request (setup phase only). */
+	| { type: "learn.startPlacement"; id?: string; workspaceId: string; sessionId: string }
+	/** The learner's answers to an open widget: stored, then sent to the tutor as their message. */
+	| { type: "learn.submit"; id?: string; workspaceId: string; widgetId: number; sessionId: string; answers: Answers };
+
+/** Server -> client. */
+export type LearnServerMessage =
+	/** Every workspace, most recently updated first; sent on connect and after any change. */
+	| { type: "learn.workspaces"; id?: string; workspaces: WorkspaceSummary[]; root: string }
+	/** One workspace in full; sent on learn.get (as the reply) and to every client after a change to it. */
+	| { type: "learn.workspace"; id?: string; snapshot: WorkspaceSnapshot }
+	/** Reply to learn.create / learn.open: the session to switch to. */
+	| { type: "learn.opened"; id?: string; workspaceId: string; sessionId: string }
+	/** Reply to the other requests. */
+	| { type: "learn.ok"; id?: string };
+
+// --- the store API (src/db.ts implements it; the tools, the page bridge and the sessions use it) ---
+
+/** Thrown for a refused write; the message lists every problem in plain sentences (tools return it to the model,
+ *  the page bridge to the page as upstream's `rejected`). */
+export interface ValidationErrorLike extends Error {
+	problems: string[];
+}
+
+/** What a subskill has shown toward its next level (see db.ts), and what a raise still lacks. */
+export interface LevelEvidenceReport {
+	/** Correct, non-placement attempts since the level last changed. */
+	correct: number;
+	/** Of those, unprompted (recall, review, final). */
+	unprompted: number;
+	edgeCase: number;
+	teachBack: number;
+	/** What is missing before the level may be raised by one step, as sentence fragments; [] when it suffices. */
+	missing: string[];
+}
+
+export interface LearnStoreApi {
+	readonly home: string;
+	/** <home>/workspaces: the SessionManager root. */
+	readonly workspacesRoot: string;
+	close(): void;
+
+	listWorkspaces(): WorkspaceSummary[];
+	workspace(id: string): WorkspaceSummary | undefined;
+	/** The workspace whose folder is `dir` (a session's cwd), if any. */
+	workspaceByDir(dir: string): WorkspaceSummary | undefined;
+	dirOf(id: string): string;
+	createWorkspace(input: { name: string; goal?: string; target?: Level }): WorkspaceSummary;
+	updateWorkspace(id: string, patch: { name?: string; goal?: string; target?: Level }): WorkspaceSummary;
+	snapshot(id: string): WorkspaceSnapshot;
+	/** The ouroboros session last used for the workspace, to resume. */
+	lastSession(id: string): string | undefined;
+	setLastSession(id: string, sessionId: string): void;
+
+	listReferences(id: string): Reference[];
+	addFile(id: string, input: { name: string; mimeType?: string; data: Uint8Array }): Reference;
+	addNote(id: string, input: { title: string; text: string }): Reference;
+	addLink(id: string, input: { url: string; title?: string }): Reference;
+	removeReference(id: string, referenceId: number): void;
+
+	setPhase(id: string, phase: Phase, by: "learner" | "tutor"): void;
+
+	skillMap(id: string): SkillMap | undefined;
+	/** Replaces the map; subskills whose id is kept keep their level and history. */
+	saveSkillMap(id: string, input: { topic: string; subskills: { id: string; name: string; description: string; branch?: string }[] }): SkillMap;
+	setFocus(id: string, subskillId: string | undefined): void;
+	/** The evidence the subskill has toward its next level; undefined when it is not in the map. */
+	evidenceFor(id: string, subskillId: string): LevelEvidenceReport | undefined;
+	/** Enforces the evidence rules (see db.ts); throws a ValidationErrorLike naming what is missing. */
+	setLevel(id: string, subskillId: string, level: Level, reason: string): Subskill;
+
+	/** Supersedes the workspace's open widgets, then stores this one as open. answerKey is kept from the page. */
+	showWidget(id: string, input: { payload: WidgetPayload; answerKey?: Record<string, string>; sessionId?: string; toolUseId?: string }): Widget;
+	widget(id: string, widgetId: number): Widget | undefined;
+	/** The answer key the tutor gave, for its own grading. */
+	answerKey(id: string, widgetId: number): Record<string, string> | undefined;
+	listWidgets(id: string, opts?: { status?: WidgetStatus }): Widget[];
+	submitWidget(id: string, widgetId: number, answers: Answers): Widget;
+	/** Records the grades (and one attempt per graded question per subskill it tests), marks the widget graded. */
+	gradeWidget(id: string, widgetId: number, input: { grades: Grade[]; summary?: string }): Widget;
+
+	recordAttempt(id: string, input: { subskillId: string; check: Check; verdict: Verdict; note?: string }): Attempt;
+	attempts(id: string, opts?: { subskillId?: string; limit?: number }): Attempt[];
+	addMisconception(id: string, input: { subskillId?: string; text: string }): Misconception;
+	resolveMisconception(id: string, misconceptionId: number): void;
+
+	/** Called after every write, with the workspace id (undefined for a change to the workspace list only). */
+	subscribe(fn: (workspaceId: string | undefined) => void): () => void;
+}
