@@ -1,0 +1,193 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ClaudeBackend } from "@get-ouroboros/ouroboros-server";
+import { LearnStore } from "../src/db.ts";
+import { TUTOR } from "../src/defaults.ts";
+import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, createSessionManager, SessionStores, type SessionDeps, backendFactory } from "../src/session.ts";
+import { FakeTutor } from "./fake-tutor.ts";
+
+const dirs: string[] = [];
+const closers: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+	for (const c of closers.splice(0)) await c();
+	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+function setup(over: Partial<SessionDeps> = {}) {
+	const base = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-session-")));
+	dirs.push(base);
+	const store = new LearnStore(join(base, "home"));
+	closers.push(() => store.close());
+	const tutors: FakeTutor[] = [];
+	const deps: SessionDeps = {
+		store,
+		tutor: { spec: "claude:claude-opus-5-5", effort: "medium" },
+		yolo: false,
+		sessionsDir: join(base, "sessions"),
+		stores: new SessionStores(),
+		createTutor: (o) => {
+			const t = new FakeTutor(o);
+			tutors.push(t);
+			return t;
+		},
+		...over,
+	};
+	const sessions = createSessionManager(deps);
+	closers.push(() => sessions.closeAll());
+	return { base, store, deps, sessions, tutors };
+}
+
+test("one agent, the Tutor; the loop is off; the title is the workspace's name, or Welcome", async () => {
+	const { deps, store, sessions } = setup();
+	const ws = store.createWorkspace({ name: "Linear algebra" });
+	const { session } = sessions.add("s1", undefined, store.dirOf(ws.id));
+	expect(session.snapshot().agents).toEqual([{ id: TUTOR, label: "Tutor" }]);
+	expect(session.snapshot().features).toEqual({ loop: false });
+	expect(session.snapshot().roles[TUTOR]).toMatchObject({ spec: "claude:claude-opus-5-5", effort: "medium" });
+	await session.chat(TUTOR, "hello");
+	await Bun.sleep(20);
+	expect(session.title).toBe("Linear algebra");
+
+	const lobby = buildSession(deps, "lobby", () => undefined);
+	closers.push(() => lobby.close());
+	expect(lobby.cwd).toBe(store.workspacesRoot);
+	await lobby.chat(TUTOR, "hi");
+	await Bun.sleep(20);
+	expect(lobby.title).toBe(LOBBY_TITLE);
+});
+
+test("the factory: the tutor gets the store and cwd, a side chat is side; only Claude models", () => {
+	const { deps, store, tutors } = setup({ code: "open" });
+	const ws = store.createWorkspace({ name: "A" });
+	const dir = store.dirOf(ws.id);
+	const s = buildSession(deps, "s1", () => undefined, dir);
+	closers.push(() => s.close());
+	expect(tutors).toHaveLength(1);
+	// the tutor runs in the scratch folder; the session's cwd stays the workspace folder
+	expect(tutors[0]!.opts).toMatchObject({ role: TUTOR, cwd: join(dir, "scratch"), workspaceId: ws.id, sessionId: "s1", yolo: false, code: "open" });
+	expect(existsSync(join(dir, "scratch"))).toBe(true);
+	expect(s.cwd).toBe(dir);
+	expect(tutors[0]!.opts.store).toBe(store);
+	const create = backendFactory(deps, "s1", dir, deps.stores.get("s1")!);
+	const ask = { askPermission: async () => true, askQuestion: async () => undefined };
+	expect(() => create("agy", { role: TUTOR, model: "x", effort: undefined, ...ask })).toThrow("Claude models only");
+	create("claude", { role: TUTOR, model: "m", effort: "low", side: true, ...ask });
+	expect(tutors.at(-1)!.opts.side).toBe(true);
+	expect(tutors.at(-1)!.opts.cwd).toBe(join(dir, "scratch"));
+	expect(tutors.at(-1)!.opts.yolo).toBeUndefined();
+	expect(tutors.at(-1)!.opts.code).toBeUndefined();
+	expect(backendFactory({ ...deps, createTutor: undefined }, "s1", dir, deps.stores.get("s1")!)("claude", { role: TUTOR, model: "m", effort: "low", ...ask })).toBeInstanceOf(ClaudeBackend);
+});
+
+test("a workspace session that starts its conversation becomes the workspace's last session", async () => {
+	const { deps, store, sessions } = setup();
+	const ws = store.createWorkspace({ name: "A" });
+	const { sessionId } = openWorkspace(deps, sessions, ws.id);
+	expect(store.lastSession(ws.id)).toBeUndefined();
+	await sessions.get(sessionId).session.chat(TUTOR, "hi");
+	expect(store.lastSession(ws.id)).toBe(sessionId);
+	// a lobby conversation records nothing
+	const lobby = sessions.add("lobby");
+	await lobby.session.chat(TUTOR, "hi");
+	expect(store.workspaceByDir(lobby.session.cwd)).toBeUndefined();
+});
+
+test("openWorkspace: a new session in the folder, then the live one", () => {
+	const { deps, store, sessions } = setup();
+	const ws = store.createWorkspace({ name: "A" });
+	const other = store.createWorkspace({ name: "B" });
+	const a = openWorkspace(deps, sessions, ws.id);
+	expect(sessions.get(a.sessionId).session.cwd).toBe(store.dirOf(ws.id));
+	expect(openWorkspace(deps, sessions, ws.id)).toEqual(a);
+	const b = openWorkspace(deps, sessions, other.id);
+	expect(b.sessionId).not.toBe(a.sessionId);
+	expect(sessions.all()).toHaveLength(2);
+	expect(() => openWorkspace(deps, sessions, "nope")).toThrow("no workspace");
+});
+
+test("openWorkspace: the saved last session is resumed with its conversation and transcript", async () => {
+	const first = setup();
+	const ws = first.store.createWorkspace({ name: "A" });
+	const { sessionId } = openWorkspace(first.deps, first.sessions, ws.id);
+	const s1 = first.sessions.get(sessionId).session;
+	await s1.chat(TUTOR, "teach me");
+	first.deps.stores.flushHistory(sessionId);
+	expect(first.store.lastSession(ws.id)).toBe(sessionId);
+
+	// A new process: same home and sessions dir, no live sessions.
+	const tutors: FakeTutor[] = [];
+	const deps: SessionDeps = { ...first.deps, stores: new SessionStores(), createTutor: (o) => (tutors.push(new FakeTutor(o)), tutors.at(-1)!) };
+	const sessions = createSessionManager(deps);
+	closers.push(() => sessions.closeAll());
+	const reopened = openWorkspace(deps, sessions, ws.id);
+	expect(reopened.sessionId).toBe(sessionId);
+	const s2 = sessions.get(sessionId).session;
+	expect(tutors[0]!.opts.resumeSessionId).toBe("c-1");
+	expect(s2.history().some((e) => e.type === "user" && e.text === "teach me")).toBe(true);
+	expect(s2.title).toBe("A");
+});
+
+test("openWorkspace: a saved session that can't be loaded falls through to a new one", () => {
+	const { deps, store, sessions } = setup();
+	const ws = store.createWorkspace({ name: "A" });
+	store.setLastSession(ws.id, "gone");
+	const notices: string[] = [];
+	const { sessionId } = openWorkspace({ ...deps, onNotice: (t) => notices.push(t) }, sessions, ws.id);
+	expect(sessionId).not.toBe("gone");
+	expect(notices[0]).toContain("could not resume");
+});
+
+test("the peer note: other sessions of the same workspace, none in the lobby", async () => {
+	const { deps, store, sessions } = setup();
+	const ws = store.createWorkspace({ name: "A" });
+	const a = openWorkspace(deps, sessions, ws.id);
+	const dir = store.dirOf(ws.id);
+	const b = sessions.add("second", undefined, dir);
+	await b.session.chat(TUTOR, "study eigenvalues");
+	const note = peerNote(sessions, a.sessionId)!;
+	expect(note).toContain("same workspace");
+	expect(note).toContain("1)");
+	expect(peerNote(sessions, "second")).toBeUndefined();
+	const lobby = sessions.add("lobby");
+	expect(peerNote(sessions, lobby.id)).toBeUndefined();
+});
+
+test("a lobby session's tutor keeps the session's cwd and has no workspace", () => {
+	const { deps, store, tutors } = setup();
+	const lobby = buildSession(deps, "lobby", () => undefined);
+	closers.push(() => lobby.close());
+	expect(tutors[0]!.opts.cwd).toBe(store.workspacesRoot);
+	expect(tutors[0]!.opts.workspaceId).toBeUndefined();
+});
+
+test("a resumed workspace session gets metalearn's peer note, not upstream's", async () => {
+	const first = setup();
+	const ws = first.store.createWorkspace({ name: "A" });
+	const { sessionId } = openWorkspace(first.deps, first.sessions, ws.id);
+	await first.sessions.get(sessionId).session.chat(TUTOR, "teach me");
+	first.deps.stores.flushHistory();
+
+	const tutors: FakeTutor[] = [];
+	const deps: SessionDeps = { ...first.deps, stores: new SessionStores(), createTutor: (o) => (tutors.push(new FakeTutor(o)), tutors.at(-1)!) };
+	const sessions = createSessionManager(deps);
+	closers.push(() => sessions.closeAll());
+	openWorkspace(deps, sessions, ws.id);
+	const other = sessions.add("second", undefined, first.store.dirOf(ws.id));
+	await other.session.chat(TUTOR, "study eigenvalues");
+	await sessions.get(sessionId).session.chat(TUTOR, "again");
+	const sent = tutors[0]!.prompts.join("\n");
+	expect(sent).toContain("Other metalearn sessions of this same workspace");
+	expect(sent).not.toContain("coding");
+});
+
+test("the stores: started sessions are listed, and flushing writes their history", async () => {
+	const { deps, store, sessions } = setup();
+	const ws = store.createWorkspace({ name: "A" });
+	const { sessionId } = openWorkspace(deps, sessions, ws.id);
+	expect(deps.stores.startedSessionIds()).toEqual([]);
+	await sessions.get(sessionId).session.chat(TUTOR, "hi");
+	expect(deps.stores.startedSessionIds()).toEqual([sessionId]);
+	deps.stores.flushHistory();
+});
