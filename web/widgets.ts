@@ -556,7 +556,7 @@ function sync(entry: Entry, cause: "state" | "live", widget?: Widget, missing = 
 /** Whether every tool row inside the container is a widget tool's, so the container itself can be hidden. */
 function onlyWidgetRows(container: HTMLElement, rows: ToolData[]): boolean {
 	const inside = rows.filter((d) => container.contains(d.row));
-	return inside.length > 0 && inside.every((d) => widgetToolKind(d.name) !== undefined && !d.failed);
+	return inside.length > 0 && inside.every((d) => widgetToolKind(d.name) !== undefined);
 }
 
 let scanning = false;
@@ -608,8 +608,20 @@ function scanNow(cause: "state" | "live") {
 			for (const [toolId, data] of pane.tools) {
 				if (!widgetToolKind(data.name)) continue;
 				const key = `${role}:${toolId}`;
-				// A failed call showed nothing: its raw row stays visible with the error.
-				if (data.failed) continue;
+				let top: HTMLElement | undefined;
+				for (const turn of pane.turns.values()) {
+					if (!turn.box.contains(data.row)) continue;
+					top = topLevelOf<HTMLElement>(data.row, turn.box);
+					break;
+				}
+				// The learner never sees the tutor's widget calls, only their cards; a failed call has no card (the tutor
+				// retries it).
+				data.row.dataset.metalearnWidget = "";
+				if (top && top !== data.row) {
+					if (onlyWidgetRows(top, rows)) top.dataset.metalearnWidget = "";
+					else delete top.dataset.metalearnWidget;
+				}
+				if (data.failed || !top) continue;
 				let entry = entries.get(key);
 				if (entry && (entry.data !== data || !entry.root.isConnected)) {
 					entry.root.remove();
@@ -622,21 +634,9 @@ function scanNow(cause: "state" | "live") {
 					entry = { key, role, toolId, data, root, quiet: cause === "state", focused: false, sending: false };
 					entries.set(key, entry);
 				}
-				let top: HTMLElement | undefined;
-				for (const turn of pane.turns.values()) {
-					if (!turn.box.contains(data.row)) continue;
-					top = topLevelOf<HTMLElement>(data.row, turn.box);
-					break;
-				}
-				if (!top) continue;
 				seen.add(key);
 				const widget = snapshot ? matchWidget(snapshot.widgets, toolId, data.output) : undefined;
 				sync(entry, cause, widget, !widget && !!snapshot && data.output !== undefined);
-				data.row.dataset.metalearnWidget = "";
-				if (top !== data.row) {
-					if (onlyWidgetRows(top, rows)) top.dataset.metalearnWidget = "";
-					else delete top.dataset.metalearnWidget;
-				}
 				items.push({ key, container: top, entry });
 			}
 		}
