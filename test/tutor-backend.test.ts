@@ -1,0 +1,287 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
+import { ClaudeBackend, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, FEEDBACK_TOOL } from "@get-ouroboros/ouroboros-server";
+import { reviewerOnly } from "@get-ouroboros/ouroboros-server/backends/claude";
+import { LearnStore } from "../src/db.ts";
+import { FEEDBACK_NOTE, lobbyPrompt, SIDE_APPEND } from "../src/prompts.ts";
+import { createTutorBackend, linkHosts, SANDBOX_DENY_READ, scratchDir, tutorBackendOptions, tutorOptions } from "../src/tutor-backend.ts";
+import { LEARN_SERVER, learnTool, SIDE_TOOLS, TUTOR_TOOLS } from "../src/tools.ts";
+
+const dirs: string[] = [];
+const stores: LearnStore[] = [];
+afterEach(() => {
+	for (const s of stores.splice(0)) s.close();
+	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+function setup() {
+	const home = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-backend-")));
+	dirs.push(home);
+	const store = new LearnStore(home);
+	stores.push(store);
+	const ws = store.createWorkspace({ name: "Linear algebra", goal: "eigen" });
+	return { store, ws, dir: realpathSync(store.dirOf(ws.id)) };
+}
+
+const noop: HookCallback = async () => ({});
+const bashGate: HookCallback = async () => ({});
+/** What upstream's ClaudeBackend hands configure for a read-only turn with the feedback tool on. */
+const upstream = (cwd: string): Options => ({
+	cwd,
+	model: "claude-opus-5-5",
+	tools: ["Read", "Grep", "Glob", "Bash", "Agent"],
+	agents: { reviewer: { description: "r", prompt: "p" } },
+	mcpServers: { [FEEDBACK_SERVER]: { type: "sdk", name: FEEDBACK_SERVER } as never },
+	hooks: {
+		PreToolUse: [
+			{ matcher: "Bash", hooks: [bashGate] },
+			{ matcher: "^(Agent|Task)$", hooks: [reviewerOnly] },
+			{ matcher: FEEDBACK_TOOL, hooks: [noop] },
+			{ matcher: FEEDBACK_LIST_TOOL, hooks: [noop] },
+			{ matcher: "AskUserQuestion", hooks: [noop] },
+		],
+		PostToolUse: [{ hooks: [noop] }],
+	},
+});
+
+const allow = (o: Options) => (o.settings as { permissions: { allow: string[] } }).permissions.allow;
+const prompt = (o: Options) => (o.systemPrompt as { append: string }).append;
+
+test("the tutor turn: tools, learn server, allow rules, prompt, isolation", () => {
+	const { store, ws, dir } = setup();
+	store.addLink(ws.id, { url: "https://docs.example.com/a/b" });
+	store.addLink(ws.id, { url: "https://docs.example.com/c", title: "again" });
+	store.addLink(ws.id, { url: "https://other.org/x" });
+	store.addNote(ws.id, { title: "n", text: "hello" });
+	const o = tutorOptions({ store, workspaceId: ws.id, sessionId: "s1" }, upstream(scratchDir(dir)), false);
+	expect(o.tools).toEqual(["Read", "Grep", "Glob", "WebFetch", "Bash", "Write", "Edit"]);
+	expect(o.agents).toBeUndefined();
+	expect(Object.keys(o.mcpServers!).toSorted()).toEqual([FEEDBACK_SERVER, LEARN_SERVER].toSorted());
+	expect(o.settingSources).toEqual(["user"]);
+	expect(o.strictMcpConfig).toBe(true);
+	expect(o.settings).toMatchObject({ disableClaudeAiConnectors: true, includeGitInstructions: false });
+	expect(allow(o)).toEqual([...TUTOR_TOOLS.map(learnTool), `Read(/${dir}/**)`]);
+	// no WebFetch allow rules (the Bash sandbox would merge them into its network allowlist)
+	expect(allow(o).some((r) => r.startsWith("WebFetch"))).toBe(false);
+	expect(allow(o)).toContain("mcp__learn__show_exam");
+	expect(prompt(o)).toContain("Linear algebra");
+	expect(prompt(o)).toContain(FEEDBACK_NOTE);
+	expect(o.systemPrompt).toMatchObject({ type: "preset", preset: "claude_code" });
+	// upstream's other options survive
+	expect(o.model).toBe("claude-opus-5-5");
+});
+
+const fetchVerdict = async (o: Options, url: unknown) => {
+	const hook = o.hooks!.PreToolUse!.find((m) => m.matcher === "WebFetch")!.hooks[0]!;
+	const r = (await hook({ hook_event_name: "PreToolUse", tool_name: "WebFetch", tool_input: { url } } as never, undefined, { signal: new AbortController().signal })) as {
+		hookSpecificOutput?: { permissionDecision?: string };
+	};
+	return r.hookSpecificOutput?.permissionDecision;
+};
+
+test("WebFetch: a hook allows the workspace's link hosts only; their hosts are denied to the sandbox", async () => {
+	const { store, ws, dir } = setup();
+	store.addLink(ws.id, { url: "https://docs.example.com/a/b" });
+	const o = tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false);
+	expect(await fetchVerdict(o, "https://docs.example.com/other/page")).toBe("allow");
+	expect(await fetchVerdict(o, "https://evil.example.org/x")).toBeUndefined();
+	expect(await fetchVerdict(o, "https://docs.example.com.evil.org/x")).toBeUndefined();
+	expect(await fetchVerdict(o, "not a url")).toBeUndefined();
+	expect(await fetchVerdict(o, undefined)).toBeUndefined();
+	expect(o.sandbox!.network!.deniedDomains).toEqual(["docs.example.com"]);
+	expect(o.sandbox!.network!.allowedDomains).toEqual([]);
+	// a link added after the options were built applies to the next fetch
+	store.addLink(ws.id, { url: "https://later.example.net/p" });
+	expect(await fetchVerdict(o, "https://later.example.net/q")).toBe("allow");
+	// a side chat has no WebFetch at all
+	expect(tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), true).hooks!.PreToolUse!.some((m) => m.matcher === "WebFetch")).toBe(false);
+});
+
+test("links added later apply on the next query", () => {
+	const { store, ws, dir } = setup();
+	expect(allow(tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false)).some((r) => r.startsWith("WebFetch"))).toBe(false);
+	store.addLink(ws.id, { url: "https://later.example.net/p" });
+	expect(linkHosts(store, ws.id)).toEqual(["later.example.net"]);
+	expect(tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false).sandbox!.network!.deniedDomains).toEqual(["later.example.net"]);
+});
+
+test("upstream's hooks: the Bash and reviewer gates go, the rest stay", () => {
+	const { store, ws, dir } = setup();
+	const o = tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false);
+	const pre = o.hooks!.PreToolUse!;
+	expect(pre.map((m) => m.matcher)).toEqual([FEEDBACK_TOOL, FEEDBACK_LIST_TOOL, "AskUserQuestion", "Write|Edit", "WebFetch"]);
+	expect(tutorOptions({ store, workspaceId: ws.id, code: "off" }, upstream(scratchDir(dir)), false).hooks!.PreToolUse!.map((m) => m.matcher)).toEqual([FEEDBACK_TOOL, FEEDBACK_LIST_TOOL, "AskUserQuestion", "WebFetch"]);
+	expect(pre.some((m) => m.hooks.includes(reviewerOnly))).toBe(false);
+	expect(o.hooks!.PostToolUse).toHaveLength(1);
+});
+
+test("the feedback list note follows only when list_feedback is on; no feedback tool, no note", () => {
+	const { store, ws, dir } = setup();
+	const up = upstream(scratchDir(dir));
+	expect(prompt(tutorOptions({ store, workspaceId: ws.id }, up, false))).toContain("list_feedback");
+	const without: Options = { ...up, mcpServers: {}, hooks: { PreToolUse: [] } };
+	expect(prompt(tutorOptions({ store, workspaceId: ws.id }, without, false))).not.toContain(FEEDBACK_NOTE);
+	const noList: Options = { ...up, hooks: { PreToolUse: up.hooks!.PreToolUse!.filter((m) => m.matcher !== FEEDBACK_LIST_TOOL) } };
+	expect(prompt(tutorOptions({ store, workspaceId: ws.id }, noList, false))).not.toContain("list_feedback");
+	expect(o(without).hooks!.PreToolUse!.map((m) => m.matcher)).toEqual(["Write|Edit", "WebFetch"]);
+	function o(x: Options) {
+		return tutorOptions({ store, workspaceId: ws.id }, x, false);
+	}
+});
+
+test("a side chat: read tools, the read-only learn tools, no WebFetch, no subagents", () => {
+	const { store, ws, dir } = setup();
+	store.addLink(ws.id, { url: "https://docs.example.com/a" });
+	const o = tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), true);
+	expect(o.tools).toEqual(["Read", "Grep", "Glob"]);
+	expect(o.agents).toBeUndefined();
+	expect(allow(o)).toEqual([...SIDE_TOOLS.map(learnTool), `Read(/${dir}/**)`]);
+	expect(o.systemPrompt).toMatchObject({ append: SIDE_APPEND, snapshot: false });
+	expect(LEARN_SERVER in o.mcpServers!).toBe(true);
+});
+
+test("the lobby: a cwd that is no workspace gets no tools, no learn server and the lobby prompt", () => {
+	const { store } = setup();
+	for (const side of [false, true]) {
+		const o = tutorOptions({ store }, upstream(store.workspacesRoot), side);
+		expect(o.tools).toEqual([]);
+		expect(LEARN_SERVER in o.mcpServers!).toBe(false);
+		expect(allow(o)).toEqual([]);
+		expect(prompt(o)).toContain(lobbyPrompt());
+		expect(o.agents).toBeUndefined();
+	}
+});
+
+test("configure: an idle query gets the isolation only; the backend is upstream's", () => {
+	const { store, ws, dir } = setup();
+	const opts = tutorBackendOptions({ role: "tutor", cwd: scratchDir(dir), model: "m", store, workspaceId: ws.id, onOutstandingQuestion: () => {} });
+	expect(opts.readOnly).toBe(true);
+	expect(opts.taskNote).toBe(false);
+	expect(opts.onOutstandingQuestion).toBeUndefined();
+	const idle = opts.configure!({ cwd: dir }, { idle: true, side: false });
+	expect(idle.settingSources).toEqual(["user"]);
+	expect(idle.mcpServers).toBeUndefined();
+	expect(idle.tools).toBeUndefined();
+	const turn = opts.configure!(upstream(scratchDir(dir)), { idle: false, side: false });
+	expect(turn.tools).toContain("WebFetch");
+	expect(createTutorBackend({ role: "tutor", cwd: dir, model: "m", readOnly: true, store } as never)).toBeInstanceOf(ClaudeBackend);
+});
+
+const hookFor = (o: Options) => o.hooks!.PreToolUse!.find((m) => m.matcher === "Write|Edit")!.hooks[0]!;
+const verdict = async (o: Options, file: unknown, cwd: string) => {
+	const r = (await hookFor(o)({ hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: file }, cwd } as never, undefined, { signal: new AbortController().signal })) as {
+		hookSpecificOutput?: { permissionDecision?: string };
+	};
+	return r.hookSpecificOutput?.permissionDecision;
+};
+
+test("run code (default): scratch folder, sandbox block, tools", () => {
+	const { store, ws, dir } = setup();
+	const o = tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false);
+	const scratch = scratchDir(dir);
+	expect(existsSync(scratch)).toBe(true);
+	expect(o.tools).toEqual(expect.arrayContaining(["Bash", "Write", "Edit"]));
+	expect(o.sandbox).toEqual({
+		enabled: true,
+		failIfUnavailable: true,
+		allowUnsandboxedCommands: false,
+		autoAllowBashIfSandboxed: false,
+		network: { allowedDomains: [], deniedDomains: [], strictAllowlist: true },
+		filesystem: { allowWrite: [scratch], denyWrite: [`${dir}/references`], denyRead: SANDBOX_DENY_READ },
+	});
+	expect(allow(o).some((r) => r.startsWith("Bash"))).toBe(false);
+	expect(allow(o)).toContain(`Read(/${dir}/**)`);
+	expect(prompt(o)).toContain(scratch);
+	expect(prompt(o)).not.toContain("you cannot edit files");
+});
+
+test("the Write/Edit hook: inside scratch yes; outside, references, relative escapes and symlinks no", async () => {
+	const { store, ws, dir } = setup();
+	const o = tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false);
+	const scratch = scratchDir(dir);
+	expect(await verdict(o, join(scratch, "a.py"), dir)).toBeUndefined();
+	expect(await verdict(o, join(scratch, "sub", "new", "a.py"), dir)).toBeUndefined();
+	expect(await verdict(o, "a.py", scratch)).toBeUndefined();
+	expect(await verdict(o, join(dir, "references", "x.md"), dir)).toBe("deny");
+	expect(await verdict(o, join(dir, "x.md"), dir)).toBe("deny");
+	expect(await verdict(o, "../x.md", scratch)).toBe("deny");
+	expect(await verdict(o, join(scratch, "..", "x.md"), dir)).toBe("deny");
+	expect(await verdict(o, undefined, dir)).toBe("deny");
+	const outside = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-out-")));
+	dirs.push(outside);
+	symlinkSync(outside, join(scratch, "link"));
+	expect(await verdict(o, join(scratch, "link", "evil.txt"), dir)).toBe("deny");
+	mkdirSync(join(dir, "references", "d"), { recursive: true });
+	symlinkSync(join(dir, "references"), join(scratch, "refs"));
+	expect(await verdict(o, join(scratch, "refs", "d", "n.txt"), dir)).toBe("deny");
+});
+
+test("the Write/Edit hook: dangling symlinks, symlinked homes and loops", async () => {
+	const { store, ws, dir } = setup();
+	const o = tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false);
+	const scratch = scratchDir(dir);
+	// a dangling link out of scratch to a not-yet-existing reference
+	symlinkSync("../references/x.md", join(scratch, "out.md"));
+	expect(await verdict(o, join(scratch, "out.md"), dir)).toBe("deny");
+	symlinkSync(join(dir, "references", "y.md"), join(scratch, "abs.md"));
+	expect(await verdict(o, join(scratch, "abs.md"), dir)).toBe("deny");
+	// ".." after a link applies to the link's real target
+	symlinkSync(join(dir, "references"), join(scratch, "r"));
+	expect(await verdict(o, `${scratch}/r/../x.md`, dir)).toBe("deny");
+	// a link that stays inside scratch is fine
+	symlinkSync("sub", join(scratch, "inner"));
+	expect(await verdict(o, join(scratch, "inner", "a.py"), dir)).toBeUndefined();
+	// a loop fails closed
+	symlinkSync("loop-b", join(scratch, "loop-a"));
+	symlinkSync("loop-a", join(scratch, "loop-b"));
+	expect(await verdict(o, join(scratch, "loop-a"), dir)).toBe("deny");
+});
+
+test("the Write/Edit hook: a home under a symlinked path still allows scratch writes", async () => {
+	const base = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-link-")));
+	dirs.push(base);
+	mkdirSync(join(base, "real"));
+	symlinkSync("real", join(base, "link"));
+	const store = new LearnStore(join(base, "link", "home"));
+	stores.push(store);
+	const ws = store.createWorkspace({ name: "W" });
+	const dir = store.dirOf(ws.id);
+	expect(dir.startsWith(join(base, "link"))).toBe(true);
+	const o = tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false);
+	expect(await verdict(o, join(dir, "scratch", "a.py"), dir)).toBeUndefined();
+	expect(await verdict(o, join(dir, "references", "a.md"), dir)).toBe("deny");
+});
+
+test("--no-sandbox: Bash, Write and Edit and the hook, but no sandbox block", () => {
+	const { store, ws, dir } = setup();
+	const o = tutorOptions({ store, workspaceId: ws.id, code: "open" }, upstream(scratchDir(dir)), false);
+	expect(o.tools).toEqual(expect.arrayContaining(["Bash", "Write", "Edit"]));
+	expect(o.sandbox).toBeUndefined();
+	expect(hookFor(o)).toBeDefined();
+	expect(existsSync(scratchDir(dir))).toBe(true);
+	expect(prompt(o)).toContain(scratchDir(dir));
+});
+
+test("--no-run-code: no write hook, no sandbox, says it cannot run code", () => {
+	const { store, ws, dir } = setup();
+	const o = tutorOptions({ store, workspaceId: ws.id, code: "off" }, upstream(scratchDir(dir)), false);
+	expect(o.tools).toEqual(["Read", "Grep", "Glob", "WebFetch"]);
+	expect(o.sandbox).toBeUndefined();
+	expect(o.cwd).toBe(scratchDir(dir));
+	expect(prompt(o)).toContain("cannot edit files or run commands");
+});
+
+test("side chat and lobby get no code tools, sandbox or scratch even when code is on", () => {
+	const { store, ws, dir } = setup();
+	const side = tutorOptions({ store, workspaceId: ws.id, code: "sandbox" }, upstream(scratchDir(dir)), true);
+	expect(side.tools).toEqual(["Read", "Grep", "Glob"]);
+	expect(side.sandbox).toBeUndefined();
+	expect(side.hooks!.PreToolUse!.some((m) => m.matcher === "Write|Edit")).toBe(false);
+	expect(existsSync(scratchDir(dir))).toBe(false);
+	const lobby = tutorOptions({ store }, upstream(store.workspacesRoot), false);
+	expect(lobby.tools).toEqual([]);
+	expect(lobby.sandbox).toBeUndefined();
+});

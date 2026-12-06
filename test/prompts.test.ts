@@ -1,0 +1,82 @@
+import { expect, test } from "bun:test";
+import { formatSubmission, lobbyPrompt, PLACEMENT_REQUEST, SIDE_APPEND, tutorPrompt } from "../src/prompts.ts";
+import type { ExamPayload, QuestionPayload, ExercisePayload, Widget, WidgetPayload } from "../src/types.ts";
+
+const widget = (id: number, payload: WidgetPayload): Widget => ({ id, workspaceId: "w", payload, status: "submitted", createdAt: "2026-01-01T00:00:00Z" });
+
+const exam: ExamPayload = {
+	kind: "exam",
+	purpose: "placement",
+	title: "Placement",
+	questions: [
+		{ id: "q1", prompt: "What is the derivative of x^2?", format: "multiple_choice", choices: ["x", "2x", "x^2"], subskillIds: ["a"] },
+		{ id: "q2", prompt: "Which are prime?\nPick all.", format: "multi_select", choices: ["2", "4", "5"], subskillIds: ["a"] },
+		{ id: "q3", prompt: "Explain why.", format: "short_answer", subskillIds: ["a"] },
+		{ id: "q4", prompt: "Write f.", format: "code", language: "python", subskillIds: ["a"] },
+		{ id: "q5", prompt: "Discuss at length.", format: "long_answer", subskillIds: ["a"] },
+		{ id: "q6", prompt: "Skipped", format: "short_answer", subskillIds: ["a"] },
+	],
+};
+
+test("an exam submission names the widget, purpose and each answer in its form", () => {
+	const text = formatSubmission(widget(7, exam), { q1: "1", q2: "0,2", q3: "because", q4: "def f():\n    return 1", q5: "line one\nline two", q6: "  " });
+	expect(text).toStartWith("Submitted answers for widget #7 (exam, purpose placement, \"Placement\"):");
+	expect(text).toContain("q1 (What is the derivative of x^2?): B. 2x");
+	expect(text).toContain("q2 (Which are prime? Pick all.):\nA. 2\nC. 5");
+	expect(text).toContain("q3 (Explain why.): because");
+	expect(text).toContain("q4 (Write f.):\n```python\ndef f():\n    return 1\n```");
+	expect(text).toContain("q5 (Discuss at length.):\n> line one\n> line two");
+	expect(text).toContain("q6 (Skipped): (no answer)");
+	expect(text.trimEnd().split("\n").at(-1)).toBe("Grade widget #7 with `grade` before anything else.");
+});
+
+test("a question submission names its check; missing and invalid choices are said so", () => {
+	const q: QuestionPayload = { kind: "question", check: "recall", question: { id: "q1", prompt: "Pick one", format: "multiple_choice", choices: ["a", "b"], subskillIds: ["s"] } };
+	expect(formatSubmission(widget(2, q), { q1: "1" })).toContain("widget #2 (question, check recall)");
+	expect(formatSubmission(widget(2, q), { q1: "1" })).toContain("q1 (Pick one): B. b");
+	expect(formatSubmission(widget(2, q), {})).toContain("q1 (Pick one): (no answer)");
+	expect(formatSubmission(widget(2, q), { q1: "9" })).toContain('(invalid choice "9")');
+});
+
+test("an exercise submission: code in a fence longer than any backticks in it, text inline", () => {
+	const ex: ExercisePayload = { kind: "exercise", check: "probe", title: "Reverse a list", task: "t", format: "code", language: "ts", subskillIds: ["s"] };
+	const text = formatSubmission(widget(3, ex), { answer: "const s = `x`;\n```\n" });
+	expect(text).toContain('widget #3 (exercise, check probe, "Reverse a list")');
+	expect(text).toContain("````ts\nconst s = `x`;\n```\n````");
+	const prose = formatSubmission(widget(4, { ...ex, format: "text" }), { answer: "an answer" });
+	expect(prose).toContain("Reverse a list (text): an answer");
+});
+
+test("answers for unknown question ids are not dropped", () => {
+	expect(formatSubmission(widget(5, exam), { zzz: "stray" })).toContain("zzz (not a question of this widget): stray");
+});
+
+test("the prompts carry the method", () => {
+	const p = tutorPrompt({ name: "Linear algebra", dir: "/x/y" });
+	expect(p).toContain("Linear algebra");
+	for (const w of ["show_exam", "grade", "record_attempt", "set_level", "workspace_status", "devil's advocate", "ONE widget", "WebFetch", "edge_case", "teach_back"]) expect(p).toContain(w);
+	expect(PLACEMENT_REQUEST).toContain("skill_map_save");
+	expect(PLACEMENT_REQUEST).toContain("show_exam");
+	expect(lobbyPrompt()).toContain("Workspaces panel");
+	expect(SIDE_APPEND).toContain("widget_get");
+});
+
+test("the tutor prompt: running code rules with the scratch path, or a statement that it cannot", () => {
+	const on = tutorPrompt({ name: "W", dir: "/w", scratch: "/w/scratch", canRun: true, sandbox: true });
+	expect(on).toContain("# Running code");
+	expect(on).toContain("/w/scratch");
+	expect(on).toContain("`timeout` parameter (milliseconds");
+	expect(on).not.toContain("timeout 20");
+	expect(on).toContain("/w/references/");
+	expect(on).toContain("OS sandbox");
+	expect(on).not.toContain("NO OS sandbox");
+	const open = tutorPrompt({ name: "W", dir: "/w", scratch: "/w/scratch", canRun: true, sandbox: false });
+	expect(open).toContain("NO OS sandbox");
+	expect(open).toContain("extra careful");
+	expect(open).not.toContain("in a sandbox");
+	expect(on).toContain("untrusted");
+	expect(on).not.toContain("You cannot run code");
+	const off = tutorPrompt({ name: "W", dir: "/w", scratch: "/w/scratch", canRun: false });
+	expect(off).toContain("You cannot run code");
+	expect(off).not.toContain("# Running code");
+});

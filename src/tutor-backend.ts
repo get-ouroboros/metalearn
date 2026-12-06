@@ -1,0 +1,255 @@
+// The tutor (and its /btw side chat) on upstream's ClaudeBackend. Streaming, steering, interrupts, usage and context
+// reporting are all upstream's; this file only adjusts the query() options, through ClaudeBackendOptions.configure.
+
+import { lstatSync, mkdirSync, readlinkSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, sep } from "node:path";
+import type { HookCallback, HookCallbackMatcher, Options } from "@anthropic-ai/claude-agent-sdk";
+import { ClaudeBackend, type ClaudeBackendOptions, FEEDBACK_LIST_NOTE, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER } from "@get-ouroboros/ouroboros-server";
+import { reviewerOnly } from "@get-ouroboros/ouroboros-server/backends/claude";
+import { TASK_WAIT_MS } from "./defaults.ts";
+import { FEEDBACK_NOTE, lobbyPrompt, SIDE_APPEND, tutorPrompt } from "./prompts.ts";
+import { createLearnServer, LEARN_SERVER, learnTool, SIDE_TOOLS, TUTOR_TOOLS } from "./tools.ts";
+import type { LearnStoreApi } from "./types.ts";
+
+/** The tutor's built-in tools: read the references, fetch the links. No subagents, no questions; a shell and edits only
+ *  through RUN_BUILTIN_TOOLS. */
+export const TUTOR_BUILTIN_TOOLS = ["Read", "Grep", "Glob", "WebFetch"];
+/** What the tutor adds when it may run code: a shell, and file writes (confined to the scratch folder by a hook). */
+export const RUN_BUILTIN_TOOLS = ["Bash", "Write", "Edit"];
+/** A side chat's built-in tools. */
+export const SIDE_BUILTIN_TOOLS = ["Read", "Grep", "Glob"];
+
+/** Options every query() of the harness shares (a fresh object per call). The workspace holds the learner's
+ *  uploads, which are untrusted data, so nothing in it may configure the agent, and the user's own unrelated
+ *  integrations stay out of reach. */
+function isolation() {
+	return {
+		// User settings only (sign-in helpers, permission rules, the user's own hooks): "project" and "local" would load
+		// the workspace's .claude/ settings, hooks, agents, skills and CLAUDE.md files.
+		settingSources: ["user"],
+		// Only the servers passed in mcpServers: no .mcp.json from the workspace, no user or plugin MCP servers.
+		strictMcpConfig: true,
+		settings: {
+			// claude.ai connectors (mail, documents, trackers) are configured on the account, not in a settings file.
+			disableClaudeAiConnectors: true,
+			// The tutor never commits; Claude Code's commit and pull request instructions are noise here.
+			includeGitInstructions: false,
+		},
+		...(process.env.METALEARN_DEBUG && { stderr: (data: string) => process.stderr.write(data) }),
+	} satisfies Partial<Options>;
+}
+
+/** What the tutor's backend needs besides upstream's options. */
+export interface TutorBackendConfig {
+	/** The store its tools read and write. */
+	store: LearnStoreApi;
+	/** The ouroboros session it belongs to, recorded with the widgets it shows. */
+	sessionId?: string;
+	/** The workspace it tutors; absent for the lobby. The backend's cwd is the workspace's scratch folder, so the
+	 *  workspace cannot be derived from it. */
+	workspaceId?: string;
+	/** Whether the tutor runs code: "sandbox" (default): Bash, Write and Edit, Bash inside the SDK sandbox; "open": the
+	 *  same without the sandbox (--no-sandbox); "off": no Bash, Write or Edit (--no-run-code). */
+	code?: CodeMode;
+}
+
+export type CodeMode = "sandbox" | "open" | "off";
+
+/** Upstream's options (`side`: a /btw side chat, read-only) and ours. */
+export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnly" | "configure" | "taskNote" | "taskWaitMs">, TutorBackendConfig {}
+
+/** Upstream's ClaudeBackend options for the tutor (or its side chat): `configure` puts metalearn's tools and isolation
+ *  in place. An idle query (model list, plan usage; never a turn) gets the isolation only: it runs in the workspace, so
+ *  without it the workspace's settings and hooks would load.
+ *  readOnly: should `configure` ever not be applied, upstream gives no edits.
+ *  taskNote: false keeps the note upstream puts in front of prompts, written for coding tasks, off.
+ *  onOutstandingQuestion, which upstream's Session always passes, is dropped: it would give the tutor upstream's
+ *  submit_question tool, which the replaced system prompt does not mention. */
+export function tutorBackendOptions(opts: TutorBackendOptions): ClaudeBackendOptions {
+	const { store, sessionId, workspaceId, code, onOutstandingQuestion: _questions, ...upstream } = opts;
+	const config: TutorBackendConfig = { store, sessionId, workspaceId, code };
+	return {
+		...upstream,
+		readOnly: true,
+		taskNote: false,
+		taskWaitMs: TASK_WAIT_MS,
+		configure: (options, { idle, side }) => (idle ? { ...options, ...isolation() } : tutorOptions(config, options, side)),
+	};
+}
+
+/** The tutor's (or its side chat's) backend: upstream's ClaudeBackend, configured by tutorBackendOptions. */
+export const createTutorBackend = (opts: TutorBackendOptions): ClaudeBackend => new ClaudeBackend(tutorBackendOptions(opts));
+
+/** `Read(//<abs path>/**)`: a leading "//" makes a rule's path filesystem-absolute (a single "/" would be relative to
+ *  the settings file). */
+export const readRule = (dir: string) => `Read(/${dir}/**)`;
+
+/** The hosts of the workspace's link references, deduplicated. A reference that is not a parseable URL is skipped. */
+export function linkHosts(store: LearnStoreApi, workspaceId: string): string[] {
+	const hosts = new Set<string>();
+	for (const r of store.listReferences(workspaceId)) {
+		if (r.kind !== "link" || !r.url) continue;
+		try {
+			const host = new URL(r.url).hostname;
+			if (host) hosts.add(host);
+		} catch {
+			// not a URL: nothing to allow
+		}
+	}
+	return [...hosts];
+}
+
+const realDir = (dir: string) => {
+	try {
+		return realpathSync(dir);
+	} catch {
+		return dir;
+	}
+};
+
+/** The tutor's scratch folder inside a workspace folder: where it writes and runs code. */
+export const scratchDir = (dir: string) => join(dir, "scratch");
+
+const MAX_LINK_HOPS = 40;
+
+/** The realpath `path` would have, resolved component by component: every symlink is followed even when its target
+ *  does not exist (a dangling link is where a write would land), relative targets against the link's directory, and
+ *  components that do not exist are kept as they are. undefined on any error (a loop, no permission): callers fail closed. */
+export function realTarget(path: string): string | undefined {
+	try {
+		if (!isAbsolute(path)) return undefined;
+		const parts = path.split(sep).filter((p) => p && p !== ".");
+		let cur: string = sep;
+		let hops = 0;
+		while (parts.length) {
+			const part = parts.shift()!;
+			// ".." applies to the real directory reached so far, as the OS does, not lexically.
+			if (part === "..") {
+				cur = dirname(cur);
+				continue;
+			}
+			const next = join(cur, part);
+			let st: ReturnType<typeof lstatSync> | undefined;
+			try {
+				st = lstatSync(next);
+			} catch (e) {
+				if ((e as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+			}
+			if (st?.isSymbolicLink()) {
+				if (++hops > MAX_LINK_HOPS) return undefined;
+				const target = readlinkSync(next);
+				parts.unshift(...target.split(sep).filter((p) => p && p !== "."));
+				// A relative target starts in the link's directory (cur), an absolute one at the root.
+				if (isAbsolute(target)) cur = sep;
+			} else cur = next;
+		}
+		return cur;
+	} catch {
+		return undefined;
+	}
+}
+
+const isWithin = (root: string, path: string) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+
+const denyTool = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: reason } });
+
+/** A PreToolUse hook denying Write and Edit outside `scratch` (a realpath), symlinks resolved. A guard rail: the
+ *  sandbox does not cover these tools. Hooks run in every permission mode, --yolo included. */
+export const scratchOnly =
+	(scratch: string): HookCallback =>
+	async (h) => {
+		const input = h as { tool_input?: { file_path?: unknown }; cwd?: string };
+		const file = input.tool_input?.file_path;
+		if (typeof file !== "string" || !file) return denyTool(`Give file_path as an absolute path under ${scratch}.`);
+		const target = realTarget(isAbsolute(file) ? file : `${input.cwd ?? process.cwd()}${sep}${file}`);
+		if (target === undefined || !isWithin(scratch, target)) return denyTool(`You may write only under ${scratch} (the scratch folder), never elsewhere in the workspace.`);
+		return {};
+	};
+
+/** A PreToolUse hook that allows WebFetch of the workspace's link references (their hosts, looked up per call so a
+ *  link added since the last turn counts) and decides nothing for any other URL. It replaces WebFetch allow rules,
+ *  which the Bash sandbox merges into its network allowlist. */
+export const linkFetchAllowed =
+	(store: LearnStoreApi, workspaceId: string): HookCallback =>
+	async (h) => {
+		const url = (h as { tool_input?: { url?: unknown } }).tool_input?.url;
+		if (typeof url !== "string") return {};
+		let host: string;
+		try {
+			host = new URL(url).hostname.toLowerCase();
+		} catch {
+			return {};
+		}
+		if (!linkHosts(store, workspaceId).some((x) => x.toLowerCase() === host)) return {};
+		return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, permissionDecisionReason: "A link of this workspace." } };
+	};
+
+/** Credential stores sandboxed commands may not read (`~` is expanded by the sandbox). */
+export const SANDBOX_DENY_READ = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh", "~/.netrc", "~/.docker", "~/.kube", "~/Library/Keychains"];
+
+/** The SDK sandbox for the tutor's Bash: writes only in the scratch folder (its cwd; and never references/), no
+ *  network (`blocked`, the workspace's link hosts, stay denied even if some allow rule would open them), no
+ *  unsandboxed escape, and a refusal to run at all where the sandbox is unavailable. */
+export function sandboxFor(dir: string, scratch: string, blocked: string[] = []): NonNullable<Options["sandbox"]> {
+	return {
+		enabled: true,
+		failIfUnavailable: true,
+		allowUnsandboxedCommands: false,
+		// Auto mode's classifier (or the user, in the page) still decides each command.
+		autoAllowBashIfSandboxed: false,
+		// No allowedDomains, and strictAllowlist so an unlisted host is denied rather than prompted for.
+		network: { allowedDomains: [], deniedDomains: blocked, strictAllowlist: true },
+		filesystem: { allowWrite: [scratch], denyWrite: [join(dir, "references")], denyRead: SANDBOX_DENY_READ },
+	};
+}
+
+/** Upstream's options for a turn (the tutor's, or a side chat's when `side`) with metalearn's tools and isolation in
+ *  place of upstream's. Kept from upstream: cwd, model, fallback, effort, resume, abort, streaming, thinking, the
+ *  permission mode with its canUseTool, and the feedback server and hooks (when upstream was given onFeedback).
+ *  A session without a workspace id (the lobby) gets no tools at all. */
+export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean): Options {
+	const iso = isolation();
+	const { PreToolUse: upPre = [], ...upHooks } = up.hooks ?? {};
+	const feedback = !side && FEEDBACK_SERVER in (up.mcpServers ?? {});
+	const listFeedback = feedback && upPre.some((m) => m.matcher === FEEDBACK_LIST_TOOL);
+	const withFeedback = (prompt: string) => (feedback ? `${prompt}\n\n${FEEDBACK_NOTE}${listFeedback ? ` ${FEEDBACK_LIST_NOTE}` : ""}` : prompt);
+	const workspace = o.workspaceId === undefined ? undefined : o.store.workspace(o.workspaceId);
+
+	const options: Options = { ...up, ...iso };
+	// Upstream's hooks are kept (the feedback tool's approval, AskUserQuestion), except two that readOnly brings: the
+	// Bash gate (there is no Bash) and the reviewers' Agent gate (there are no subagents). The Bash gate is matched by
+	// its matcher, as upstream does not export it.
+	const preToolUse: HookCallbackMatcher[] = upPre.filter((m) => m.matcher !== "Bash" && !m.hooks.includes(reviewerOnly));
+	options.hooks = { ...upHooks, ...(preToolUse.length && { PreToolUse: preToolUse }) };
+	delete options.agents;
+
+	if (!workspace) {
+		// The lobby: nothing to read, nothing to call.
+		options.tools = [];
+		options.systemPrompt = { type: "preset", preset: "claude_code", append: withFeedback(lobbyPrompt()), ...(side && { snapshot: false }) };
+		options.settings = { ...iso.settings, permissions: { allow: [] } };
+		return options;
+	}
+
+	// The backend's cwd is the scratch folder (the sandbox makes the cwd writable); the workspace folder is `dir`.
+	const dir = realDir(o.store.dirOf(workspace.id));
+	const code = side ? "off" : (o.code ?? "sandbox");
+	const scratch = scratchDir(dir);
+	if (code !== "off") {
+		mkdirSync(scratch, { recursive: true });
+		options.hooks = { ...options.hooks, PreToolUse: [...(options.hooks?.PreToolUse ?? []), { matcher: "Write|Edit", hooks: [scratchOnly(realDir(scratch))] }] };
+		if (code === "sandbox") options.sandbox = sandboxFor(dir, realDir(scratch), linkHosts(o.store, workspace.id));
+	}
+	if (!side) options.hooks = { ...options.hooks, PreToolUse: [...(options.hooks?.PreToolUse ?? []), { matcher: "WebFetch", hooks: [linkFetchAllowed(o.store, workspace.id)] }] };
+	const tools = side ? SIDE_TOOLS : TUTOR_TOOLS;
+	// One server per query: an MCP server instance serves a single connection at a time.
+	options.mcpServers = { ...up.mcpServers, [LEARN_SERVER]: createLearnServer(o.store, workspace.id, { sessionId: o.sessionId, tools }) };
+	options.tools = side ? [...SIDE_BUILTIN_TOOLS] : [...TUTOR_BUILTIN_TOOLS, ...(code === "off" ? [] : RUN_BUILTIN_TOOLS)];
+	// SDK servers' tools need an allow rule (their own permission policy is ignored) or they would prompt. As flag
+	// settings rather than allowedTools, which makes the SDK warn on every query that canUseTool is bypassed. No
+	// WebFetch(domain:) rules: the Bash sandbox merges those into its network allowlist (see linkFetchAllowed).
+	options.settings = { ...iso.settings, permissions: { allow: [...tools.map(learnTool), readRule(dir)] } };
+	if (side) options.systemPrompt = { type: "preset", preset: "claude_code", append: SIDE_APPEND, snapshot: false };
+	else options.systemPrompt = { type: "preset", preset: "claude_code", append: withFeedback(tutorPrompt({ name: workspace.name, dir, scratch, canRun: code !== "off", sandbox: code === "sandbox" })) };
+	return options;
+}
