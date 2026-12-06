@@ -1,0 +1,13 @@
+/* metalearn branding: upstream's one clay accent (global.css's --clay tokens) turned a calm deep teal, matching the
+   favicon. Imported after upstream's main.ts so these win the cascade at equal specificity. Light: a teal that keeps
+   about 6:1 against white --on-clay text. Dark: a soft aqua that keeps about 8:1 against upstream's dark --on-clay. */
+:root {
+	--clay: #1f6f6b;
+	--clay-hover: #175a57;
+}
+@media (prefers-color-scheme: dark) {
+	:root {
+		--clay: #5fc4ba;
+		--clay-hover: #7bd3ca;
+	}
+}

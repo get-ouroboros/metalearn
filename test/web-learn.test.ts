@@ -1,0 +1,223 @@
+// The page's pure logic (web/learn.ts): workspace matching, answer encoding and drafts, scoring, finding a widget from
+// a tool call, widget placement and the skill-map and list formatting. No DOM involved.
+import { expect, test } from "bun:test";
+import { widgetMarker, type QuestionSpec, type Subskill, type Widget } from "../src/types.ts";
+import {
+	answerProgress,
+	buildAnswers,
+	decodeMulti,
+	draftKey,
+	encodeMulti,
+	excerpt,
+	formatSize,
+	groupByBranch,
+	isAnswered,
+	isHttpUrl,
+	isLobby,
+	levelSegments,
+	matchWidget,
+	normalizeDir,
+	parseDraft,
+	planPlacement,
+	pruneDraft,
+	sameDir,
+	scoreLine,
+	scoreOf,
+	stripDataUrl,
+	timeAgo,
+	topLevelOf,
+	widgetQuestions,
+	widgetSignature,
+	widgetToolKind,
+	workspaceForCwd,
+} from "../web/learn.ts";
+
+const q = (over: Partial<QuestionSpec> & { id: string }): QuestionSpec => ({ prompt: "p", format: "short_answer", subskillIds: [], ...over });
+const widget = (over: Partial<Widget> & { id: number }): Widget => ({
+	workspaceId: "ws",
+	payload: { kind: "question", check: "probe", question: q({ id: "q1" }) },
+	status: "open",
+	createdAt: "2026-01-01T00:00:00Z",
+	...over,
+});
+
+test("normalizeDir and sameDir ignore trailing slashes and macOS /private", () => {
+	expect(normalizeDir("/a/b///")).toBe("/a/b");
+	expect(normalizeDir("/")).toBe("/");
+	expect(sameDir("/var/folders/x/", "/private/var/folders/x")).toBe(true);
+	expect(sameDir("/tmp/a", "/private/tmp/a/")).toBe(true);
+	expect(sameDir("/private/varnish", "/varnish")).toBe(false);
+	expect(sameDir("/a/b", "/a/c")).toBe(false);
+});
+
+test("workspaceForCwd matches a snapshot's dir, else root + id", () => {
+	const list = [{ id: "algebra" }, { id: "algebra-2" }];
+	const snaps = new Map([["algebra-2", { dir: "/private/var/h/workspaces/algebra-2" }]]);
+	expect(workspaceForCwd("/var/h/workspaces/algebra/", list, "/var/h/workspaces", snaps)).toBe("algebra");
+	expect(workspaceForCwd("/var/h/workspaces/algebra-2", list, "/var/h/workspaces", snaps)).toBe("algebra-2");
+	expect(workspaceForCwd("/var/h/workspaces", list, "/var/h/workspaces", snaps)).toBeUndefined();
+	expect(workspaceForCwd("/var/h/workspaces/algebra/sub", list, "/var/h/workspaces", snaps)).toBeUndefined();
+	expect(workspaceForCwd(undefined, list, "/r", snaps)).toBeUndefined();
+	expect(workspaceForCwd("/x/algebra", list, undefined, new Map())).toBeUndefined();
+});
+
+test("isLobby is the workspaces root itself", () => {
+	expect(isLobby("/var/h/workspaces/", "/private/var/h/workspaces")).toBe(true);
+	expect(isLobby("/var/h/workspaces/a", "/var/h/workspaces")).toBe(false);
+	expect(isLobby(undefined, "/r")).toBe(false);
+});
+
+test("multi_select encoding sorts and de-duplicates; decoding ignores junk", () => {
+	expect(encodeMulti([2, 0, 2, 1])).toBe("0,1,2");
+	expect(encodeMulti([])).toBe("");
+	expect(decodeMulti("2, 0,x,-1,2")).toEqual([0, 2]);
+	expect(decodeMulti(undefined)).toEqual([]);
+});
+
+test("widgetQuestions: exam, question and exercise (keyed 'answer')", () => {
+	const exam = widget({ id: 1, payload: { kind: "exam", purpose: "placement", title: "t", questions: [q({ id: "a" }), q({ id: "b" })] } });
+	expect(widgetQuestions(exam).map((x) => x.id)).toEqual(["a", "b"]);
+	expect(widgetQuestions(widget({ id: 2 })).map((x) => x.id)).toEqual(["q1"]);
+	const ex = widget({ id: 3, payload: { kind: "exercise", check: "recall", title: "t", task: "do it", format: "code", language: "ts", starter: "// x", subskillIds: ["s"] } });
+	const [only] = widgetQuestions(ex);
+	expect(only).toMatchObject({ id: "answer", format: "code", language: "ts", starter: "// x", prompt: "do it" });
+	const text = widget({ id: 4, payload: { kind: "exercise", check: "recall", title: "t", task: "x", format: "math", subskillIds: [] } });
+	expect(widgetQuestions(text)[0]!.format).toBe("long_answer");
+});
+
+test("isAnswered: choices need a value, text must differ from the starter and not be blank", () => {
+	expect(isAnswered(q({ id: "a", format: "multiple_choice" }), "0")).toBe(true);
+	expect(isAnswered(q({ id: "a", format: "multiple_choice" }), "")).toBe(false);
+	expect(isAnswered(q({ id: "a", format: "multi_select" }), undefined)).toBe(false);
+	expect(isAnswered(q({ id: "a" }), "  ")).toBe(false);
+	expect(isAnswered(q({ id: "a" }), "I don't know")).toBe(true);
+	expect(isAnswered(q({ id: "a", format: "code", starter: "def f():\n    pass" }), "def f():\n    pass\n")).toBe(false);
+	expect(isAnswered(q({ id: "a", format: "code", starter: "def f():" }), "def f():\n  return 1")).toBe(true);
+});
+
+test("answerProgress and buildAnswers: blanks are listed and sent as empty strings", () => {
+	const qs = [q({ id: "a" }), q({ id: "b", format: "multiple_choice" }), q({ id: "c", format: "code", starter: "x" })];
+	const values = { a: "yes", b: "", c: "x" };
+	const p = answerProgress(qs, values);
+	expect(p.answered).toBe(1);
+	expect(p.total).toBe(3);
+	expect(p.blank.map((x) => x.id)).toEqual(["b", "c"]);
+	expect(buildAnswers(qs, values)).toEqual({ a: "yes", b: "", c: "" });
+});
+
+test("drafts: key per workspace and widget; malformed data is dropped; other questions pruned", () => {
+	expect(draftKey("algebra", 7)).not.toBe(draftKey("algebra", 8));
+	expect(draftKey("a", 7)).not.toBe(draftKey("b", 7));
+	expect(parseDraft('{"a":"1","b":2,"c":"x"}')).toEqual({ a: "1", c: "x" });
+	expect(parseDraft("not json")).toEqual({});
+	expect(parseDraft("[1]")).toEqual({});
+	expect(parseDraft(null)).toEqual({});
+	expect(pruneDraft([q({ id: "a" })], { a: "1", z: "2" })).toEqual({ a: "1" });
+});
+
+test("scoreOf and scoreLine count verdicts", () => {
+	const grades = [{ verdict: "correct" }, { verdict: "correct" }, { verdict: "partial" }, { verdict: "incorrect" }] as const;
+	expect(scoreOf(grades)).toEqual({ correct: 2, partial: 1, incorrect: 1, graded: 4 });
+	expect(scoreLine(grades, 5)).toBe("2 of 5 correct, 1 partly correct");
+	expect(scoreLine([{ verdict: "correct" }], 1)).toBe("1 of 1 correct");
+});
+
+test("widgetToolKind knows the raw and prettified tool names", () => {
+	expect(widgetToolKind("mcp__learn__show_exam")).toBe("exam");
+	expect(widgetToolKind("mcp__learn__show_question")).toBe("question");
+	expect(widgetToolKind("mcp__learn__show_exercise")).toBe("exercise");
+	expect(widgetToolKind("learn: show_exam")).toBe("exam");
+	expect(widgetToolKind("Show exercise")).toBe("exercise");
+	expect(widgetToolKind("mcp__learn__show_exam_results")).toBeUndefined();
+	expect(widgetToolKind("Read")).toBeUndefined();
+});
+
+test("matchWidget: by tool call id first, else by the marker in the output", () => {
+	const ws = [widget({ id: 1, toolUseId: "toolu_a" }), widget({ id: 2, toolUseId: "toolu_b" }), widget({ id: 3 })];
+	expect(matchWidget(ws, "toolu_b")?.id).toBe(2);
+	expect(matchWidget(ws, "toolu_zzz", `Shown. ${widgetMarker(3)} Wait for the learner.`)?.id).toBe(3);
+	expect(matchWidget(ws, "toolu_a", widgetMarker(3))?.id).toBe(1);
+	expect(matchWidget(ws, "toolu_zzz", "no marker")).toBeUndefined();
+	expect(matchWidget(ws, "toolu_zzz", widgetMarker(99))).toBeUndefined();
+	expect(matchWidget(ws, "toolu_zzz")).toBeUndefined();
+});
+
+interface N {
+	name: string;
+	parentElement: N | null;
+}
+const node = (name: string, parent: N | null = null): N => ({ name, parentElement: parent });
+
+test("topLevelOf climbs to the direct child of the boundary", () => {
+	const box = node("box");
+	const group = node("group", box);
+	const summary = node("summary", box);
+	const row = node("row", group);
+	const nested = node("nested", node("inner", summary));
+	expect(topLevelOf(row, box)).toBe(group);
+	expect(topLevelOf(group, box)).toBe(group);
+	expect(topLevelOf(nested, box)).toBe(summary);
+	expect(topLevelOf(node("stray", node("other")), box)).toBeUndefined();
+});
+
+test("planPlacement chains widgets of one container in call order", () => {
+	const a = { id: "A" };
+	const b = { id: "B" };
+	const plan = planPlacement([
+		{ key: "1", container: a },
+		{ key: "2", container: b },
+		{ key: "3", container: a },
+		{ key: "4", container: a },
+	]);
+	expect(plan.map((p) => [p.key, p.after])).toEqual([
+		["1", undefined],
+		["2", undefined],
+		["3", "1"],
+		["4", "3"],
+	]);
+});
+
+test("widgetSignature changes with status, answers and grades, not with identity", () => {
+	const open = widget({ id: 1 });
+	expect(widgetSignature(open)).toBe(widgetSignature({ ...open }));
+	expect(widgetSignature(open)).not.toBe(widgetSignature({ ...open, status: "submitted", answers: { q1: "x" } }));
+	expect(widgetSignature({ ...open, status: "graded", grades: [{ questionId: "q1", verdict: "correct", feedback: "ok" }] })).not.toBe(widgetSignature({ ...open, status: "graded" }));
+});
+
+test("levelSegments fills up to the level and marks the target", () => {
+	const segs = levelSegments(3, 4);
+	expect(segs.map((s) => s.filled)).toEqual([true, true, true, false, false]);
+	expect(segs.findIndex((s) => s.target)).toBe(3);
+	expect(levelSegments(0, 5).some((s) => s.filled)).toBe(false);
+});
+
+const sub = (id: string, branch?: string): Subskill => ({ id, name: id, description: "", branch, level: 0 });
+
+test("groupByBranch keeps first-appearance order and ungrouped skills together", () => {
+	const groups = groupByBranch([sub("a", "X"), sub("b"), sub("c", "X"), sub("d", "Y")]);
+	expect(groups.map((g) => [g.branch, g.items.map((i) => i.id)])).toEqual([
+		["X", ["a", "c"]],
+		[undefined, ["b"]],
+		["Y", ["d"]],
+	]);
+});
+
+test("formatSize, timeAgo, excerpt, stripDataUrl, isHttpUrl", () => {
+	expect(formatSize(512)).toBe("512 B");
+	expect(formatSize(2048)).toBe("2 KB");
+	expect(formatSize(3 * 1024 * 1024)).toBe("3.0 MB");
+	expect(formatSize(undefined)).toBe("");
+	const now = Date.parse("2026-06-10T12:00:00Z");
+	expect(timeAgo("2026-06-10T11:59:50Z", now)).toBe("just now");
+	expect(timeAgo("2026-06-10T11:30:00Z", now)).toBe("30 min ago");
+	expect(timeAgo("2026-06-10T09:00:00Z", now)).toBe("3 h ago");
+	expect(timeAgo("2026-06-08T12:00:00Z", now)).toBe("2 d ago");
+	expect(timeAgo("2026-05-01T12:00:00Z", now)).toBe("2026-05-01");
+	expect(timeAgo("garbage", now)).toBe("");
+	expect(excerpt("short")).toBe("short");
+	expect(excerpt("word ".repeat(50), 40).endsWith("…")).toBe(true);
+	expect(stripDataUrl("data:text/plain;base64,QUJD")).toBe("QUJD");
+	expect(isHttpUrl("https://a.b")).toBe(true);
+	expect(isHttpUrl("javascript:alert(1)")).toBe(false);
+	expect(isHttpUrl(undefined)).toBe(false);
+});

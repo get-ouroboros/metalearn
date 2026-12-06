@@ -1,0 +1,275 @@
+// Pure logic of the page, kept free of the DOM and of upstream's page modules so `bun test` can exercise it: matching
+// a session's cwd to a workspace, answer encoding and drafts, scoring, the mapping from tool calls to widgets and the
+// placement of a widget element in the transcript, and the formatting of the skill map and the reference list.
+
+import {
+	type Answers,
+	type Attempt,
+	type Grade,
+	LEVEL_LABELS,
+	type Level,
+	type Misconception,
+	type Phase,
+	type QuestionSpec,
+	type Subskill,
+	type Verdict,
+	WIDGET_MARKER_RE,
+	type Widget,
+	type WidgetKind,
+	type WorkspaceSnapshot,
+	type WorkspaceSummary,
+} from "../src/types.ts";
+
+// --- workspaces and the session's cwd ---
+
+/** A path without trailing slashes (the root "/" stays). */
+export function normalizeDir(path: string): string {
+	const trimmed = path.replace(/\/+$/, "");
+	return trimmed === "" && path.startsWith("/") ? "/" : trimmed;
+}
+
+/** macOS reports /var, /tmp and /etc as /private/var and so on; both spellings name one folder. */
+const withoutPrivate = (path: string) => path.replace(/^\/private(?=\/(?:var|tmp|etc)(?:\/|$))/, "");
+
+/** Whether two absolute folder paths are the same folder, ignoring trailing slashes and the /private prefix. */
+export function sameDir(a: string, b: string): boolean {
+	return withoutPrivate(normalizeDir(a)) === withoutPrivate(normalizeDir(b));
+}
+
+/** A workspace's folder: its snapshot's dir when known, else <root>/<id>. */
+export function workspaceDir(root: string | undefined, id: string, snapshot?: Pick<WorkspaceSnapshot, "dir">): string | undefined {
+	if (snapshot?.dir) return snapshot.dir;
+	return root ? `${normalizeDir(root)}/${id}` : undefined;
+}
+
+/** The workspace whose folder is the session's cwd, if any. */
+export function workspaceForCwd(
+	cwd: string | undefined,
+	workspaces: readonly Pick<WorkspaceSummary, "id">[],
+	root: string | undefined,
+	snapshots: ReadonlyMap<string, Pick<WorkspaceSnapshot, "dir">>,
+): string | undefined {
+	if (!cwd) return undefined;
+	for (const w of workspaces) {
+		const dir = workspaceDir(root, w.id, snapshots.get(w.id));
+		if (dir && sameDir(dir, cwd)) return w.id;
+	}
+	return undefined;
+}
+
+/** Whether the cwd is the workspaces root itself (the lobby), as opposed to a workspace or elsewhere. */
+export const isLobby = (cwd: string | undefined, root: string | undefined) => !!cwd && !!root && sameDir(cwd, root);
+
+// --- widgets: questions, answers, drafts, scores ---
+
+/** The questions a widget asks, in order. An exercise is one question keyed "answer". */
+export function widgetQuestions(w: Pick<Widget, "payload">): QuestionSpec[] {
+	const p = w.payload;
+	if (p.kind === "exam") return p.questions;
+	if (p.kind === "question") return [p.question];
+	return [{ id: "answer", prompt: p.task, format: p.format === "code" ? "code" : "long_answer", language: p.language, starter: p.starter, subskillIds: p.subskillIds }];
+}
+
+/** The key under which a widget's answer is stored: the question's id (an exercise's is "answer"). */
+export const answerKey = (q: QuestionSpec) => q.id;
+
+/** multi_select answers: the chosen indexes, ascending, joined with ",". */
+export const encodeMulti = (indexes: Iterable<number>) => [...new Set(indexes)].toSorted((a, b) => a - b).join(",");
+
+/** The indexes in a multi_select answer. */
+export function decodeMulti(value: string | undefined): number[] {
+	if (!value) return [];
+	return [...new Set(value.split(",").map((x) => Number.parseInt(x, 10)).filter((n) => Number.isInteger(n) && n >= 0))].toSorted((a, b) => a - b);
+}
+
+/** A choice letter: 0 -> A. */
+export const choiceLetter = (index: number) => String.fromCharCode(65 + index);
+
+/** Whether the learner has answered: a choice picked, or text that differs from the starter and is not blank. */
+export function isAnswered(q: Pick<QuestionSpec, "format" | "starter">, value: string | undefined): boolean {
+	if (value === undefined) return false;
+	if (q.format === "multiple_choice" || q.format === "multi_select") return value.trim() !== "";
+	const text = value.trim();
+	return text !== "" && text !== (q.starter ?? "").trim();
+}
+
+/** How many of the questions are answered, and which are blank. */
+export function answerProgress(questions: readonly QuestionSpec[], answers: Answers) {
+	const blank = questions.filter((q) => !isAnswered(q, answers[answerKey(q)]));
+	return { answered: questions.length - blank.length, total: questions.length, blank };
+}
+
+/** "3 of 8 answered". */
+export const progressLine = (answered: number, total: number) => `${answered} of ${total} answered`;
+
+/** The answers to send: every question's key, a blank one as "". */
+export function buildAnswers(questions: readonly QuestionSpec[], values: Answers): Answers {
+	const out: Answers = {};
+	for (const q of questions) {
+		const v = values[answerKey(q)] ?? "";
+		out[answerKey(q)] = isAnswered(q, v) ? v : "";
+	}
+	return out;
+}
+
+/** The draft's key (before upstream's storageKey scopes it to the app): per workspace and widget. */
+export const draftKey = (workspaceId: string, widgetId: number) => `learn.draft:${workspaceId}:${widgetId}`;
+
+/** A saved draft: an object of strings, else nothing (malformed data is dropped, not trusted). */
+export function parseDraft(raw: string | null | undefined): Answers {
+	if (!raw) return {};
+	try {
+		const v: unknown = JSON.parse(raw);
+		if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+		const out: Answers = {};
+		for (const [k, x] of Object.entries(v)) if (typeof x === "string") out[k] = x;
+		return out;
+	} catch {
+		return {};
+	}
+}
+
+/** A draft keeps only answers to this widget's questions. */
+export function pruneDraft(questions: readonly QuestionSpec[], draft: Answers): Answers {
+	const out: Answers = {};
+	for (const q of questions) {
+		const v = draft[answerKey(q)];
+		if (v !== undefined) out[answerKey(q)] = v;
+	}
+	return out;
+}
+
+/** The counts of each verdict among the grades. */
+export function scoreOf(grades: readonly Pick<Grade, "verdict">[]) {
+	const n: Record<Verdict, number> = { correct: 0, partial: 0, incorrect: 0 };
+	for (const g of grades) n[g.verdict]++;
+	return { ...n, graded: grades.length };
+}
+
+/** "5 of 8 correct", with ", 1 partly" when some were partial. `total` is the number of questions. */
+export function scoreLine(grades: readonly Pick<Grade, "verdict">[], total: number): string {
+	const s = scoreOf(grades);
+	const base = `${s.correct} of ${total} correct`;
+	return s.partial ? `${base}, ${s.partial} partly correct` : base;
+}
+
+export const VERDICT_LABEL: Record<Verdict, string> = { correct: "Correct", partial: "Partial", incorrect: "Incorrect" };
+
+// --- finding a widget from a tool call ---
+
+/** Which widget tool a tool row's name stands for: the raw `mcp__learn__show_exam` or a prettified form ("show exam"). */
+export function widgetToolKind(name: string): WidgetKind | undefined {
+	const m = /show[_ ](exam|question|exercise)\s*\)?\s*$/i.exec(name.trim());
+	return m ? (m[1]!.toLowerCase() as WidgetKind) : undefined;
+}
+
+/** The widget a tool call showed: by tool call id, else by the marker in the tool's output. */
+export function matchWidget(widgets: readonly Widget[], toolUseId: string, output?: string): Widget | undefined {
+	const byId = widgets.find((w) => w.toolUseId === toolUseId);
+	if (byId) return byId;
+	const m = output ? WIDGET_MARKER_RE.exec(output) : null;
+	if (!m) return undefined;
+	const id = Number(m[1]);
+	return widgets.find((w) => w.id === id);
+}
+
+/** The ancestor of `node` that is a direct child of `boundary` (the node itself when it is one); undefined when outside it. */
+export function topLevelOf<N extends { parentElement: N | null }>(node: N, boundary: N): N | undefined {
+	let top = node;
+	while (top.parentElement && top.parentElement !== boundary) top = top.parentElement;
+	return top.parentElement === boundary ? top : undefined;
+}
+
+/**
+ * Where each widget element goes: right after its tool row's top-level container, and after the earlier widgets of the
+ * same container so they keep call order. `after` is the key of the widget to follow, or undefined to follow the container.
+ */
+export function planPlacement<C>(items: readonly { key: string; container: C }[]): { key: string; container: C; after?: string }[] {
+	const last = new Map<C, string>();
+	return items.map(({ key, container }) => {
+		const after = last.get(container);
+		last.set(container, key);
+		return { key, container, after };
+	});
+}
+
+/** The widgets still to answer. */
+export const openWidgets = (widgets: readonly Widget[]) => widgets.filter((w) => w.status === "open");
+
+/** A one-line signature of what a widget shows, so an unchanged one is not re-rendered (and loses nothing typed). */
+export const widgetSignature = (w: Widget) => JSON.stringify([w.status, w.answers, w.grades, w.summary, w.payload]);
+
+// --- the skill map and the lists ---
+
+/** The five segments of a level bar: filled up to the level, and which one is the target. */
+export function levelSegments(level: Level, target: Level): { filled: boolean; target: boolean }[] {
+	return Array.from({ length: 5 }, (_, i) => ({ filled: i < level, target: i + 1 === target }));
+}
+
+export const levelLabel = (level: Level) => LEVEL_LABELS[level];
+
+/** Subskills grouped by branch, in the order each branch first appears; an undefined branch has no heading. */
+export function groupByBranch(subskills: readonly Subskill[]): { branch?: string; items: Subskill[] }[] {
+	const groups: { branch?: string; items: Subskill[] }[] = [];
+	for (const s of subskills) {
+		let g = groups.find((x) => x.branch === s.branch);
+		if (!g) groups.push((g = { branch: s.branch, items: [] }));
+		g.items.push(s);
+	}
+	return groups;
+}
+
+export const percent = (progress: number) => Math.round(Math.min(1, Math.max(0, progress)) * 100);
+
+export const PHASE_LABEL: Record<Phase, string> = { setup: "Setup", placement: "Placement", learning: "Learning", final: "Final exam", complete: "Complete" };
+export const PHASE_INFO: Record<Phase, string> = {
+	setup: "Add what you want to learn from, then start the placement quiz.",
+	placement: "A short quiz shows the tutor where you are, so it starts at the right level.",
+	learning: "The tutor teaches one skill at a time with questions, and revisits old skills now and then.",
+	final: "Every skill reached your target. Take the final exam to finish.",
+	complete: "You passed the final exam. You can keep asking the tutor anything.",
+};
+
+/** The open misconceptions. */
+export const openMisconceptions = (list: readonly Misconception[]) => list.filter((m) => !m.resolved);
+
+/** The name of a subskill, else its id (a map revision may have dropped it). */
+export const subskillName = (subskills: readonly Subskill[] | undefined, id: string) => subskills?.find((s) => s.id === id)?.name ?? id;
+
+/** Recent attempts first (the server sends them newest first already; this keeps that order stable for equal times). */
+export const recentAttempts = (attempts: readonly Attempt[], limit = 30) => attempts.slice(0, limit);
+
+/** "12 KB". */
+export function formatSize(bytes: number | undefined): string {
+	if (bytes === undefined) return "";
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+	return `${(bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+}
+
+/** "just now", "5 min ago", "3 h ago", "2 d ago", else the date (ISO, YYYY-MM-DD). */
+export function timeAgo(iso: string, now = Date.now()): string {
+	const t = Date.parse(iso);
+	if (Number.isNaN(t)) return "";
+	const s = Math.max(0, Math.round((now - t) / 1000));
+	if (s < 45) return "just now";
+	if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
+	if (s < 86_400) return `${Math.round(s / 3600)} h ago`;
+	if (s < 7 * 86_400) return `${Math.round(s / 86_400)} d ago`;
+	return new Date(t).toISOString().slice(0, 10);
+}
+
+/** The first `max` characters of text, cut at a word, with an ellipsis. */
+export function excerpt(text: string, max = 110): string {
+	const flat = text.replace(/\s+/g, " ").trim();
+	if (flat.length <= max) return flat;
+	const cut = flat.slice(0, max);
+	const space = cut.lastIndexOf(" ");
+	return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+/** The content of a data: URL (base64 without the prefix). */
+export const stripDataUrl = (url: string) => url.slice(url.indexOf(",") + 1);
+
+/** Whether a link may be opened from the page: http(s) only. */
+export const isHttpUrl = (url: string | undefined) => !!url && /^https?:\/\//i.test(url);

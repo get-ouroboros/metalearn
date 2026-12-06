@@ -1,0 +1,635 @@
+// Inline chat widgets: the exam, question and exercise cards the tutor shows by calling the learn MCP tools. Each card
+// is rendered into the transcript right after the tool row that showed it, from the workspace snapshot's widget.
+//
+// How a card finds its place (this leans on upstream internals, see the notes in the report): upstream's transcript
+// keeps every tool row in `panes[role].tools` (tool call id -> ToolData: the row's <details>, the call's name, output),
+// and puts the rows into its turn boxes, folding consecutive calls of one tool into a "toolGroup" details and some
+// runs into a "toolSummary" details. After every session state (history is replayed before it, without notifying
+// observers), every live agent tool event and every snapshot, `scan` walks those tools, picks the widget ones, matches
+// each to a widget of the snapshot (by tool call id, else by the marker in the tool output), and puts one element per
+// tool call after the row's top-level container in its turn box, re-placing it when upstream regroups the rows.
+//
+// Everything the model wrote (prompts, choices, feedback) is markdown rendered by upstream's renderRich, which builds
+// elements and text nodes only; the learner's own text goes in with textContent. Nothing here uses innerHTML.
+
+import { confirmDialog } from "@get-ouroboros/ouroboros-web/src/confirm.ts";
+import { flash } from "@get-ouroboros/ouroboros-web/src/connection.ts";
+import { el, icon, spinner, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
+import { onConnection, onState } from "@get-ouroboros/ouroboros-web/src/extend.ts";
+import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
+import { panes } from "@get-ouroboros/ouroboros-web/src/panes.ts";
+import { storageKey } from "@get-ouroboros/ouroboros-web/src/store.ts";
+import type { ToolData } from "@get-ouroboros/ouroboros-web/src/transcript.ts";
+import type { Answers, ExamPurpose, Grade, QuestionSpec, Verdict, Widget } from "../src/types.ts";
+import {
+	answerKey,
+	answerProgress,
+	buildAnswers,
+	choiceLetter,
+	decodeMulti,
+	draftKey,
+	encodeMulti,
+	matchWidget,
+	parseDraft,
+	planPlacement,
+	progressLine,
+	pruneDraft,
+	scoreLine,
+	topLevelOf,
+	VERDICT_LABEL,
+	widgetQuestions,
+	widgetSignature,
+	widgetToolKind,
+} from "./learn.ts";
+import { ask, currentSessionId, currentSnapshot, learn, subscribe } from "./state.ts";
+import s from "./widgets.module.css";
+
+const PURPOSE_LABEL: Record<ExamPurpose, string> = { placement: "Placement quiz", checkpoint: "Checkpoint", final: "Final exam" };
+const KIND_NOUN = { exam: "exam", question: "question", exercise: "exercise" } as const;
+const DASH_ICON = { d: "M4.5 8h7" };
+
+/** One card in the transcript, per widget tool call. */
+interface Entry {
+	key: string;
+	role: string;
+	toolId: string;
+	/** The tool's data when the card was made: a different one under the same id means the pane was cleared and refilled. */
+	data: ToolData;
+	root: HTMLElement;
+	/** What the card was last rendered from, so an unchanged one is left alone. */
+	sig?: string;
+	/** Made while history was replayed (or restored): it takes no focus. */
+	quiet: boolean;
+	focused: boolean;
+	sending: boolean;
+	/** The answers were accepted; the card shows them as submitted until the snapshot says so itself. */
+	sentAnswers?: Answers;
+}
+const entries = new Map<string, Entry>();
+let counter = 0;
+
+// --- drafts ---
+
+const storageName = (workspaceId: string, widgetId: number) => storageKey(draftKey(workspaceId, widgetId));
+function loadDraft(workspaceId: string, w: Widget): Answers {
+	try {
+		return pruneDraft(widgetQuestions(w), parseDraft(localStorage.getItem(storageName(workspaceId, w.id))));
+	} catch {
+		return {};
+	}
+}
+function saveDraft(workspaceId: string, widgetId: number, values: Answers) {
+	try {
+		const any = Object.values(values).some((v) => v !== "");
+		if (any) localStorage.setItem(storageName(workspaceId, widgetId), JSON.stringify(values));
+		else localStorage.removeItem(storageName(workspaceId, widgetId));
+	} catch {
+		// Storage full or blocked: the draft is only a convenience.
+	}
+}
+function dropDraft(workspaceId: string, widgetId: number) {
+	try {
+		localStorage.removeItem(storageName(workspaceId, widgetId));
+	} catch {
+		// ignore
+	}
+}
+
+// --- building blocks ---
+
+function markdown(cls: string, text: string): HTMLElement {
+	const d = el("div", cls);
+	renderRich(d, text, { runnable: false });
+	return d;
+}
+
+function verdictChip(verdict: Verdict): HTMLElement {
+	const chip = el("span", s.chip);
+	chip.dataset.verdict = verdict;
+	chip.append(icon(verdict === "correct" ? "check" : verdict === "incorrect" ? "cross" : DASH_ICON), document.createTextNode(VERDICT_LABEL[verdict]));
+	return chip;
+}
+
+/** The question's prompt row: its number (when the widget has several) and the markdown prompt. */
+function promptRow(q: QuestionSpec, index: number, numbered: boolean): HTMLElement {
+	const row = el("div", s.qhead);
+	if (numbered) {
+		const n = row.appendChild(el("span", s.qnum, String(index + 1)));
+		n.setAttribute("aria-hidden", "true");
+	}
+	row.append(markdown(s.prompt, q.prompt));
+	return row;
+}
+
+const legendText = (index: number, numbered: boolean) => (numbered ? `Question ${index + 1}` : "Question");
+
+/** The header: the kind badge, the title, and (right) the state. */
+function header(w: Widget, status: Widget["status"], title: string | undefined, titleId: string): HTMLElement {
+	const head = el("div", s.head);
+	const p = w.payload;
+	const label = p.kind === "exam" ? PURPOSE_LABEL[p.purpose] : p.kind === "exercise" ? "Exercise" : "Question";
+	head.append(el("span", s.kind, label));
+	const state = head.appendChild(el("span", s.state));
+	if (status === "submitted") state.append(spinner(), document.createTextNode("Submitted"));
+	else if (status === "superseded") state.textContent = "Replaced";
+	else if (status === "graded" && w.grades?.length && p.kind === "exam") state.textContent = scoreLine(w.grades, p.questions.length);
+	const wrap = el("div");
+	wrap.append(head);
+	if (title) {
+		const h = wrap.appendChild(el("h3", s.title, title));
+		h.id = titleId;
+	}
+	return wrap;
+}
+
+// --- open widgets: the interactive form ---
+
+function choiceInputs(q: QuestionSpec, name: string, values: Answers, onChange: () => void): HTMLElement {
+	const multi = q.format === "multi_select";
+	const list = el("div", s.choices);
+	const chosen = new Set(multi ? decodeMulti(values[answerKey(q)]) : []);
+	(q.choices ?? []).forEach((text, i) => {
+		const label = list.appendChild(el("label", s.choice));
+		const input = label.appendChild(el("input"));
+		input.type = multi ? "checkbox" : "radio";
+		input.name = name;
+		input.value = String(i);
+		input.checked = multi ? chosen.has(i) : values[answerKey(q)] === String(i);
+		label.append(el("span", s.letter, `${choiceLetter(i)}.`), markdown(s.choiceText, text));
+		input.addEventListener("change", () => {
+			if (multi) {
+				const next = new Set(chosen);
+				if (input.checked) next.add(i);
+				else next.delete(i);
+				chosen.clear();
+				for (const n of next) chosen.add(n);
+				values[answerKey(q)] = encodeMulti(chosen);
+			} else values[answerKey(q)] = String(i);
+			onChange();
+		});
+	});
+	return list;
+}
+
+/** Grows a textarea to its content (up to a limit), so a long answer needs no inner scrolling. */
+function autosize(area: HTMLTextAreaElement) {
+	area.style.height = "auto";
+	area.style.height = `${Math.min(area.scrollHeight + 2, 480)}px`;
+}
+
+function textInput(q: QuestionSpec, label: string, values: Answers, onChange: () => void, onEnter?: () => void): HTMLElement {
+	const key = answerKey(q);
+	if (q.format === "short_answer") {
+		const input = el("input", s.input);
+		input.type = "text";
+		input.autocomplete = "off";
+		input.setAttribute("aria-label", label);
+		input.value = values[key] ?? "";
+		input.addEventListener("input", () => {
+			values[key] = input.value;
+			onChange();
+		});
+		input.addEventListener("keydown", (e) => {
+			// An exam has several answers: Enter in one must not send them all; a single question sends.
+			if (e.key !== "Enter" || e.isComposing) return;
+			e.preventDefault();
+			onEnter?.();
+		});
+		return input;
+	}
+	const isCode = q.format === "code";
+	const area = el("textarea", `${s.area}${isCode ? ` ${s.code}` : ""}`);
+	area.setAttribute("aria-label", label);
+	area.rows = isCode ? 8 : 5;
+	area.value = values[key] ?? "";
+	area.spellcheck = !isCode;
+	if (isCode) {
+		area.autocapitalize = "off";
+		area.setAttribute("autocorrect", "off");
+	}
+	area.addEventListener("input", () => {
+		values[key] = area.value;
+		onChange();
+		autosize(area);
+	});
+	if (!isCode) return area;
+	// Tab types a tab in the editor; Escape first lets the next Tab move on, so the keyboard is never trapped.
+	let release = false;
+	area.addEventListener("keydown", (e) => {
+		if (e.key === "Escape") {
+			release = true;
+			return;
+		}
+		if (e.key !== "Tab" || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+		if (release) {
+			release = false;
+			return;
+		}
+		e.preventDefault();
+		area.setRangeText("\t", area.selectionStart, area.selectionEnd, "end");
+		area.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+	area.addEventListener("blur", () => (release = false));
+	const wrap = el("div");
+	const head = wrap.appendChild(el("div", s.codeHead));
+	head.append(el("span", s.lang, q.language || "code"), el("span", s.codeHint, "Tab types a tab; Esc, then Tab, moves on"));
+	wrap.append(area);
+	return wrap;
+}
+
+/** One question as an input: a fieldset whose legend is the prompt. */
+function questionInput(q: QuestionSpec, index: number, numbered: boolean, values: Answers, uid: string, onChange: () => void, onEnter?: () => void): HTMLElement {
+	const set = el("fieldset", s.question);
+	const legend = set.appendChild(el("legend"));
+	legend.append(promptRow(q, index, numbered));
+	const body = el("div", numbered ? s.indent : undefined);
+	if (q.format === "multiple_choice" || q.format === "multi_select") {
+		body.append(choiceInputs(q, `${uid}-${q.id}`, values, onChange));
+		if (q.format === "multi_select") {
+			const hint = el("p", s.progress, "Choose every answer that applies.");
+			hint.style.margin = "0 0 8px";
+			body.prepend(hint);
+		}
+	} else body.append(textInput(q, `${legendText(index, numbered)}: your answer`, values, onChange, onEnter));
+	set.append(body);
+	return set;
+}
+
+function renderOpen(entry: Entry, w: Widget): HTMLElement {
+	const p = w.payload;
+	const questions = widgetQuestions(w);
+	const numbered = p.kind === "exam";
+	const uid = `mlw${++counter}`;
+	const titleId = `${uid}-title`;
+	const values: Answers = {};
+	for (const q of questions) if (q.starter && (q.format === "code" || q.format === "long_answer")) values[answerKey(q)] = q.starter;
+	Object.assign(values, loadDraft(w.workspaceId, w));
+
+	const form = el("form");
+	form.noValidate = true;
+	const title = p.kind === "exam" ? p.title : p.kind === "exercise" ? p.title : undefined;
+	form.append(header(w, "open", title, titleId));
+	if (p.kind === "exam") {
+		if (p.instructions) form.append(markdown(s.instructions, p.instructions));
+		if (p.purpose === "placement") form.append(el("p", s.note, "It's fine to leave a question blank or say you don't know. This only shows the tutor where to start."));
+	}
+	if (p.kind === "exercise") {
+		form.append(markdown(s.instructions, p.task));
+		if (p.hint) {
+			const d = el("details", s.hint);
+			d.append(el("summary", null, "Show a hint"));
+			d.append(markdown(s.hintBody, p.hint));
+			form.append(d);
+		}
+	}
+
+	const label = p.kind === "exam" ? "Submit answers" : "Submit";
+	const submit = el("button", `${s.submit} ${ui.primary}`, label);
+	submit.type = "submit";
+	submit.dataset.primary = "";
+	submit.dataset.label = label;
+	const progress = el("span", s.progress);
+	const error = el("span", s.error);
+	error.setAttribute("role", "alert");
+	const refresh = () => {
+		const { answered, total } = answerProgress(questions, values);
+		progress.textContent = p.kind === "exam" ? progressLine(answered, total) : answered ? "" : "Write your answer to submit.";
+		submit.dataset.blank = answered < total ? "1" : "";
+		if (p.kind !== "exam") submit.disabled = answered < total || !learn.online || entry.sending;
+	};
+	const changed = () => {
+		saveDraft(w.workspaceId, w.id, values);
+		error.textContent = "";
+		refresh();
+	};
+
+	if (p.kind === "exercise") {
+		// The exercise's task is shown above; its answer box carries the task's own label.
+		const q = questions[0]!;
+		const box = el("div", s.questions);
+		const set = el("fieldset", `${s.question} ${s.single}`);
+		set.append(el("legend", s.srOnly, "Your answer"));
+		set.append(textInput(q, "Your answer", values, changed));
+		box.append(set);
+		form.append(box);
+	} else {
+		const list = el("div", `${s.questions}${p.kind === "question" ? ` ${s.single}` : ""}`);
+		questions.forEach((q, i) => list.append(questionInput(q, i, numbered, values, uid, changed, p.kind === "question" ? () => form.requestSubmit() : undefined)));
+		form.append(list);
+	}
+
+	const actions = el("div", s.actions);
+	actions.append(progress, submit, error);
+	form.append(actions);
+	if (title) form.setAttribute("aria-labelledby", titleId);
+	else form.setAttribute("aria-label", "Question from your tutor");
+
+	form.addEventListener("submit", (e) => {
+		e.preventDefault();
+		void send(entry, w, questions, values, error);
+	});
+	refresh();
+	// The refresh closure is re-run when the connection changes (see lock).
+	(form as HTMLFormElement & { refresh?: () => void }).refresh = refresh;
+	return form;
+}
+
+async function send(entry: Entry, w: Widget, questions: QuestionSpec[], values: Answers, error: HTMLElement) {
+	if (entry.sending) return;
+	const { blank } = answerProgress(questions, values);
+	if (blank.length && w.payload.kind !== "exam") {
+		error.textContent = "Write your answer first.";
+		return;
+	}
+	if (blank.length) {
+		const n = blank.length;
+		const ok = await confirmDialog({
+			title: "Submit with blank answers?",
+			body: `${n} ${n === 1 ? "question is" : "questions are"} still blank. You can't change your answers after submitting.`,
+			confirmLabel: "Submit anyway",
+		});
+		if (!ok) return;
+	}
+	const sessionId = currentSessionId();
+	if (!sessionId) {
+		error.textContent = "No session to send the answers to yet.";
+		return;
+	}
+	const answers = buildAnswers(questions, values);
+	entry.sending = true;
+	error.textContent = "";
+	lock(entry);
+	try {
+		await ask({ type: "learn.submit", workspaceId: w.workspaceId, widgetId: w.id, sessionId, answers }, { timeoutMs: 60_000 });
+		dropDraft(w.workspaceId, w.id);
+		entry.sending = false;
+		entry.sentAnswers = answers;
+		// Show the answers as submitted now; the snapshot that follows replaces this with the server's own.
+		entry.sig = undefined;
+		sync(entry, "live", currentSnapshot()?.widgets.find((x) => x.id === w.id) ?? w);
+	} catch (e) {
+		entry.sending = false;
+		const message = e instanceof Error ? e.message : String(e);
+		error.textContent = message;
+		flash(message);
+		lock(entry);
+	}
+}
+
+/** Disables the inputs while offline or sending, and enables them again after. */
+function lock(entry: Entry) {
+	const locked = !learn.online || entry.sending;
+	for (const c of entry.root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>("input, textarea, button")) c.disabled = locked;
+	(entry.root.querySelector("form") as (HTMLFormElement & { refresh?: () => void }) | null)?.refresh?.();
+	const submit = entry.root.querySelector<HTMLButtonElement>("button[data-primary]");
+	if (submit) submit.textContent = entry.sending ? "Sending\u2026" : (submit.dataset.label ?? "Submit");
+	entry.root.toggleAttribute("aria-busy", entry.sending);
+}
+
+// --- read-only widgets: submitted, graded, superseded ---
+
+function answerView(q: QuestionSpec, value: string | undefined): HTMLElement {
+	const box = el("div", s.answer);
+	box.append(el("div", s.answerLabel, "Your answer"));
+	const empty = value === undefined || value.trim() === "";
+	if (empty) {
+		box.append(el("p", `${s.answerText} ${s.blank}`, "Left blank"));
+		return box;
+	}
+	if (q.format === "multiple_choice" || q.format === "multi_select") {
+		const list = box.appendChild(el("ul", s.picked));
+		for (const i of decodeMulti(value)) {
+			const li = list.appendChild(el("li"));
+			li.append(el("span", s.letter, `${choiceLetter(i)}.`), markdown(s.choiceText, q.choices?.[i] ?? `Choice ${i + 1}`));
+		}
+		return box;
+	}
+	box.append(el("pre", `${s.answerText}${q.format === "code" ? ` ${s.mono}` : ""}`, value));
+	return box;
+}
+
+function gradeView(grade: Grade): HTMLElement {
+	const g = el("div", s.grade);
+	g.dataset.verdict = grade.verdict;
+	g.append(verdictChip(grade.verdict));
+	if (grade.feedback) g.append(markdown(s.feedback, grade.feedback));
+	return g;
+}
+
+function renderReadOnly(w: Widget, status: Widget["status"]): HTMLElement {
+	const p = w.payload;
+	const questions = widgetQuestions(w);
+	const numbered = p.kind === "exam";
+	const uid = `mlw${++counter}`;
+	const titleId = `${uid}-title`;
+	const title = p.kind === "exam" || p.kind === "exercise" ? p.title : undefined;
+	const root = el("div");
+	root.append(header(w, status, title, titleId));
+	if (p.kind === "exam" && p.instructions) root.append(markdown(s.instructions, p.instructions));
+	if (p.kind === "exercise") root.append(markdown(s.instructions, p.task));
+	const list = root.appendChild(el("div", `${s.questions}${p.kind === "exam" ? "" : ` ${s.single}`}`));
+	questions.forEach((q, i) => {
+		const set = list.appendChild(el("div", s.question));
+		set.setAttribute("role", "group");
+		set.setAttribute("aria-label", p.kind === "exercise" ? "Your answer" : legendText(i, numbered));
+		if (p.kind !== "exercise") set.append(promptRow(q, i, numbered));
+		const body = set.appendChild(el("div", numbered ? s.indent : undefined));
+		if (status !== "superseded") body.append(answerView(q, w.answers?.[answerKey(q)]));
+		const grade = w.grades?.find((g) => g.questionId === answerKey(q));
+		if (grade && status === "graded") body.append(gradeView(grade));
+	});
+	if (status === "submitted") {
+		const wait = root.appendChild(el("div", s.waiting));
+		wait.setAttribute("role", "status");
+		wait.append(spinner(), document.createTextNode("Waiting for the tutor…"));
+	}
+	if (status === "graded" && (w.summary || (p.kind === "exam" && w.grades?.length))) {
+		const sum = root.appendChild(el("div", s.summary));
+		if (p.kind === "exam" && w.grades?.length) sum.append(el("div", s.score, scoreLine(w.grades, p.questions.length)));
+		if (w.summary) sum.append(markdown(s.feedback, w.summary));
+	}
+	if (status === "superseded") root.append(el("p", s.note, `Replaced by a newer ${KIND_NOUN[p.kind]}.`));
+	return root;
+}
+
+// --- cards: loading, missing, and the dispatch ---
+
+function placeholder(kind: string, missing: boolean): HTMLElement {
+	const d = el("div", s.loading);
+	d.setAttribute("role", "status");
+	if (missing) d.append(document.createTextNode(`This ${kind} is no longer available.`));
+	else d.append(spinner(), document.createTextNode(`Preparing the ${kind}…`));
+	return d;
+}
+
+function focusFirst(entry: Entry) {
+	const active = document.activeElement;
+	// Don't take focus from something the learner is typing into.
+	if (active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && active.value)) return;
+	entry.root.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled])")?.focus({ preventScroll: true });
+}
+
+/** Renders the entry's card from the snapshot's widget (undefined: not arrived or gone). */
+function sync(entry: Entry, cause: "state" | "live", widget?: Widget, missing = false) {
+	const kind = widgetToolKind(entry.data.name) ?? "exam";
+	let view = widget;
+	if (view && entry.sentAnswers && view.status === "open") view = { ...view, status: "submitted", answers: entry.sentAnswers };
+	const sig = view ? widgetSignature(view) : `none:${missing}`;
+	if (sig === entry.sig) return;
+	const wasInteractive = entry.root.querySelector("form") !== null;
+	entry.sig = sig;
+	const root = entry.root;
+	if (!view) {
+		root.dataset.state = missing ? "missing" : "loading";
+		delete root.dataset.status;
+		root.replaceChildren(placeholder(KIND_NOUN[kind], missing));
+		root.removeAttribute("aria-label");
+		return;
+	}
+	delete root.dataset.state;
+	root.dataset.status = view.status;
+	if (view.status === "open") {
+		root.replaceChildren(renderOpen(entry, view));
+		lock(entry);
+		if (!entry.quiet && !entry.focused && cause === "live") {
+			entry.focused = true;
+			focusFirst(entry);
+		}
+	} else {
+		if (wasInteractive && root.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+		root.replaceChildren(renderReadOnly(view, view.status));
+	}
+	if (!entry.quiet) {
+		root.classList.add(s.fresh!);
+		root.addEventListener("animationend", () => root.classList.remove(s.fresh!), { once: true });
+		root.scrollIntoView({ block: "nearest" });
+	}
+	entry.quiet = true;
+}
+
+// --- scanning the transcript ---
+
+/** Whether every tool row inside the container is a widget tool's, so the container itself can be hidden. */
+function onlyWidgetRows(container: HTMLElement, rows: ToolData[]): boolean {
+	const inside = rows.filter((d) => container.contains(d.row));
+	return inside.length > 0 && inside.every((d) => widgetToolKind(d.name) !== undefined && !d.failed);
+}
+
+let scanning = false;
+/** Mounts, updates, re-places and removes the cards; idempotent, cheap when nothing changed. */
+export function scan(cause: "state" | "live" = "live") {
+	if (scanning) return;
+	scanning = true;
+	try {
+		scanNow(cause);
+	} finally {
+		scanning = false;
+	}
+}
+
+/** Pane logs already watched. */
+const watched = new WeakSet<HTMLElement>();
+let queued = false;
+/**
+ * Live tool events are not observable through extend.ts (upstream's `agent` events take the page's default path, and a
+ * handler registered for that type would replace the transcript's rendering). So each pane log is watched for DOM
+ * changes instead (a tool row appearing, finishing, being grouped), and a scan runs once per frame after them.
+ */
+function watch(log: HTMLElement) {
+	if (watched.has(log)) return;
+	watched.add(log);
+	new MutationObserver((records) => {
+		// Our own cards moving or changing are not events.
+		if (scanning || queued || records.every((r) => [...r.addedNodes, ...r.removedNodes].every((n) => n instanceof HTMLElement && n.hasAttribute("data-metalearn-widget-card")))) return;
+		queued = true;
+		requestAnimationFrame(() => {
+			queued = false;
+			scan("live");
+		});
+	}).observe(log, { childList: true, subtree: true });
+}
+
+function scanNow(cause: "state" | "live") {
+	for (const pane of Object.values(panes)) if (pane?.log) watch(pane.log);
+	const snapshot = currentSnapshot();
+	const wid = learn.currentId;
+	const seen = new Set<string>();
+	const items: { key: string; container: HTMLElement; entry: Entry }[] = [];
+	if (wid) {
+		for (const [role, pane] of Object.entries(panes)) {
+			if (!pane) continue;
+			const rows = [...pane.tools.values()];
+			for (const [toolId, data] of pane.tools) {
+				if (!widgetToolKind(data.name)) continue;
+				const key = `${role}:${toolId}`;
+				// A failed call showed nothing: its raw row stays visible with the error.
+				if (data.failed) continue;
+				let entry = entries.get(key);
+				if (entry && (entry.data !== data || !entry.root.isConnected)) {
+					entry.root.remove();
+					entries.delete(key);
+					entry = undefined;
+				}
+				if (!entry) {
+					const root = el("section", s.card);
+					root.dataset.metalearnWidgetCard = "";
+					entry = { key, role, toolId, data, root, quiet: cause === "state", focused: false, sending: false };
+					entries.set(key, entry);
+				}
+				let top: HTMLElement | undefined;
+				for (const turn of pane.turns.values()) {
+					if (!turn.box.contains(data.row)) continue;
+					top = topLevelOf<HTMLElement>(data.row, turn.box);
+					break;
+				}
+				if (!top) continue;
+				seen.add(key);
+				const widget = snapshot ? matchWidget(snapshot.widgets, toolId, data.output) : undefined;
+				sync(entry, cause, widget, !widget && !!snapshot && data.output !== undefined);
+				data.row.dataset.metalearnWidget = "";
+				if (top !== data.row) {
+					if (onlyWidgetRows(top, rows)) top.dataset.metalearnWidget = "";
+					else delete top.dataset.metalearnWidget;
+				}
+				items.push({ key, container: top, entry });
+			}
+		}
+	}
+	// Cards whose tool call is gone (the pane was cleared) or failed.
+	for (const [key, entry] of entries) {
+		if (seen.has(key)) continue;
+		entry.root.remove();
+		entries.delete(key);
+	}
+	// Place each card after its container (and the earlier cards of the same container).
+	for (const { key, container, after } of planPlacement(items.map((i) => ({ key: i.key, container: i.container })))) {
+		const root = entries.get(key)!.root;
+		const anchor = after ? entries.get(after)!.root : container;
+		if (anchor.nextElementSibling !== root) anchor.after(root);
+	}
+	updateBadge(snapshot?.widgets.filter((w) => w.status === "open").length ?? 0);
+}
+
+let badge: (n: number) => void = () => {};
+/** Lets the Workspace panel show how many widgets are open. */
+export function onOpenCount(fn: (n: number) => void) {
+	badge = fn;
+}
+let lastOpen = -1;
+function updateBadge(n: number) {
+	if (n === lastOpen) return;
+	lastOpen = n;
+	badge(n);
+}
+
+/** Registers the observers; call once at startup (after initState). */
+export function initWidgets() {
+	subscribe(() => {
+		scan("live");
+		for (const entry of entries.values()) lock(entry);
+	});
+	onState(() => scan("state"));
+	onConnection(() => {
+		for (const entry of entries.values()) lock(entry);
+	});
+}
