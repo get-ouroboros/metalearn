@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { ClaudeBackend, loadSaved } from "@get-ouroboros/ouroboros-server";
 import { LearnStore } from "../src/db.ts";
 import { TUTOR } from "../src/defaults.ts";
-import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory } from "../src/session.ts";
+import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, closeSideChatsOnClosedBook } from "../src/session.ts";
 import { FakeTutor } from "./fake-tutor.ts";
 
 const dirs: string[] = [];
@@ -311,4 +311,50 @@ test("a /btw side chat's thinking and tool details never reach the btw stream", 
 	expect(json).not.toContain("thinking");
 	expect(json).not.toContain("42");
 	expect(json).toContain("read a file");
+});
+
+test("a side chat's send is refused while a closed-book widget is open, and allowed after it is submitted; creating one always works", async () => {
+	const { deps, store, tutors } = setup();
+	const ws = store.createWorkspace({ name: "A" });
+	const dir = store.dirOf(ws.id);
+	const create = backendFactory(deps, "s1", dir, new SessionStores().get("s1") ?? ({} as never));
+	const ask = { askPermission: async () => true, askQuestion: async () => undefined };
+	store.setPhase(ws.id, "placement", "learner");
+	store.saveSkillMap(ws.id, { topic: "T", subskills: [{ id: "a", name: "A", description: "d" }, { id: "b", name: "B", description: "d" }] });
+	const side = create("claude", { role: TUTOR, model: "m", effort: "low", side: true, ...ask });
+	await expect(side.send("hi", () => {})).resolves.toMatchObject({ stopReason: "end_turn" });
+	const w = store.showWidget(ws.id, { payload: { kind: "exam", purpose: "placement", title: "T", closedBook: true, questions: [1, 2, 3].map((n) => ({ id: `q${n}`, prompt: "?", format: "short_answer" as const, subskillIds: ["a", "b"] })) } });
+	const probe = create("claude", { role: TUTOR, model: "m", effort: "low", side: true, ...ask });
+	expect(probe).toBeDefined();
+	await expect(side.send("peek", () => {})).rejects.toThrow("Side questions are paused during a closed-book test");
+	expect(tutors[0]!.prompts).toEqual(["hi"]);
+	await expect(probe.send("peek", () => {})).rejects.toThrow("Side questions are paused during a closed-book test");
+	expect(tutors[1]!.prompts).toEqual([]);
+	store.submitWidget(ws.id, w.id, { q1: "x" });
+	await expect(side.send("again", () => {})).resolves.toMatchObject({ stopReason: "end_turn" });
+});
+
+const exam = (closedBook: boolean) => ({ kind: "exam" as const, purpose: "placement" as const, title: "T", closedBook, questions: [1, 2, 3].map((n) => ({ id: `q${n}`, prompt: "?", format: "short_answer" as const, subskillIds: ["a", "b"] })) });
+
+test("opening a closed-book test closes the side chats of the workspace's live sessions, once per test", () => {
+	const { store } = setup();
+	const ws = store.createWorkspace({ name: "A" });
+	const other = store.createWorkspace({ name: "B" });
+	const closed: string[] = [];
+	const entry = (name: string, cwd: string) => ({ id: name, session: { cwd, btwClose: async () => void closed.push(name) } });
+	const sessions = { all: () => [entry("a1", store.dirOf(ws.id)), entry("a2", store.dirOf(ws.id)), entry("b1", store.dirOf(other.id))] };
+	const off = closeSideChatsOnClosedBook(store, sessions as never);
+	store.setPhase(ws.id, "placement", "learner");
+	store.saveSkillMap(ws.id, { topic: "T", subskills: [{ id: "a", name: "A", description: "d" }, { id: "b", name: "B", description: "d" }] });
+	store.showWidget(ws.id, { payload: exam(false) });
+	expect(closed).toEqual([]);
+	const w = store.showWidget(ws.id, { payload: exam(true) });
+	expect(closed).toEqual(["a1", "a2"]);
+	// Another write while the same test is open leaves the side chats (and a refusal shown in one) alone.
+	store.setFocus(ws.id, "a");
+	store.submitWidget(ws.id, w.id, { q1: "x" });
+	expect(closed).toEqual(["a1", "a2"]);
+	store.showWidget(ws.id, { payload: exam(true) });
+	expect(closed).toEqual(["a1", "a2", "a1", "a2"]);
+	off();
 });

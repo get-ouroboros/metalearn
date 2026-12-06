@@ -20,9 +20,9 @@ import {
 	SessionStore,
 } from "@get-ouroboros/ouroboros-server";
 import { TUTOR } from "./defaults.ts";
-import { redactHistory, redacting } from "./redact.ts";
+import { redactHistory, redacting, withSend } from "./redact.ts";
 import { type CodeMode, createTutorBackend, scratchDir, type TutorBackendOptions } from "./tutor-backend.ts";
-import type { LearnStoreApi } from "./types.ts";
+import { type LearnStoreApi, openClosedBook } from "./types.ts";
 
 /** The title of a session outside any workspace. */
 export const LOBBY_TITLE = "Welcome";
@@ -105,6 +105,18 @@ export function tutorRole(config: TutorConfig, saved?: ResumeState["role"]): Rol
 	return { id: TUTOR, label: "Tutor", spec: useSaved ? saved.spec : config.spec, effort: (useSaved ? saved.effort : undefined) ?? config.effort };
 }
 
+/** Sent as the error of a /btw question asked during a closed-book test. */
+export const SIDE_REFUSED = 'Side questions are paused during a closed-book test. Submit it (or choose "I don\'t know") and ask again.';
+
+/** A side chat backend whose `send` throws while the workspace has an open closed-book widget. Creating it never throws:
+ *  upstream also creates side backends to probe models. */
+function pausedDuringClosedBook<B extends Backend>(backend: B, closedBookOpen: () => boolean): B {
+	return withSend(backend, async (prompt, onEvent, images) => {
+		if (closedBookOpen()) throw new Error(SIDE_REFUSED);
+		return backend.send(prompt, onEvent, images);
+	});
+}
+
 /** The backend factory upstream's Session calls for the tutor and its side chats. The resumed session (id and cost) goes to the first
  *  tutor backend only; the tutor's cumulative cost is saved as it changes (a side chat's is not). Other kinds are refused; the session declares kinds: ["claude"], so the model list never asks. */
 export function backendFactory(deps: SessionDeps, id: string, cwd: string, store: SessionStore, resume?: Pick<ResumeState, "sessionId" | "costUsd">): BackendFactory {
@@ -122,7 +134,7 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 		if (kind !== "claude") throw new Error(`metalearn runs Claude models only, so "${kind}:${o.model}" can't be used for the tutor.`);
 		if (workspaceId) mkdirSync(backendCwd, { recursive: true });
 		const common = { ...o, cwd: backendCwd, workspaceId, store: deps.store, sessionId: id, onNotice: deps.onNotice };
-		if (side) return redacting(make({ ...common, side: true }));
+		if (side) return pausedDuringClosedBook(redacting(make({ ...common, side: true })), () => !!workspaceId && !!openClosedBook(deps.store.listWidgets(workspaceId, { status: "open" })));
 		const resumed = first ? resume : undefined;
 		first = false;
 		return redacting(make({
@@ -204,7 +216,28 @@ export function createSessionManager(deps: SessionDeps, folders: Iterable<string
 	sessions.subscribe((e) => {
 		if (e.type === "removed") deps.stores.flushHistory(e.id);
 	});
+	closeSideChatsOnClosedBook(deps.store, sessions);
 	return sessions;
+}
+
+/**
+ * When a closed-book test opens in a workspace, closes the /btw side chats of its live sessions: an open side chat's
+ * drawer still shows its earlier answers, and one already answering would keep going. Tracks the open test's id, so a
+ * later write while the same test is open leaves a side chat's refusal on screen.
+ */
+export function closeSideChatsOnClosedBook(store: LearnStoreApi, sessions: Pick<SessionManager, "all">): () => void {
+	const openTest = new Map<string, number>();
+	return store.subscribe((workspaceId) => {
+		if (!workspaceId) return;
+		const id = openClosedBook(store.listWidgets(workspaceId, { status: "open" }))?.id;
+		if (id === undefined) {
+			openTest.delete(workspaceId);
+			return;
+		}
+		if (openTest.get(workspaceId) === id) return;
+		openTest.set(workspaceId, id);
+		for (const e of sessions.all()) if (store.workspaceByDir(e.session.cwd)?.id === workspaceId) void e.session.btwClose(TUTOR).catch(() => {});
+	});
 }
 
 type Sessions = Pick<SessionManager, "all" | "add" | "create" | "root">;
