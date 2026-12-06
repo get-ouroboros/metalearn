@@ -57,7 +57,7 @@ test("the prompts carry the method", () => {
 	for (const w of ["show_exam", "grade", "record_attempt", "set_level", "workspace_status", "devil's advocate", "ONE widget", "WebFetch", "edge_case", "teach_back"]) expect(p).toContain(w);
 	expect(PLACEMENT_REQUEST).toContain("skill_map_save");
 	expect(PLACEMENT_REQUEST).toContain("show_exam");
-	expect(lobbyPrompt()).toContain("Workspaces panel");
+	expect(lobbyPrompt()).toContain("New workspace");
 	expect(SIDE_APPEND).toContain("widget_get");
 });
 
