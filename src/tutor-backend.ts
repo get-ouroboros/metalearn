@@ -55,7 +55,7 @@ export interface TutorBackendConfig {
 export type CodeMode = "sandbox" | "open" | "off";
 
 /** Upstream's options (`side`: a /btw side chat, read-only) and ours. */
-export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnly" | "configure" | "taskNote" | "taskWaitMs" | "reviewers" | "readOnlyBash">, TutorBackendConfig {}
+export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnly" | "configure" | "taskNote" | "taskWaitMs" | "reviewers" | "readOnlyBash" | "readOnlySandbox">, TutorBackendConfig {}
 
 /** Upstream's ClaudeBackend options for the tutor (or its side chat): `configure` puts metalearn's tools and isolation
  *  in place. An idle query (model list, plan usage; never a turn) gets the isolation only: it runs in the workspace, so
@@ -63,20 +63,25 @@ export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnl
  *  readOnly: should `configure` ever not be applied, upstream gives no edits.
  *  reviewers, readOnlyBash: false leaves out the reviewer agent, the Agent tool, Bash and their hooks, which a read-only
  *  backend would otherwise carry (the tutor has no subagents; its Bash comes from tutorOptions, with the sandbox).
+ *  readOnlySandbox: false, since there is no read-only Bash to sandbox (upstream ignores it without readOnlyBash).
  *  taskNote: false keeps the note upstream puts in front of prompts, written for coding tasks, off.
  *  onOutstandingQuestion, which upstream's Session always passes, is dropped: it would give the tutor upstream's
  *  submit_question tool, which the replaced system prompt does not mention.
  *  suggestSessions, which upstream's Session passes to every backend, is dropped for the same reason: it would add the
  *  suggest_new_session tool ("chat" server), its hook and a coding-oriented prompt note, none of which the replaced prompt
- *  mentions (and the lobby has no tools at all). */
+ *  mentions (and the lobby has no tools at all).
+ *  research, which upstream's Session passes when a saved session had research mode on, is dropped too: research mode
+ *  is a coding agent's read-only investigation prompt, and readOnly already leaves setResearch off, so the page never
+ *  offers /research. */
 export function tutorBackendOptions(opts: TutorBackendOptions): ClaudeBackendOptions {
-	const { store, sessionId, workspaceId, code, onOutstandingQuestion: _questions, suggestSessions: _suggest, ...upstream } = opts;
+	const { store, sessionId, workspaceId, code, onOutstandingQuestion: _questions, suggestSessions: _suggest, research: _research, ...upstream } = opts;
 	const config: TutorBackendConfig = { store, sessionId, workspaceId, code };
 	return {
 		...upstream,
 		readOnly: true,
 		reviewers: false,
 		readOnlyBash: false,
+		readOnlySandbox: false,
 		taskNote: false,
 		taskWaitMs: TASK_WAIT_MS,
 		configure: (options, { idle, side }) => (idle ? { ...options, ...isolation() } : tutorOptions(config, options, side)),

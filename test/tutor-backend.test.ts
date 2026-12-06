@@ -155,8 +155,10 @@ test("the lobby: a cwd that is no workspace gets no tools, no learn server and t
 
 test("configure: an idle query gets the isolation only; the backend is upstream's", () => {
 	const { store, ws, dir } = setup();
-	const opts = tutorBackendOptions({ role: "tutor", cwd: scratchDir(dir), model: "m", store, workspaceId: ws.id, onOutstandingQuestion: () => {}, suggestSessions: true });
+	const opts = tutorBackendOptions({ role: "tutor", cwd: scratchDir(dir), model: "m", store, workspaceId: ws.id, onOutstandingQuestion: () => {}, suggestSessions: true, research: true });
 	expect(opts.readOnly).toBe(true);
+	expect(opts.research).toBeUndefined();
+	expect(opts.readOnlySandbox).toBe(false);
 	expect(opts.taskNote).toBe(false);
 	expect(opts.onOutstandingQuestion).toBeUndefined();
 	expect(opts.suggestSessions).toBeUndefined();
@@ -169,6 +171,12 @@ test("configure: an idle query gets the isolation only; the backend is upstream'
 	expect(opts.reviewers).toBe(false);
 	expect(opts.readOnlyBash).toBe(false);
 	expect(createTutorBackend({ role: "tutor", cwd: dir, model: "m", readOnly: true, store } as never)).toBeInstanceOf(ClaudeBackend);
+});
+
+test("no research mode: the page never offers /research and a saved research flag is ignored", () => {
+	const { store, ws, dir } = setup();
+	const backend = createTutorBackend({ role: "tutor", cwd: scratchDir(dir), model: "m", store, workspaceId: ws.id, research: true });
+	expect(backend.setResearch).toBeUndefined();
 });
 
 class Probe extends ClaudeBackend {
