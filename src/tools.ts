@@ -297,7 +297,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 		),
 		tool(
 			"show_question",
-			"Show one question widget in the chat (learning phase; also the final phase, for a follow-up). Use it for a Socratic check: one question at a time, then end your turn. Name the subskills it tests and what kind of check it is: probe (prompted, right after teaching), recall (unprompted), review (spaced re-test of an earlier subskill), edge_case, teach_back or devils_advocate. Only unprompted checks (recall, review) count toward raising a level the way the rules require. The learner's answer comes back as the next message.",
+			"Show one question widget in the chat (learning phase; also the final phase, for a follow-up). Use it for a Socratic check: one question at a time, then end your turn. Every question for the learner goes in a widget. Pick the format that fits: match to classify items into categories, order for a sequence, multiple_choice or multi_select sparingly, short_answer, long_answer or code. Name the subskills it tests and what kind of check it is: probe (prompted, right after teaching), recall (unprompted), review (spaced re-test of an earlier subskill), edge_case, teach_back or devils_advocate. Only unprompted checks (recall, review) count toward raising a level the way the rules require. The learner's answer comes back as the next message.",
 			{ check: nonExamCheck, question: z.object({ ...questionShape, answer_key: answerKeyField }).describe("The question.") },
 			guarded((a, extra) => show({ kind: "question", check: a.check, question: toSpec(a.question) }, a.question.answer_key ? { [a.question.id]: a.question.answer_key } : undefined, extra)),
 			{ annotations: { title: "Show a question", ...WRITE } },
@@ -358,7 +358,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 		),
 		tool(
 			"record_attempt",
-			"Record the outcome of a check you made in plain chat, without a widget (learning and final phases): what kind of check it was and whether the learner got it right. Checks: probe, recall, review, edge_case, teach_back, devils_advocate. placement and final come only from graded exams. Be honest: only a correct verdict counts toward a level.",
+			"Record the outcome of a check the learner showed outside any widget, something they volunteered (learning and final phases; if they answer an open widget in chat, use `grade` on that widget instead): what kind of check it was and whether the learner got it right. Checks: probe, recall, review, edge_case, teach_back, devils_advocate. placement and final come only from graded exams. Be honest: only a correct verdict counts toward a level.",
 			{
 				subskillId: z.string().describe("The subskill id."),
 				check: nonExamCheck,

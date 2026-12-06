@@ -88,7 +88,7 @@ test("answers for unknown question ids are not dropped", () => {
 test("the prompts carry the method", () => {
 	const p = tutorPrompt({ name: "Linear algebra", dir: "/x/y" });
 	expect(p).toContain("Linear algebra");
-	for (const w of ["show_exam", "grade", "record_attempt", "set_level", "workspace_status", "devil's advocate", "ONE widget", "WebFetch", "edge_case", "teach_back"]) expect(p).toContain(w);
+	for (const w of ["show_exam", "grade", "record_attempt", "set_level", "workspace_status", "devil's advocate", "ONE widget", "never ask one in plain chat", "`match`", "`order`", "WebFetch", "edge_case", "teach_back"]) expect(p).toContain(w);
 	expect(PLACEMENT_REQUEST).toContain("skill_map_save");
 	expect(PLACEMENT_REQUEST).toContain("show_exam");
 	expect(lobbyPrompt()).toContain("New workspace");
