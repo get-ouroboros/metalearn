@@ -2,7 +2,7 @@
 // Fed by the server's learn.* messages and upstream's session state (its cwd). Components subscribe and re-render.
 
 import type { SessionState } from "@get-ouroboros/ouroboros-protocol";
-import { onConnection, onServerMessage, onState, request, sessionId } from "@get-ouroboros/ouroboros-web/src/extend.ts";
+import { isOnline, onConnection, onServerMessage, onState, request, sessionId, switchSession } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import type { LearnClientMessage, LearnServerMessage, WorkspaceSnapshot, WorkspaceSummary } from "../src/types.ts";
 import { isLobby, workspaceForCwd } from "./learn.ts";
 
@@ -58,9 +58,29 @@ function recompute(): boolean {
 	return changed;
 }
 
-/** Sends a learn.* request and resolves with the server's reply (rejects with upstream's RequestRejected on a refusal). */
+/**
+ * Sends a learn.* request and resolves with the server's reply (rejects with upstream's RequestRejected on a refusal).
+ * Fails at once when the socket is not open: upstream's send then drops the message, and the request would only time out.
+ */
 export function ask<R extends { type: string } = LearnServerMessage>(msg: LearnClientMessage, opts?: { timeoutMs?: number }) {
+	if (!isOnline()) return Promise.reject(new Error("Not connected."));
 	return request<R>(msg, opts);
+}
+
+/**
+ * Shows a session and resolves once its socket is open; rejects if that socket closes first. switchSession reconnects
+ * without reporting the old socket's close, so `learn.online` stays true meanwhile: only isOnline() tells.
+ */
+export function openSession(id: string): Promise<void> {
+	switchSession(id);
+	if (isOnline()) return Promise.resolve();
+	return new Promise((resolve, reject) => {
+		const off = onConnection((online) => {
+			off();
+			if (online) resolve();
+			else reject(new Error("Not connected."));
+		});
+	});
 }
 
 const asked = new Set<string>();

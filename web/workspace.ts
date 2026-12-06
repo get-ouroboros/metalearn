@@ -10,7 +10,7 @@
 
 import { confirmDialog } from "@get-ouroboros/ouroboros-web/src/confirm.ts";
 import { el, icon, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
-import { type ActionButton, addComposerButton, addPanel, isOnline, type Panel, switchSession } from "@get-ouroboros/ouroboros-web/src/extend.ts";
+import { type ActionButton, addComposerButton, addPanel, type Panel, switchSession } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import { MAX_NOTE_CHARS, MAX_REFERENCE_BYTES, MAX_REFERENCES, type Reference, type WorkspaceSnapshot } from "../src/types.ts";
 import {
 	formatSize,
@@ -312,7 +312,6 @@ async function uploadEach(workspaceId: string, files: File[], count: number) {
 			const data = await readBase64(file, (f) => (bar.value = f * 0.5));
 			status.textContent = "Uploading…";
 			bar.value = 0.5;
-			if (!isOnline()) throw new Error("Not connected.");
 			await ask({ type: "learn.addFile", workspaceId, name: file.name, mimeType: file.type || undefined, data }, { timeoutMs: 180_000 });
 			count++;
 			row.remove();

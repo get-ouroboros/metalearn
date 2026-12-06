@@ -9,12 +9,11 @@
 // log to its top, so a tall card is not scrolled out of sight by the pane's stick-to-bottom.
 
 import { el, icon, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
-import { switchSession } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import type { Level, LearnServerMessage, WorkspaceSummary } from "../src/types.ts";
 import { DEFAULT_TARGET } from "../src/types.ts";
 import { chooseAttachments, excerpt, formatSize, timeAgo } from "./learn.ts";
 import { failure, field, fileDropZone, input, phaseBadge, progressBar, textarea } from "./parts.ts";
-import { ask, inLobby, learn, subscribe } from "./state.ts";
+import { ask, inLobby, learn, openSession, subscribe } from "./state.ts";
 import { enterCreatedWorkspace } from "./workspace.ts";
 import { primaryPane } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import s from "./workspace.module.css";
@@ -38,7 +37,7 @@ async function openWorkspace(w: WorkspaceSummary, button: HTMLButtonElement) {
 	button.disabled = true;
 	try {
 		const r = await ask<Opened>({ type: "learn.open", workspaceId: w.id });
-		switchSession(r.sessionId);
+		await openSession(r.sessionId);
 	} catch (e) {
 		failure(e);
 	} finally {
