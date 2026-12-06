@@ -24,6 +24,8 @@ bun run start
 
 This builds the page (`web/dist`) and starts the server on `127.0.0.1`. The server prints a URL with an access token; open it in your browser, or press `b` in the terminal (`c` copies the URL, Ctrl+C quits), or start with `--open` to open it at startup. After one `bun run build`, `bun src/index.ts` starts it without rebuilding.
 
+Type `/restart` in the chat to pick up code changes: it rebuilds the page, restarts the server on the same URL (open pages reconnect) and resumes every chat that had a conversation.
+
 | Flag | Meaning |
 | --- | --- |
 | `--model <spec>` | Tutor model; default `claude:claude-opus-5-5` |

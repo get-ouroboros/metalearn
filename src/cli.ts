@@ -66,3 +66,8 @@ export function parseCli(argv: string[]): { help: true } | ({ help: false } & Cl
 	if (!Number.isInteger(port) || port < 0 || port > 65535) throw new CliError("--port must be a port number");
 	return { help: false, model: `claude:${model}`, effort: effort as Effort, port, portExplicit: v.port !== undefined, yolo: !!v.yolo, code: v["no-run-code"] ? "off" : v["no-sandbox"] ? "open" : "sandbox", open: !!v.open };
 }
+
+/** The arguments for the relaunched server after /restart: the same ones minus --open (the page is already open). */
+export function relaunchArgs(argv: string[]): string[] {
+	return argv.filter((a) => a !== "--open");
+}

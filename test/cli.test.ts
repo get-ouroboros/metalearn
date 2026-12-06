@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { HELP, parseCli } from "../src/cli.ts";
+import { HELP, parseCli, relaunchArgs } from "../src/cli.ts";
 
 const code = (...argv: string[]) => {
 	const c = parseCli(argv);
@@ -22,9 +22,11 @@ const open = (...argv: string[]) => {
 	return c.open;
 };
 
-test("--open: the browser is not opened unless asked", () => {
+test("--open: the browser is not opened unless asked; a relaunch drops it", () => {
 	expect(open()).toBe(false);
 	expect(open("--open")).toBe(true);
 	expect(HELP).toContain("--open");
 	expect(() => parseCli(["--no-open"])).toThrow();
+	expect(relaunchArgs(["--port", "4318", "--open", "--yolo"])).toEqual(["--port", "4318", "--yolo"]);
+	expect(relaunchArgs([])).toEqual([]);
 });

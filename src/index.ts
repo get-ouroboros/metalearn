@@ -8,6 +8,7 @@ import {
 	appHome,
 	FeedbackStore,
 	feedbackPath,
+	isServerAddress,
 	newSessionId,
 	sessionsDir as appSessionsDir,
 	SettingsStore,
@@ -17,11 +18,11 @@ import {
 } from "@get-ouroboros/ouroboros-server";
 import pkg from "../package.json" with { type: "json" };
 import { banner, fitSize, formatHelp, formatRunning, printError, printStatus, printWarning } from "./banner.ts";
-import { CliError, HELP, parseCli } from "./cli.ts";
+import { CliError, HELP, parseCli, relaunchArgs } from "./cli.ts";
 import { APP_NAME } from "./defaults.ts";
 import { LearnStore } from "./db.ts";
 import { learnPage } from "./page.ts";
-import { createSessionManager, openWorkspace, SessionStores, type SessionDeps } from "./session.ts";
+import { createSessionManager, openWorkspace, resumeSession, SessionStores, type SessionDeps } from "./session.ts";
 
 /** The built page (`bun run build`). Without it the server answers that the web UI is not built. */
 const webDir = join(import.meta.dir, "..", "web", "dist");
@@ -30,6 +31,24 @@ function fail(msg: string): never {
 	printError(msg);
 	process.exit(2);
 }
+
+// A /restart passes the old process's address (host, port, token) so the open page reconnects to the same URL, and the
+// ids of the sessions to resume. Read once and removed, so the tutor's child processes don't inherit it.
+const restartInfo = (() => {
+	const raw = process.env.METALEARN_RESTART;
+	delete process.env.METALEARN_RESTART;
+	try {
+		const r: unknown = raw ? JSON.parse(raw) : undefined;
+		if (!r || typeof r !== "object") return {};
+		const { address, sessions } = r as { address?: unknown; sessions?: unknown };
+		return {
+			address: isServerAddress(address) ? address : undefined,
+			sessions: Array.isArray(sessions) ? sessions.filter((x): x is string => typeof x === "string") : undefined,
+		};
+	} catch {
+		return {};
+	}
+})();
 
 // Upstream's paths for the app: $METALEARN_HOME (else ~/.metalearn) holds the workspaces, the saved sessions, the
 // global settings and the tutor's feedback about the harness; $METALEARN_SESSIONS_DIR, $METALEARN_SETTINGS_FILE and
@@ -56,7 +75,7 @@ try {
 } catch (e) {
 	fail(`could not open the learning store in ${home}: ${(e as Error).message}`);
 }
-// Closed once, on quit or on exit.
+// Closed once: by a /restart before it starts the new process, else on exit.
 let storeOpen = true;
 const closeStore = () => {
 	if (storeOpen) store.close();
@@ -98,9 +117,20 @@ sessions.subscribe(() => {
 	wakeLock.setBusy(sessions.busy);
 });
 
-// The first session: the most recently updated workspace's (listWorkspaces is newest first), else the lobby.
-if (workspaces[0]) openWorkspace(deps, sessions, workspaces[0].id);
-else sessions.add(newSessionId());
+// After a /restart, every chat that had a conversation comes back; else the first session is the most recently
+// updated workspace's (listWorkspaces is newest first), else the lobby.
+let resumed = 0;
+for (const id of restartInfo.sessions ?? []) {
+	if (sessions.all().some((e) => e.id === id)) continue;
+	try {
+		resumeSession(deps, sessions, id);
+		resumed++;
+	} catch (e) {
+		printWarning(`could not resume session ${id}: ${(e as Error).message}`);
+	}
+}
+if (!resumed && workspaces[0]) openWorkspace(deps, sessions, workspaces[0].id);
+else if (!resumed) sessions.add(newSessionId());
 
 const flushHistory = () => stores.flushHistory();
 const printResumeHint = () => {
@@ -126,12 +156,15 @@ process.on("unhandledRejection", crash);
 
 const page = learnPage(store, { sessions, openWorkspace: (id) => openWorkspace(deps, sessions, id), onError: (e) => printWarning(e.message) });
 const isPortTaken = (e: unknown) => (e as { code?: string }).code === "EADDRINUSE";
-// Set when a quit begins; the key handler checks it.
+// Set when a /restart or a quit begins; the key handler, rebuild and restart check it.
 let quitting = false;
+const restartAddress = restartInfo.address;
 const serve = (p: number) =>
 	startServer({
 		sessions,
 		port: p,
+		host: restartAddress?.host,
+		token: restartAddress?.token,
 		settings,
 		wakeLock,
 		feedback,
@@ -139,14 +172,19 @@ const serve = (p: number) =>
 		appName: APP_NAME,
 		onConnect: page.onConnect,
 		onMessage: page.onMessage,
+		// The page offers /restart when this is set: rebuild the web UI, then relaunch on the same URL.
+		onRestart: async () => {
+			await rebuild();
+			return () => restart().catch((e) => printError((e as Error).message));
+		},
 	});
 
 let server: ReturnType<typeof startServer>;
 try {
 	try {
-		server = serve(cfg.port);
+		server = serve(restartAddress?.port ?? cfg.port);
 	} catch (e) {
-		// Without --port (or with --port 0), fall back to any free port rather than failing.
+		// Without --port (or with --port 0), fall back to any free port rather than failing; also after a /restart.
 		if ((cfg.portExplicit && cfg.port !== 0) || !isPortTaken(e)) throw e;
 		server = serve(0);
 	}
@@ -212,8 +250,56 @@ function onKey(data: string) {
 	}
 }
 
-/** Shutting down: the terminal back, the server and sessions closed, the transcripts saved, and the wake lock and the
- *  store released. */
+/** /restart: rebuilds the web UI, which the server serves from disk. Throws why the restart can't go ahead. The
+ *  server lets only one /restart run at a time. */
+async function rebuild() {
+	if (quitting) throw new Error("metalearn is shutting down.");
+	printStatus("Rebuilding the web UI…");
+	let out: string, err: string, code: number;
+	try {
+		const build = Bun.spawn([process.execPath, "run", "build"], { cwd: join(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+		[out, err, code] = await Promise.all([new Response(build.stdout).text(), new Response(build.stderr).text(), build.exited]);
+	} catch (e) {
+		throw new Error(`couldn't run the build: ${(e as Error).message}`, { cause: e });
+	}
+	// Ctrl+C during the build: quit() is already shutting down.
+	if (quitting) throw new Error("metalearn is shutting down.");
+	if (code === 0) return;
+	const tail = `${out}\n${err}`.trim().split("\n").slice(-20).join("\n");
+	throw new Error(`the build failed (exit ${code}):\n${tail}`);
+}
+
+/** Replaces this process with a fresh run on the same URL, resuming every chat: like quit(), but then starts the new
+ *  process and stays as a thin wrapper until it exits (Bun has no exec), passing its exit code on. */
+async function restart() {
+	if (quitting) throw new Error("metalearn is shutting down.");
+	quitting = true;
+	console.log();
+	printStatus("Restarting…");
+	// The chats to resume, in order, decided before closing: only those with a conversation.
+	const ids = sessions.all().map((e) => e.id).filter((id) => stores.get(id)?.started);
+	await teardown();
+	let child: Bun.Subprocess;
+	try {
+		child = Bun.spawn([process.execPath, Bun.main, ...relaunchArgs(Bun.argv.slice(2))], {
+			stdio: ["inherit", "inherit", "inherit"],
+			env: { ...process.env, METALEARN_RESTART: JSON.stringify({ address: { host: server.host, port: server.port, token: server.token }, sessions: ids }) },
+		});
+	} catch (e) {
+		printError(`couldn't start the new process: ${(e as Error).message}`);
+		printResumeHint();
+		process.exit(1);
+	}
+	// The child shares the terminal's process group and gets Ctrl+C itself.
+	process.off("SIGINT", quit);
+	process.on("SIGINT", () => {});
+	process.off("SIGTERM", quit);
+	process.on("SIGTERM", () => child.kill("SIGTERM"));
+	void child.exited.then((code) => process.exit(code));
+}
+
+/** What quit() and restart() share: the terminal back, the server and sessions closed, the transcripts saved, and the
+ *  wake lock and the store released, so a restart's wrapper process holds neither while the new process runs. */
 async function teardown() {
 	releaseKeys();
 	server.stop();
