@@ -1,0 +1,33 @@
+{
+  "name": "metalearn",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Socratic learning harness built on the ouroboros packages: learning workspaces with uploaded references, a placement quiz, then tutoring with exam, question and exercise widgets in the chat",
+  "repository": "github:get-ouroboros/metalearn",
+  "type": "module",
+  "scripts": {
+    "build": "vite build web",
+    "prestart": "bun run build",
+    "start": "bun src/index.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix"
+  },
+  "license": "ISC",
+  "bin": {
+    "metalearn": "src/index.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.337",
+    "@get-ouroboros/ouroboros-server": "^1.0.0",
+    "@get-ouroboros/ouroboros-web": "^1.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "oxlint": "^1.96.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}
