@@ -210,7 +210,7 @@ export function sandboxFor(dir: string, scratch: string, blocked: string[] = [])
 }
 
 /** Upstream's options for a turn (the tutor's, or a side chat's when `side`) with metalearn's tools and isolation in
- *  place of upstream's. Kept from upstream: cwd, model, fallback, effort, resume, abort, streaming, thinking, the
+ *  place of upstream's. Kept from upstream: cwd, model, fallback, effort, resume, abort, streaming, the
  *  permission mode with its canUseTool, and the feedback server and every hook (the feedback tool's, AskUserQuestion's).
  *  Upstream's tools are replaced; it brings no agents, as tutorBackendOptions leaves the reviewers out.
  *  A session without a workspace id (the lobby) gets no tools at all. */
@@ -222,7 +222,8 @@ export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean):
 	const withFeedback = (prompt: string) => (feedback ? `${prompt}\n\n${FEEDBACK_NOTE}${listFeedback ? ` ${FEEDBACK_LIST_NOTE}` : ""}` : prompt);
 	const workspace = o.workspaceId === undefined ? undefined : o.store.workspace(o.workspaceId);
 
-	const options: Options = { ...up, ...iso };
+	// Thinking stays adaptive but is never summarized: the page would show the tutor's reasoning, answers included.
+	const options: Options = { ...up, ...iso, thinking: { type: "adaptive", display: "omitted" } };
 	// Upstream's hooks stay as given (options spreads them); metalearn's are appended below.
 
 	if (!workspace) {

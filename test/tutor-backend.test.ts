@@ -66,6 +66,8 @@ test("the tutor turn: tools, learn server, allow rules, prompt, isolation", () =
 	expect(prompt(o)).toContain("Linear algebra");
 	expect(prompt(o)).toContain(FEEDBACK_NOTE);
 	expect(o.systemPrompt).toMatchObject({ type: "preset", preset: "claude_code" });
+	// thinking is never summarized into the page
+	expect(o.thinking).toEqual({ type: "adaptive", display: "omitted" });
 	// upstream's other options survive
 	expect(o.model).toBe("claude-opus-5-5");
 });
@@ -136,6 +138,7 @@ test("a side chat: read tools, the read-only learn tools, no WebFetch, no subage
 	expect(allow(o)).toEqual([...SIDE_TOOLS.map(learnTool), `Read(/${dir}/**)`]);
 	expect(o.systemPrompt).toMatchObject({ append: SIDE_APPEND, snapshot: false });
 	expect(LEARN_SERVER in o.mcpServers!).toBe(true);
+	expect(o.thinking).toEqual({ type: "adaptive", display: "omitted" });
 });
 
 test("the lobby: a cwd that is no workspace gets no tools, no learn server and the lobby prompt", () => {
