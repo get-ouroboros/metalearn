@@ -5,6 +5,7 @@ import { widgetMarker, type QuestionSpec, type Subskill, type Widget } from "../
 import {
 	answerProgress,
 	buildAnswers,
+	chooseAttachments,
 	decodeMulti,
 	draftKey,
 	encodeMulti,
@@ -220,4 +221,35 @@ test("formatSize, timeAgo, excerpt, stripDataUrl, isHttpUrl", () => {
 	expect(isHttpUrl("https://a.b")).toBe(true);
 	expect(isHttpUrl("javascript:alert(1)")).toBe(false);
 	expect(isHttpUrl(undefined)).toBe(false);
+});
+
+const file = (name: string, size = 10, lastModified = 1) => ({ name, size, lastModified });
+
+test("chooseAttachments skips duplicates by name, size and modified time", () => {
+	const a = file("a.pdf");
+	const r = chooseAttachments([a], [file("a.pdf"), file("a.pdf", 11), file("a.pdf", 10, 2)]);
+	expect(r.chosen.map((f) => `${f.size}|${f.lastModified}`)).toEqual(["10|1", "11|1", "10|2"]);
+	expect(r.problems).toEqual([]);
+});
+
+test("chooseAttachments rejects oversize and empty files with a reason", () => {
+	const r = chooseAttachments([], [file("big", 100), file("none", 0), file("ok", 5)], { maxBytes: 50, maxFiles: 10 });
+	expect(r.chosen.map((f) => f.name)).toEqual(["ok"]);
+	expect(r.problems).toHaveLength(2);
+	expect(r.problems[0]).toContain("big is too large");
+	expect(r.problems[1]).toContain("none is empty");
+});
+
+test("chooseAttachments caps the count and keeps what fits", () => {
+	const r = chooseAttachments([file("a")], [file("b"), file("c"), file("d")], { maxBytes: 50, maxFiles: 2 });
+	expect(r.chosen.map((f) => f.name)).toEqual(["a", "b"]);
+	expect(r.problems).toEqual(["A workspace holds at most 2 references."]);
+});
+
+test("chooseAttachments handles a mixed batch without mutating the current list", () => {
+	const current = [file("a")];
+	const r = chooseAttachments(current, [file("a"), file("e", 0), file("f", 99), file("g")], { maxBytes: 50, maxFiles: 5 });
+	expect(r.chosen.map((f) => f.name)).toEqual(["a", "g"]);
+	expect(r.problems).toHaveLength(2);
+	expect(current).toHaveLength(1);
 });

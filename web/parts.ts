@@ -1,6 +1,7 @@
-// Small DOM pieces shared by the Workspaces and Workspace panels. Everything the model or the learner wrote goes in as textContent.
+// Small DOM pieces shared by the lobby card and the Workspace panel. Everything the model or the learner wrote goes in as textContent.
 
-import { el, icon } from "@get-ouroboros/ouroboros-web/src/dom.ts";
+import { el, icon, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
+import { primaryPane } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import { flash } from "@get-ouroboros/ouroboros-web/src/connection.ts";
 import type { Phase, Verdict } from "../src/types.ts";
 import { PHASE_LABEL, percent, VERDICT_LABEL } from "./learn.ts";
@@ -8,7 +9,6 @@ import s from "./workspace.module.css";
 
 export const DASH_ICON = { d: "M4.5 8h7" };
 export const LINK_ICON = { d: "M6.5 9.5l3-3M7 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M9 11.5l-1 1A2.5 2.5 0 0 1 4.5 9l1-1" };
-export const BOOK_ICON = { d: "M2.5 3.5h4a1.5 1.5 0 0 1 1.5 1.5v8a1 1 0 0 0-1-1h-4.5zM13.5 3.5h-4A1.5 1.5 0 0 0 8 5v8a1 1 0 0 1 1-1h4.5z" };
 
 export const phaseBadge = (phase: Phase) => {
 	const b = el("span", s.badge, PHASE_LABEL[phase]);
@@ -65,4 +65,59 @@ export function failure(e: unknown): string {
 	const message = e instanceof Error ? e.message : String(e);
 	flash(message);
 	return message;
+}
+
+/**
+ * A drop zone with a "Choose files" button (the hidden picker's trigger) and depth-tracked drag highlighting.
+ * `isolate` is for a zone inside the chat: upstream's pane also takes dropped files for the composer, so the drop is
+ * kept from reaching it and the pane's own drag highlight is cleared.
+ */
+export function fileDropZone(opts: { heading?: string; hint: string; compact?: boolean; isolate?: boolean; onFiles: (files: File[]) => void }): HTMLElement {
+	const drop = el("div", opts.compact ? `${s.drop} ${s.dropCompact}` : s.drop);
+	if (opts.heading) drop.append(el("strong", null, opts.heading));
+	drop.append(el("p", s.muted, opts.hint));
+	const picker = drop.appendChild(el("input"));
+	picker.type = "file";
+	picker.multiple = true;
+	picker.hidden = true;
+	const choose = drop.appendChild(el("button", ui.ghost, "Choose files"));
+	choose.type = "button";
+	choose.style.border = "1px solid var(--line-strong)";
+	choose.addEventListener("click", () => picker.click());
+	picker.addEventListener("change", () => {
+		opts.onFiles([...(picker.files ?? [])]);
+		picker.value = "";
+	});
+	const clearPane = () => {
+		if (opts.isolate) primaryPane()?.root.dispatchEvent(new DragEvent("dragleave"));
+	};
+	let depth = 0;
+	drop.addEventListener("dragenter", (e) => {
+		e.preventDefault();
+		depth++;
+		drop.dataset.over = "";
+		clearPane();
+	});
+	drop.addEventListener("dragover", (e) => {
+		e.preventDefault();
+		if (opts.isolate) {
+			e.stopPropagation();
+			if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+		}
+	});
+	drop.addEventListener("dragleave", () => {
+		if (--depth <= 0) {
+			depth = 0;
+			delete drop.dataset.over;
+		}
+	});
+	drop.addEventListener("drop", (e) => {
+		e.preventDefault();
+		if (opts.isolate) e.stopPropagation();
+		depth = 0;
+		delete drop.dataset.over;
+		clearPane();
+		opts.onFiles([...(e.dataTransfer?.files ?? [])]);
+	});
+	return drop;
 }

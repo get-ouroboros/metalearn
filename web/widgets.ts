@@ -539,6 +539,8 @@ function watch(log: HTMLElement) {
 	if (watched.has(log)) return;
 	watched.add(log);
 	new MutationObserver((records) => {
+		// Outside a workspace with no cards to tidy (the lobby), a scan has nothing to do.
+		if (!learn.currentId && entries.size === 0) return;
 		// Our own cards moving or changing are not events.
 		if (scanning || queued || records.every((r) => [...r.addedNodes, ...r.removedNodes].every((n) => n instanceof HTMLElement && n.hasAttribute("data-metalearn-widget-card")))) return;
 		queued = true;

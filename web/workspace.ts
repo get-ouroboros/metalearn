@@ -4,11 +4,13 @@
 // Progress: the phase, the goal and the skill map. References: what the tutor teaches from (files, notes, links).
 // Activity: recent checks and open misconceptions. Everything the tutor or the learner wrote reaches the page as
 // textContent; the page builds the DOM from the snapshot and replaces a tab's content when the snapshot changes
-// (the reference forms are built once, so a half-written note survives).
+// (the reference forms are built once, so a half-written note survives). Files upload one by one through
+// uploadFilesTo (also for files attached in the lobby's create form, which start once the page is in the new
+// workspace); while one of the current workspace's uploads is in flight its placement quiz cannot start.
 
 import { confirmDialog } from "@get-ouroboros/ouroboros-web/src/confirm.ts";
 import { el, icon, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
-import { type ActionButton, addComposerButton, addPanel, type Panel } from "@get-ouroboros/ouroboros-web/src/extend.ts";
+import { type ActionButton, addComposerButton, addPanel, isOnline, type Panel, switchSession } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import { MAX_NOTE_CHARS, MAX_REFERENCE_BYTES, MAX_REFERENCES, type Reference, type WorkspaceSnapshot } from "../src/types.ts";
 import {
 	formatSize,
@@ -24,7 +26,7 @@ import {
 	subskillName,
 	timeAgo,
 } from "./learn.ts";
-import { failure, field, input, LINK_ICON, phaseBadge, progressBar, textarea, verdictChip } from "./parts.ts";
+import { failure, field, fileDropZone, input, LINK_ICON, phaseBadge, progressBar, textarea, verdictChip } from "./parts.ts";
 import { ask, currentSessionId, currentSnapshot, learn, subscribe } from "./state.ts";
 import { onOpenCount } from "./widgets.ts";
 import s from "./workspace.module.css";
@@ -53,11 +55,17 @@ const idOf = (snap: WorkspaceSnapshot) => {
 /** The "Start placement quiz" button in the composer bar, present while the workspace is in setup. */
 let composerStart: ActionButton | undefined;
 let starting = false;
-/** A workspace just created: its panel opens on the References tab once the page is in it. */
-let openOnArrival: string | undefined;
+/** Uploads in flight by workspace id; the placement quiz of a workspace waits for its own. */
+const uploading = new Map<string, number>();
+const uploadingHere = () => uploading.get(learn.currentId ?? "") ?? 0;
+/** A workspace just created: its panel opens on the References tab, and its attachments upload, once the page is in it. */
+let openOnArrival: { id: string; files: File[] } | undefined;
 
-/** Called after creating a workspace, before switching to its session. */
-export const openWorkspacePanelOnArrival = (id: string) => void (openOnArrival = id);
+/** Switches to a just-created workspace's session; once the page is in it, opens References and uploads the files. */
+export function enterCreatedWorkspace(workspaceId: string, sessionId: string, files: File[]) {
+	openOnArrival = { id: workspaceId, files };
+	switchSession(sessionId);
+}
 
 function selectTab(next: Tab, focus = false) {
 	tab = next;
@@ -76,7 +84,7 @@ function selectTab(next: Tab, focus = false) {
 async function startPlacement() {
 	const snap = currentSnapshot();
 	const sessionId = currentSessionId();
-	if (!snap || starting) return;
+	if (!snap || starting || uploadingHere() > 0) return;
 	if (!sessionId) {
 		failure(new Error("No session to start the quiz in yet."));
 		return;
@@ -103,9 +111,9 @@ async function startPlacement() {
 }
 
 function startButton(): HTMLButtonElement {
-	const b = el("button", `${ui.primary} ${s.primary}`, starting ? "Starting…" : "Start placement quiz");
+	const b = el("button", `${ui.primary} ${s.primary}`, starting ? "Starting…" : uploadingHere() > 0 ? "Uploading files…" : "Start placement quiz");
 	b.type = "button";
-	b.disabled = starting || !learn.online;
+	b.disabled = starting || uploadingHere() > 0 || !learn.online;
 	b.addEventListener("click", () => void startPlacement());
 	return b;
 }
@@ -252,12 +260,27 @@ function readBase64(file: File, onProgress: (fraction: number) => void): Promise
 }
 
 /** Uploads files one after another, each with its own progress row. */
-async function uploadFiles(files: File[]) {
+async function uploadFilesTo(workspaceId: string, files: File[]) {
+	if (files.length === 0) return;
 	const snap = currentSnapshot();
-	if (!snap) return;
-	let count = snap.references.length;
+	let count = snap?.workspace.id === workspaceId ? snap.references.length : 0;
+	uploading.set(workspaceId, (uploading.get(workspaceId) ?? 0) + 1);
+	render();
+	try {
+		await uploadEach(workspaceId, files, count);
+	} finally {
+		const left = (uploading.get(workspaceId) ?? 1) - 1;
+		if (left > 0) uploading.set(workspaceId, left);
+		else uploading.delete(workspaceId);
+		render();
+	}
+}
+
+async function uploadEach(workspaceId: string, files: File[], count: number) {
 	for (const file of files) {
 		const row = uploads.appendChild(el("li", s.upload));
+		row.dataset.workspaceId = workspaceId;
+		row.hidden = workspaceId !== learn.currentId;
 		row.append(el("span", null, `${file.name} (${formatSize(file.size)})`));
 		const bar = row.appendChild(el("progress"));
 		bar.max = 1;
@@ -281,11 +304,16 @@ async function uploadFiles(files: File[]) {
 			fail(`A workspace holds at most ${MAX_REFERENCES} references.`);
 			continue;
 		}
+		if (file.size === 0) {
+			fail("The file is empty.");
+			continue;
+		}
 		try {
 			const data = await readBase64(file, (f) => (bar.value = f * 0.5));
 			status.textContent = "Uploading…";
 			bar.value = 0.5;
-			await ask({ type: "learn.addFile", workspaceId: snap.workspace.id, name: file.name, mimeType: file.type || undefined, data }, { timeoutMs: 180_000 });
+			if (!isOnline()) throw new Error("Not connected.");
+			await ask({ type: "learn.addFile", workspaceId, name: file.name, mimeType: file.type || undefined, data }, { timeoutMs: 180_000 });
 			count++;
 			row.remove();
 		} catch (e) {
@@ -294,42 +322,15 @@ async function uploadFiles(files: File[]) {
 	}
 }
 
+/** Uploads into the workspace the page is in. */
+function uploadHere(files: File[]) {
+	const id = currentSnapshot()?.workspace.id;
+	if (id) void uploadFilesTo(id, files);
+}
+
 function buildReferences(): HTMLElement {
 	const root = tabPanels.references;
-	const drop = el("div", s.drop);
-	drop.append(el("strong", null, "Drop files here"));
-	drop.append(el("p", s.muted, "PDFs, Markdown, text, code and images work best. Up to 25 MB each."));
-	const picker = drop.appendChild(el("input"));
-	picker.type = "file";
-	picker.multiple = true;
-	picker.hidden = true;
-	const choose = drop.appendChild(el("button", ui.ghost, "Choose files"));
-	choose.type = "button";
-	choose.style.border = "1px solid var(--line-strong)";
-	choose.addEventListener("click", () => picker.click());
-	picker.addEventListener("change", () => {
-		void uploadFiles([...(picker.files ?? [])]);
-		picker.value = "";
-	});
-	let depth = 0;
-	drop.addEventListener("dragenter", (e) => {
-		e.preventDefault();
-		depth++;
-		drop.dataset.over = "";
-	});
-	drop.addEventListener("dragover", (e) => e.preventDefault());
-	drop.addEventListener("dragleave", () => {
-		if (--depth <= 0) {
-			depth = 0;
-			delete drop.dataset.over;
-		}
-	});
-	drop.addEventListener("drop", (e) => {
-		e.preventDefault();
-		depth = 0;
-		delete drop.dataset.over;
-		void uploadFiles([...(e.dataTransfer?.files ?? [])]);
-	});
+	const drop = fileDropZone({ heading: "Drop files here", hint: "PDFs, Markdown, text, code and images work best. Up to 25 MB each.", onFiles: uploadHere });
 	uploads = el("ul", s.uploads);
 	uploads.setAttribute("aria-live", "polite");
 
@@ -460,15 +461,16 @@ function render() {
 		composerStart.remove();
 		composerStart = undefined;
 	}
-	if (composerStart) composerStart.button.disabled = starting || !learn.online;
+	if (composerStart) composerStart.button.disabled = starting || uploadingHere() > 0 || !learn.online;
 
+	for (const row of uploads.children) (row as HTMLElement).hidden = (row as HTMLElement).dataset.workspaceId !== learn.currentId;
 	if (!snap) return;
 	const misconceptions = openMisconceptions(snap.misconceptions).length;
 	activityCount.hidden = !misconceptions;
 	activityCount.textContent = String(misconceptions);
 	if (tab === "progress") {
 		// The Progress tab holds the start button, so it is also redrawn when the connection or the request changes.
-		const key = `${idOf(snap)}|${starting}|${learn.online}`;
+		const key = `${idOf(snap)}|${starting}|${uploadingHere() > 0}|${learn.online}`;
 		if (drawn.progress !== key) {
 			drawn.progress = key;
 			renderProgress(snap);
@@ -530,11 +532,13 @@ export function initWorkspace() {
 	onOpenCount((n) => panel.setBadge(n ? String(n) : undefined, `${n} open ${n === 1 ? "question" : "questions"}`));
 
 	subscribe(() => {
-		if (openOnArrival && learn.currentId === openOnArrival && currentSnapshot()) {
+		if (openOnArrival && learn.currentId === openOnArrival.id && currentSnapshot()) {
+			const { id, files } = openOnArrival;
 			openOnArrival = undefined;
 			tab = "references";
 			selectTab("references");
 			panel.open();
+			void uploadFilesTo(id, files);
 			return;
 		}
 		render();

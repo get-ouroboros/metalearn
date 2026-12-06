@@ -1,5 +1,5 @@
-// Page entry: upstream's page, unchanged, plus metalearn's: the Workspaces and Workspace panels and the inline
-// exam, question and exercise widgets in the tutor's chat.
+// Page entry: upstream's page, unchanged, plus metalearn's: the lobby card (create or open a workspace), the
+// Workspace panel and the inline exam, question and exercise widgets in the tutor's chat.
 //
 // Upstream's main.ts is imported first so its global stylesheet comes first in the cascade, as it does in upstream's
 // own build; the panels and handlers are registered right after (extend.ts allows either order). No message can
@@ -16,7 +16,7 @@ import { initWorkspaces } from "./workspaces.ts";
 
 // The store first: the panels and widgets subscribe to it.
 initState();
-// Header buttons keep call order: Workspaces (the list), then Workspace (the current one).
+// The lobby card (in the chat) and the Workspace panel (its header button is the only one).
 initWorkspaces();
 initWorkspace();
 initWidgets();

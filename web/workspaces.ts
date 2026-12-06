@@ -1,28 +1,36 @@
-// The Workspaces panel: every learning workspace (open one, see where it stands) and the form that creates a new one.
-// It opens by itself, with the form focused, when there are no workspaces yet or the session is the lobby (the
-// workspaces root itself), since neither has anything to learn in.
+// The lobby card: a session in the workspaces root itself (the lobby) has nothing to learn in, so the chat shows a
+// card above its transcript with the form that creates a workspace (name, goal, attachments, target) and the list of
+// existing workspaces to open. The card is built once, so a half-typed form survives re-renders; only the list is
+// refreshed. Attachments chosen in the form upload as references once the page is in the new workspace, with
+// progress in its References tab.
+//
+// The pane's log is rebuilt by upstream on every session switch and replay, so a MutationObserver puts the card back
+// as the log's first child while the session is the lobby, and takes it out otherwise. Entering the lobby scrolls the
+// log to its top, so a tall card is not scrolled out of sight by the pane's stick-to-bottom.
 
-import { el, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
-import { addPanel, type Panel, switchSession } from "@get-ouroboros/ouroboros-web/src/extend.ts";
+import { el, icon, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
+import { switchSession } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import type { Level, LearnServerMessage, WorkspaceSummary } from "../src/types.ts";
 import { DEFAULT_TARGET } from "../src/types.ts";
-import { excerpt, timeAgo } from "./learn.ts";
-import { BOOK_ICON, failure, field, input, phaseBadge, progressBar, textarea } from "./parts.ts";
+import { chooseAttachments, excerpt, formatSize, timeAgo } from "./learn.ts";
+import { failure, field, fileDropZone, input, phaseBadge, progressBar, textarea } from "./parts.ts";
 import { ask, inLobby, learn, subscribe } from "./state.ts";
-import { openWorkspacePanelOnArrival } from "./workspace.ts";
+import { enterCreatedWorkspace } from "./workspace.ts";
+import { primaryPane } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import s from "./workspace.module.css";
 
 type Opened = LearnServerMessage & { type: "learn.opened" };
 
-let panel: Panel;
+let card: HTMLElement;
 let list: HTMLUListElement;
-let empty: HTMLElement;
-let create: HTMLDetailsElement;
+let section: HTMLElement;
 let nameInput: HTMLInputElement;
 let creating = false;
-/** Whether the panel already opened by itself for "no workspaces"; the lobby opens it on every arrival there. */
-let openedForNone = false;
-let wasLobby: boolean | undefined;
+/** Set on entering the lobby; the name field takes focus once the card is first in the log. */
+let needFocus = false;
+let wasLobby = false;
+const watched = new WeakSet<HTMLElement>();
+let queued = false;
 let shownSignature = "";
 
 /** Opens the workspace's session (its live or latest one, else a new one) and switches the page to it. */
@@ -31,7 +39,6 @@ async function openWorkspace(w: WorkspaceSummary, button: HTMLButtonElement) {
 	try {
 		const r = await ask<Opened>({ type: "learn.open", workspaceId: w.id });
 		switchSession(r.sessionId);
-		panel.close();
 	} catch (e) {
 		failure(e);
 	} finally {
@@ -41,20 +48,12 @@ async function openWorkspace(w: WorkspaceSummary, button: HTMLButtonElement) {
 
 function workspaceItem(w: WorkspaceSummary): HTMLLIElement {
 	const li = el("li", s.ws);
-	const current = w.id === learn.currentId;
-	if (current) li.dataset.current = "";
 	const top = li.appendChild(el("div", s.row));
 	top.append(el("h3", s.wsName, w.name), phaseBadge(w.phase), el("span", s.spacer));
-	if (current) {
-		const tag = top.appendChild(el("span", s.current, "Current"));
-		li.setAttribute("aria-current", "true");
-		tag.title = "This chat is in this workspace";
-	} else {
-		const open = top.appendChild(el("button", ui.primary, "Open"));
-		open.type = "button";
-		open.setAttribute("aria-label", `Open ${w.name}`);
-		open.addEventListener("click", () => void openWorkspace(w, open));
-	}
+	const open = top.appendChild(el("button", ui.primary, "Open"));
+	open.type = "button";
+	open.setAttribute("aria-label", `Open ${w.name}`);
+	open.addEventListener("click", () => void openWorkspace(w, open));
 	if (w.goal) li.append(el("p", s.goal, excerpt(w.goal)));
 	li.append(progressBar(w.progress, `${w.name} progress`));
 	const refs = `${w.referenceCount} ${w.referenceCount === 1 ? "reference" : "references"}`;
@@ -63,17 +62,15 @@ function workspaceItem(w: WorkspaceSummary): HTMLLIElement {
 }
 
 function renderList() {
-	const sig = JSON.stringify([learn.workspaces, learn.currentId]);
+	const sig = JSON.stringify(learn.workspaces);
 	if (sig === shownSignature) return;
 	shownSignature = sig;
 	list.replaceChildren(...learn.workspaces.map(workspaceItem));
-	empty.hidden = learn.workspaces.length > 0 || !learn.listed;
+	section.hidden = learn.workspaces.length === 0;
 }
 
-function buildForm(): HTMLDetailsElement {
-	const details = el("details", s.disclosure);
-	details.append(el("summary", null, "New workspace"));
-	const form = details.appendChild(el("form", s.form));
+function buildForm(): HTMLFormElement {
+	const form = el("form", s.form);
 	form.noValidate = true;
 	nameInput = input();
 	nameInput.autocomplete = "off";
@@ -82,6 +79,46 @@ function buildForm(): HTMLDetailsElement {
 	nameInput.placeholder = "Linear algebra";
 	const goal = textarea(4);
 	goal.placeholder = "For example: I want to read machine learning papers, so I need the maths behind them.";
+
+	// Attachments: chosen now, uploaded once the workspace exists.
+	let chosenFiles: File[] = [];
+	const error = el("p", s.error);
+	error.setAttribute("role", "alert");
+	const attachList = el("ul", s.attachments);
+	attachList.setAttribute("aria-live", "polite");
+	const renderFiles = () => {
+		attachList.replaceChildren(
+			...chosenFiles.map((file) => {
+				const li = el("li", s.attachment);
+				const text = li.appendChild(el("span", s.refText));
+				text.append(el("span", s.refName, file.name), el("span", s.meta, formatSize(file.size)));
+				text.firstElementChild!.setAttribute("title", file.name);
+				const rm = li.appendChild(el("button", `${ui.ghost} ${ui.round}`));
+				rm.type = "button";
+				rm.title = "Remove";
+				rm.setAttribute("aria-label", `Remove ${file.name}`);
+				rm.append(icon("cross"));
+				rm.addEventListener("click", () => {
+					chosenFiles = chosenFiles.filter((f) => f !== file);
+					error.textContent = "";
+					renderFiles();
+				});
+				return li;
+			}),
+		);
+	};
+	const addFiles = (files: File[]) => {
+		const r = chooseAttachments(chosenFiles, files);
+		chosenFiles = r.chosen;
+		error.textContent = r.problems.join(" ");
+		renderFiles();
+	};
+	const drop = fileDropZone({ hint: "Optional. PDFs, Markdown, text, code and images work best. Up to 25 MB each.", compact: true, isolate: true, onFiles: addFiles });
+	const attachments = el("div", s.field);
+	const attachLabel = attachments.appendChild(el("span", null, "Attachments"));
+	attachLabel.append(el("span", s.opt, " (optional)"));
+	attachments.append(drop, attachList);
+
 	const target = el("fieldset", s.group);
 	target.append(el("legend", s.legend, "How far do you want to go?"));
 	const radios: [Level, string][] = [
@@ -97,11 +134,9 @@ function buildForm(): HTMLDetailsElement {
 		r.checked = level === DEFAULT_TARGET;
 		l.append(document.createTextNode(label));
 	}
-	const error = el("p", s.error);
-	error.setAttribute("role", "alert");
 	const submit = el("button", `${ui.primary} ${s.primary}`, "Create workspace");
 	submit.type = "submit";
-	form.append(field("Name", nameInput), field("What do you want to learn, and why?", goal, true), target, error, submit);
+	form.append(field("Name", nameInput), field("What do you want to learn, and why?", goal, true), attachments, target, error, submit);
 	form.addEventListener("submit", (e) => {
 		e.preventDefault();
 		const name = nameInput.value.trim();
@@ -118,10 +153,11 @@ function buildForm(): HTMLDetailsElement {
 		const level = (chosen?.value === "5" ? 5 : DEFAULT_TARGET) as Level;
 		ask<Opened>({ type: "learn.create", name, goal: goal.value.trim() || undefined, target: level })
 			.then((r) => {
+				const files = chosenFiles;
+				chosenFiles = [];
+				renderFiles();
 				form.reset();
-				openWorkspacePanelOnArrival(r.workspaceId);
-				switchSession(r.sessionId);
-				panel.close();
+				enterCreatedWorkspace(r.workspaceId, r.sessionId, files);
 			})
 			.catch((err) => (error.textContent = failure(err)))
 			.finally(() => {
@@ -129,32 +165,61 @@ function buildForm(): HTMLDetailsElement {
 				submit.disabled = false;
 			});
 	});
-	return details;
+	return form;
 }
 
-/** Registers the panel and its auto-open; call once at startup. */
-export function initWorkspaces() {
-	panel = addPanel({ id: "workspaces", label: "Workspaces", title: "Your learning workspaces", icon: BOOK_ICON, mode: "overlay" });
-	const body = panel.body;
-	const section = body.appendChild(el("div", s.tabPanel));
-	empty = section.appendChild(el("p", s.empty, "No workspaces yet. Create one to start learning."));
-	empty.hidden = true;
-	list = section.appendChild(el("ul", s.list));
-	create = buildForm();
-	section.append(create);
+/** Keeps the card first in the primary pane's log while in the lobby, and out of it otherwise. */
+function place() {
+	const pane = primaryPane();
+	const log = pane?.log;
+	if (log && !watched.has(log)) {
+		watched.add(log);
+		new MutationObserver(() => {
+			// Only act when the card is not where it should be (so its own moves do not loop).
+			if (queued || (inLobby() ? log.firstChild === card : !card.isConnected)) return;
+			queued = true;
+			requestAnimationFrame(() => {
+				queued = false;
+				place();
+			});
+		}).observe(log, { childList: true });
+	}
+	if (!inLobby()) {
+		wasLobby = false;
+		card.remove();
+		return;
+	}
+	const entering = !wasLobby;
+	if (entering) needFocus = true;
+	wasLobby = true;
+	if (!pane || !log) return;
+	const alone = log.firstChild === null;
+	if (log.firstChild !== card) log.insertBefore(card, log.firstChild);
+	if (entering || alone) {
+		// The pane sticks to the bottom by default, which would scroll a tall card away.
+		pane.stick = false;
+		log.scrollTop = 0;
+	}
+	if (needFocus) {
+		needFocus = false;
+		nameInput.focus();
+	}
+}
 
+/** Builds the lobby card and starts keeping it in the lobby's chat; call once at startup. */
+export function initWorkspaces() {
+	card = el("section", s.lobby);
+	card.dataset.metalearnLobby = "";
+	card.setAttribute("aria-label", "New workspace");
+	card.append(el("h2", s.lobbyTitle, "New workspace"));
+	card.append(el("p", s.text, "A workspace is one subject you want to learn: its references, a skill map and your progress live together, and so do your chats with the tutor."));
+	card.append(buildForm());
+	section = card.appendChild(el("div", s.lobbyList));
+	section.hidden = true;
+	section.append(el("h3", s.h, "Your workspaces"));
+	list = section.appendChild(el("ul", s.list));
 	subscribe(() => {
 		renderList();
-		if (!learn.listed || !learn.cwd) return;
-		const lobby = inLobby();
-		const none = learn.workspaces.length === 0;
-		const enteredLobby = lobby && wasLobby !== true;
-		wasLobby = lobby;
-		const forNone = none && !openedForNone;
-		if (!forNone && !enteredLobby) return;
-		if (forNone) openedForNone = true;
-		create.open = true;
-		if (!panel.isOpen) panel.open();
-		nameInput.focus();
+		place();
 	});
 }

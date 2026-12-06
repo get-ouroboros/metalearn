@@ -7,6 +7,8 @@ import {
 	type Attempt,
 	type Grade,
 	LEVEL_LABELS,
+	MAX_REFERENCE_BYTES,
+	MAX_REFERENCES,
 	type Level,
 	type Misconception,
 	type Phase,
@@ -238,6 +240,37 @@ export const subskillName = (subskills: readonly Subskill[] | undefined, id: str
 
 /** Recent attempts first (the server sends them newest first already; this keeps that order stable for equal times). */
 export const recentAttempts = (attempts: readonly Attempt[], limit = 30) => attempts.slice(0, limit);
+
+/**
+ * Adds the files a learner picked or dropped to those already chosen: duplicates (name, size, modified time) are
+ * skipped, and empty files, files over the size limit and anything past the cap are left out with a reason each.
+ */
+export function chooseAttachments<T extends { name: string; size: number; lastModified: number }>(
+	current: readonly T[],
+	incoming: readonly T[],
+	limits = { maxBytes: MAX_REFERENCE_BYTES, maxFiles: MAX_REFERENCES },
+): { chosen: T[]; problems: string[] } {
+	const chosen = [...current];
+	const problems: string[] = [];
+	const key = (f: T) => `${f.name}|${f.size}|${f.lastModified}`;
+	for (const file of incoming) {
+		if (chosen.some((f) => key(f) === key(file))) continue;
+		if (file.size === 0) {
+			problems.push(`${file.name} is empty.`);
+			continue;
+		}
+		if (file.size > limits.maxBytes) {
+			problems.push(`${file.name} is too large: files can be up to ${formatSize(limits.maxBytes)}.`);
+			continue;
+		}
+		if (chosen.length >= limits.maxFiles) {
+			problems.push(`A workspace holds at most ${limits.maxFiles} references.`);
+			break;
+		}
+		chosen.push(file);
+	}
+	return { chosen, problems };
+}
 
 /** "12 KB". */
 export function formatSize(bytes: number | undefined): string {
