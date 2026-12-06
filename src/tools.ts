@@ -1,0 +1,436 @@
+// The tutor's access to the learning store: an in-process MCP server (LEARN_SERVER) whose tools read the workspace,
+// save the skill map, show exams, questions and exercises in the chat, record grades and evidence, and set levels,
+// focus and phase. The harness enforces the evidence rules in the store; these tools only relay its refusals.
+// Build one server per query(): an MCP server instance serves a single connection at a time.
+
+import { createSdkMcpServer, type McpSdkServerConfigWithInstance, type SdkMcpToolDefinition, tool } from "@anthropic-ai/claude-agent-sdk";
+import { toolUseIdOf } from "@get-ouroboros/ouroboros-server/backends/tool-callers";
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import {
+	ANSWER_FORMATS,
+	type Attempt,
+	CHECKS,
+	EXAM_PURPOSES,
+	LEVEL_LABELS,
+	type Level,
+	type LearnStoreApi,
+	type QuestionSpec,
+	type Subskill,
+	type ValidationErrorLike,
+	VERDICTS,
+	type Widget,
+	widgetMarker,
+	type WidgetPayload,
+} from "./types.ts";
+
+export const LEARN_SERVER = "learn";
+/** The full tool id (mcp__learn__<name>), as `tools`, `allowedTools` and agent definitions spell it. */
+export const learnTool = (name: string) => `mcp__${LEARN_SERVER}__${name}`;
+
+export const LEARN_TOOLS = [
+	"workspace_status",
+	"widget_get",
+	"skill_map_save",
+	"show_exam",
+	"show_question",
+	"show_exercise",
+	"grade",
+	"record_attempt",
+	"set_level",
+	"set_focus",
+	"set_phase",
+	"misconception_add",
+	"misconception_resolve",
+] as const;
+export type LearnToolName = (typeof LEARN_TOOLS)[number];
+
+/** The tutor's tools: all of them. */
+export const TUTOR_TOOLS: readonly LearnToolName[] = LEARN_TOOLS;
+/** Side questions (read-only): the tutor's state and the widgets, nothing that changes the course. */
+export const SIDE_TOOLS: readonly LearnToolName[] = ["workspace_status", "widget_get"];
+
+type Result = Awaited<ReturnType<SdkMcpToolDefinition["handler"]>>;
+const ok = (text: string): Result => ({ content: [{ type: "text", text }] });
+const fail = (text: string): Result => ({ content: [{ type: "text", text }], isError: true });
+
+/** A refused write (db.ts's ValidationError), detected by its shape so this file imports nothing from db.ts. */
+const isValidationError = (e: unknown): e is ValidationErrorLike => e instanceof Error && Array.isArray((e as Partial<ValidationErrorLike>).problems);
+
+/** Runs a handler, turning any error (a ValidationError lists every problem) into an MCP error result. */
+const guarded =
+	<A>(fn: (args: A, extra: unknown) => Result) =>
+	async (args: A, extra?: unknown): Promise<Result> => {
+		try {
+			return fn(args, extra);
+		} catch (e) {
+			return fail(isValidationError(e) ? e.message : `Failed: ${e instanceof Error ? e.message : String(e)}`);
+		}
+	};
+
+const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+
+const NEXT_BY_PHASE = {
+	setup: "The learner is adding references and has not started yet. Nothing for you to do until they start the placement quiz.",
+	placement: "Read the references, save the skill map (skill_map_save), then show a placement exam (show_exam purpose placement) covering every subskill. When it is graded, set the starting levels (set_level, at most 4) and move on with set_phase learning. Do not teach yet.",
+	learning: "Teach Socratically, one subskill at a time (set_focus), checking with questions and exercises and recording evidence. Raise a level only with set_level once the evidence is there. When every subskill is at the target, show a final exam.",
+	final: "The final exam is out. Grade it; if it is passed call set_phase complete, otherwise set_phase learning and lower the levels of what was missed.",
+	complete: "The course is complete. Answer questions and review if the learner asks.",
+} as const;
+
+const short = (s: string, n = 200) => (s.length > n ? `${s.slice(0, n - 1)}...` : s);
+
+/** One line per subskill on what its next level needs and what it has. */
+function evidenceLine(store: LearnStoreApi, workspaceId: string, sub: Subskill, target: Level): string {
+	if (sub.level >= 5) return "at the top level";
+	const e = store.evidenceFor(workspaceId, sub.id);
+	if (!e) return "not in the skill map";
+	const to = sub.level + 1;
+	const parts = [`${e.correct} correct since its level last changed`, e.unprompted ? `${e.unprompted} unprompted` : "none unprompted"];
+	if (to >= 5) parts.push(`edge_case ${e.edgeCase ? "yes" : "no"}`, `teach_back ${e.teachBack ? "yes" : "no"}`);
+	const missing = e.missing;
+	const verdict = missing.length ? `set_level to ${to} would be refused: still needs ${missing.join(", ")}` : `set_level to ${to} would pass`;
+	return `toward ${to}: ${parts.join(", ")}; ${verdict}${sub.level >= target ? " (already at the target)" : ""}`;
+}
+
+function evidenceNote(store: LearnStoreApi, workspaceId: string, subskillIds: string[]): string {
+	const map = store.skillMap(workspaceId);
+	const target = store.workspace(workspaceId)?.target ?? 4;
+	return [...new Set(subskillIds)]
+		.map((id) => map?.subskills.find((s) => s.id === id))
+		.filter((s): s is Subskill => !!s)
+		.map((s) => `- ${s.id} (level ${s.level}): ${evidenceLine(store, workspaceId, s, target)}`)
+		.join("\n");
+}
+
+const answerText = (w: Widget, id: string): string => {
+	const a = w.answers?.[id];
+	if (a === undefined) return "(none yet)";
+	if (a === "") return "(blank: the learner said they do not know or left it empty)";
+	const q = w.payload.kind === "exam" ? w.payload.questions.find((x) => x.id === id) : w.payload.kind === "question" ? w.payload.question : undefined;
+	if (q?.choices && (q.format === "multiple_choice" || q.format === "multi_select")) {
+		return a
+			.split(",")
+			.map((i) => `${i}: ${q.choices?.[Number(i)] ?? "?"}`)
+			.join("; ");
+	}
+	return a;
+};
+
+function widgetHeading(w: Widget): string {
+	const p = w.payload;
+	const what = p.kind === "exam" ? `exam (${p.purpose}) "${p.title}", ${p.questions.length} questions` : p.kind === "question" ? `question (${p.check})` : `exercise (${p.check}) "${p.title}"`;
+	return `Widget ${w.id}: ${what}, ${w.status}`;
+}
+
+/** A widget as readable text: its questions, the learner's answers, the grades; the answer key only if given. */
+function widgetText(w: Widget, key?: Record<string, string>): string {
+	const p = w.payload;
+	const lines = [widgetHeading(w)];
+	const section = (id: string, prompt: string, extra: string[] = []) => {
+		lines.push("", `[${id}] ${prompt}`, ...extra);
+		if (w.answers) lines.push(`Answer: ${answerText(w, id)}`);
+		if (key?.[id]) lines.push(`Answer key: ${key[id]}`);
+		const g = w.grades?.find((x) => x.questionId === id);
+		if (g) lines.push(`Grade: ${g.verdict}. Feedback: ${g.feedback}`);
+	};
+	if (p.kind === "exam") {
+		if (p.instructions) lines.push(`Instructions: ${p.instructions}`);
+		for (const q of p.questions) section(q.id, q.prompt, [`Format: ${q.format}; tests: ${q.subskillIds.join(", ")}${q.difficulty ? `; difficulty ${q.difficulty}` : ""}`, ...(q.choices ? q.choices.map((c, i) => `  ${i}. ${c}`) : [])]);
+	} else if (p.kind === "question") {
+		section(p.question.id, p.question.prompt, [`Format: ${p.question.format}; tests: ${p.question.subskillIds.join(", ")}`, ...(p.question.choices ? p.question.choices.map((c, i) => `  ${i}. ${c}`) : [])]);
+	} else {
+		section("answer", p.task, [`Format: ${p.format}; tests: ${p.subskillIds.join(", ")}`]);
+	}
+	if (w.summary) lines.push("", `Summary: ${w.summary}`);
+	return lines.join("\n");
+}
+
+/** The markdown report workspace_status returns. */
+export function statusText(store: LearnStoreApi, workspaceId: string): string {
+	const snap = store.snapshot(workspaceId);
+	const ws = snap.workspace;
+	// The real path, which is what the tutor's Read allow rule names.
+	const dir = (() => {
+		try {
+			return realpathSync(snap.dir);
+		} catch {
+			return snap.dir;
+		}
+	})();
+	const out: string[] = [`# ${ws.name}`, ""];
+	out.push(`Goal: ${ws.goal || "(not stated)"}`, `Target level: ${ws.target} (${LEVEL_LABELS[ws.target]})`, `Phase: ${ws.phase}`, `Progress: ${Math.round(ws.progress * 100)}%`, "", `Next in this phase: ${NEXT_BY_PHASE[ws.phase]}`, "");
+	out.push("## References", "", `Files and notes are read by absolute path; your own working directory is ${join(dir, "scratch")} (scratch work only).`, "");
+	if (!snap.references.length) out.push("None.");
+	for (const r of snap.references) out.push(r.kind === "link" ? `- link: ${r.name} (${r.url})` : `- ${r.kind}: ${r.name}: Read \`${join(dir, r.path ?? "")}\``);
+	out.push("", "## Skill map", "");
+	const map = snap.skillMap;
+	if (!map) out.push("None yet.");
+	else {
+		out.push(`Topic: ${map.topic}`, `Focus: ${map.focus ?? "(none)"}`, "");
+		for (const s of map.subskills) {
+			out.push(`- ${s.id}: ${s.name}${s.branch ? ` [${s.branch}]` : ""}: level ${s.level} (${LEVEL_LABELS[s.level]})${map.focus === s.id ? " <- focus" : ""}`);
+			out.push(`  ${short(s.description)}`);
+			if (s.levelReason) out.push(`  Last change: ${short(s.levelReason)}`);
+			if (ws.phase !== "setup" && ws.phase !== "placement") out.push(`  Evidence ${evidenceLine(store, workspaceId, s, ws.target)}`);
+		}
+	}
+	out.push("", "## Widgets awaiting you or the learner", "");
+	const live = snap.widgets.filter((w) => w.status === "open" || w.status === "submitted");
+	if (!live.length) out.push("None.");
+	for (const w of live) out.push(widgetText(w), "");
+	out.push("## Recent attempts (newest first)", "");
+	const recent = snap.attempts.slice(0, 15);
+	if (!recent.length) out.push("None.");
+	for (const a of recent as Attempt[]) out.push(`- ${a.createdAt.slice(0, 16)} ${a.subskillId}: ${a.check} ${a.verdict}${a.note ? ` (${short(a.note, 120)})` : ""}`);
+	out.push("", "## Unresolved misconceptions", "");
+	const open = snap.misconceptions.filter((m) => !m.resolved);
+	if (!open.length) out.push("None.");
+	for (const m of open) out.push(`- #${m.id}${m.subskillId ? ` [${m.subskillId}]` : ""}: ${m.text}`);
+	return out.join("\n");
+}
+
+// --- schemas ---
+
+const levelSchema = z.number().int().min(0).max(5);
+
+const questionShape = {
+	id: z.string().describe('Unique within the widget, e.g. "q1".'),
+	prompt: z.string().describe("The question, markdown. Do not include the answer."),
+	format: z.enum(ANSWER_FORMATS).describe("How the learner answers: multiple_choice (one choice), multi_select (several), short_answer, long_answer or code."),
+	choices: z.array(z.string()).optional().describe("2 to 8 choices; required for multiple_choice and multi_select, not allowed otherwise. Markdown."),
+	language: z.string().optional().describe("For code: the language, e.g. \"python\"."),
+	starter: z.string().optional().describe("For code or long_answer: text the answer box starts with."),
+	subskillIds: z.array(z.string()).describe("Ids of the subskills this question tests (at least one; an integrative question tests two or more)."),
+	difficulty: z.number().int().min(1).max(5).optional().describe("1 easy to 5 hard."),
+};
+const answerKeyField = z.string().optional().describe("Your private model answer or grading notes. The learner never sees it; read it back with widget_get when grading.");
+const examQuestion = z.object({ ...questionShape, answer_key: answerKeyField });
+const nonExamCheck = z.enum(CHECKS).describe("What kind of check this is (probe, recall, review, edge_case, teach_back or devils_advocate; placement and final come only from exams).");
+
+const toSpec = (q: z.infer<typeof examQuestion>): QuestionSpec => ({
+	id: q.id,
+	prompt: q.prompt,
+	format: q.format,
+	...(q.choices ? { choices: q.choices } : {}),
+	...(q.language ? { language: q.language } : {}),
+	...(q.starter ? { starter: q.starter } : {}),
+	subskillIds: q.subskillIds,
+	...(q.difficulty ? { difficulty: q.difficulty } : {}),
+});
+
+const SHOWN = (id: number) =>
+	`${widgetMarker(id)} Widget ${id} is now on the learner's screen. End your turn now: do not repeat the question, add hints or say anything more about it. The learner's answers arrive as their next message; then grade them with the grade tool.`;
+
+/** The tool definitions for one workspace; createLearnServer filters them to a tool list. */
+/** `answerKeys: false` (side chats) leaves the answer key out of widget_get, so a side question cannot reveal it. */
+export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; answerKeys?: boolean } = {}): SdkMcpToolDefinition<any>[] {
+	const show = (payload: WidgetPayload, answerKey: Record<string, string> | undefined, extra: unknown): Result => {
+		const w = store.showWidget(workspaceId, { payload, answerKey, sessionId: opts.sessionId, toolUseId: toolUseIdOf(extra) });
+		return ok(SHOWN(w.id));
+	};
+	return [
+		tool(
+			"workspace_status",
+			"The learning workspace as a readable report: name, goal, target level, phase and what the harness expects next, the references (with the paths to Read), the skill map with levels, focus and the evidence each subskill has toward its next level, widgets waiting for answers or grading, recent attempts and unresolved misconceptions. Read it at the start of a turn and whenever unsure where the course stands.",
+			{},
+			guarded(() => ok(statusText(store, workspaceId))),
+			{ annotations: { title: "Workspace status", ...READ } },
+		),
+		tool(
+			"widget_get",
+			"One widget in full: its questions, the learner's answers, your grades, and the answer key you gave when you showed it. Use it to grade a submitted widget or to look back at an earlier one.",
+			{ widgetId: z.number().int().describe("The widget id, from its marker or the workspace status.") },
+			guarded(({ widgetId }) => {
+				const w = store.widget(workspaceId, widgetId);
+				if (!w) return fail(`There is no widget ${widgetId} in this workspace.`);
+				return ok(widgetText(w, opts.answerKeys === false ? undefined : store.answerKey(workspaceId, widgetId)));
+			}),
+			{ annotations: { title: "Read a widget", ...READ } },
+		),
+		tool(
+			"skill_map_save",
+			`Save the skill map: the topic broken into 2 to 12 subskills the learner must master, from the references and their goal. Send the whole map; a revision keeps the level and history of every subskill whose id you keep, drops the ones you leave out and starts new ones at level 0. Allowed in the placement, learning and final phases. Ids are lowercase slugs ("eigenvalues"); every subskill needs a name and a description of what mastery looks like.`,
+			{
+				topic: z.string().describe("The topic of the course, in a few words."),
+				subskills: z
+					.array(
+						z.object({
+							id: z.string().describe('Short lowercase slug, unique, e.g. "eigenvalues". Keep ids stable across revisions.'),
+							name: z.string().describe("Display name."),
+							description: z.string().describe("What the learner can do at mastery, in a sentence or two."),
+							branch: z.string().optional().describe("For a broad topic: the branch this subskill belongs to (display only)."),
+						}),
+					)
+					.describe("2 to 12 subskills."),
+			},
+			guarded((a) => {
+				const m = store.saveSkillMap(workspaceId, a);
+				return ok(`Saved the skill map "${m.topic}" with ${m.subskills.length} subskills: ${m.subskills.map((s) => `${s.id} (level ${s.level})`).join(", ")}.`);
+			}),
+			{ annotations: { title: "Save the skill map", ...WRITE } },
+		),
+		tool(
+			"show_exam",
+			"Show an exam widget in the chat. purpose placement (placement phase, after the skill map): 3 to 15 questions covering every subskill, to find the starting levels. checkpoint (learning phase): 2 to 10 questions as a spaced review. final (learning or final phase, only when every subskill is at the target): up to 20 questions covering every subskill with at least one integrative question testing two or more. Question ids are unique; choices (2 to 8) are for multiple_choice and multi_select only. Give each question an answer_key for your own grading. After this call, end your turn: the learner answers on screen and their answers come back as the next message.",
+			{
+				purpose: z.enum(EXAM_PURPOSES).describe("placement, checkpoint or final."),
+				title: z.string().describe("The exam's title."),
+				instructions: z.string().optional().describe("Shown above the questions, e.g. that an honest \"I don't know\" is fine."),
+				questions: z.array(examQuestion).describe("The questions."),
+			},
+			guarded((a, extra) => {
+				const key: Record<string, string> = {};
+				for (const q of a.questions) if (q.answer_key) key[q.id] = q.answer_key;
+				return show({ kind: "exam", purpose: a.purpose, title: a.title, ...(a.instructions ? { instructions: a.instructions } : {}), questions: a.questions.map(toSpec) }, key, extra);
+			}),
+			{ annotations: { title: "Show an exam", ...WRITE } },
+		),
+		tool(
+			"show_question",
+			"Show one question widget in the chat (learning phase; also the final phase, for a follow-up). Use it for a Socratic check: one question at a time, then end your turn. Name the subskills it tests and what kind of check it is: probe (prompted, right after teaching), recall (unprompted), review (spaced re-test of an earlier subskill), edge_case, teach_back or devils_advocate. Only unprompted checks (recall, review) count toward raising a level the way the rules require. The learner's answer comes back as the next message.",
+			{ check: nonExamCheck, question: z.object({ ...questionShape, answer_key: answerKeyField }).describe("The question.") },
+			guarded((a, extra) => show({ kind: "question", check: a.check, question: toSpec(a.question) }, a.question.answer_key ? { [a.question.id]: a.question.answer_key } : undefined, extra)),
+			{ annotations: { title: "Show a question", ...WRITE } },
+		),
+		tool(
+			"show_exercise",
+			"Show a practice exercise widget in the chat (learning phase; also final): a task the learner answers with code, text or math, for apply-it checks and teach-back. Name the subskills it tests and its check kind (as for show_question). Give a hint only if you mean the learner to see it. After this call, end your turn; the learner's submission comes back as the next message.",
+			{
+				check: nonExamCheck,
+				title: z.string().describe("The exercise's title."),
+				task: z.string().describe("The task, markdown."),
+				format: z.enum(["code", "text", "math"]).describe("What the submission is: code (editor), text, or math (text with LaTeX-ish notation)."),
+				language: z.string().optional().describe("For code: the language."),
+				starter: z.string().optional().describe("Text the answer box starts with."),
+				hint: z.string().optional().describe("Shown to the learner as a collapsed hint."),
+				subskillIds: z.array(z.string()).describe("Ids of the subskills tested (at least one)."),
+				answer_key: answerKeyField.describe("Your private model solution or rubric. The learner never sees it."),
+			},
+			guarded((a, extra) => {
+				const { answer_key, ...rest } = a;
+				return show({ kind: "exercise", ...rest }, answer_key ? { answer: answer_key } : undefined, extra);
+			}),
+			{ annotations: { title: "Show an exercise", ...WRITE } },
+		),
+		tool(
+			"grade",
+			"Record your verdicts on a submitted widget (or an open one the learner answered in plain chat). Grade every question exactly once with a verdict (correct, partial, incorrect) and feedback the learner will see under their answer: on a wrong answer, a nudge or a narrower question, not the answer. partial counts as not correct for levels. Each graded question is recorded as an attempt for every subskill it tests, with the widget's check (an exam's: placement, review or final). A widget can be graded once. The reply shows the evidence each affected subskill now has toward its next level.",
+			{
+				widgetId: z.number().int().describe("The widget id."),
+				grades: z
+					.array(
+						z.object({
+							questionId: z.string().describe('The question id ("answer" for an exercise).'),
+							verdict: z.enum(VERDICTS).describe("correct, partial or incorrect."),
+							feedback: z.string().describe("Shown to the learner. Non-empty."),
+						}),
+					)
+					.describe("One entry per question."),
+				summary: z.string().optional().describe("For an exam: your overall comment to the learner."),
+			},
+			guarded((a) => {
+				const w = store.gradeWidget(workspaceId, a.widgetId, { grades: a.grades, summary: a.summary });
+				const tested = new Map<string, string[]>();
+				const p = w.payload;
+				for (const g of a.grades) {
+					const subs = p.kind === "exam" ? (p.questions.find((q) => q.id === g.questionId)?.subskillIds ?? []) : p.kind === "question" ? p.question.subskillIds : p.subskillIds;
+					tested.set(g.questionId, subs);
+				}
+				const counts = a.grades.reduce((c, g) => ({ ...c, [g.verdict]: (c[g.verdict] ?? 0) + 1 }), {} as Record<string, number>);
+				const phase = store.workspace(workspaceId)?.phase;
+				const lines = [`Graded widget ${w.id}: ${Object.entries(counts).map(([v, n]) => `${n} ${v}`).join(", ")}. Recorded one attempt per question per subskill it tests.`];
+				const ev = evidenceNote(store, workspaceId, [...tested.values()].flat());
+				if (ev && phase !== "placement") lines.push("", "Evidence now standing toward the next level:", ev);
+				if (phase === "placement" && p.kind === "exam") lines.push("", "Now set the starting level of each subskill with set_level (at most 4), then set_phase learning.");
+				return ok(lines.join("\n"));
+			}),
+			{ annotations: { title: "Grade a widget", ...WRITE } },
+		),
+		tool(
+			"record_attempt",
+			"Record the outcome of a check you made in plain chat, without a widget (learning and final phases): what kind of check it was and whether the learner got it right. Checks: probe, recall, review, edge_case, teach_back, devils_advocate. placement and final come only from graded exams. Be honest: only a correct verdict counts toward a level.",
+			{
+				subskillId: z.string().describe("The subskill id."),
+				check: nonExamCheck,
+				verdict: z.enum(VERDICTS).describe("correct, partial or incorrect."),
+				note: z.string().optional().describe("What the learner showed or missed."),
+			},
+			guarded((a) => {
+				store.recordAttempt(workspaceId, a);
+				const ev = evidenceNote(store, workspaceId, [a.subskillId]);
+				return ok(`Recorded a ${a.check} attempt (${a.verdict}) for ${a.subskillId}.\n${ev}`);
+			}),
+			{ annotations: { title: "Record an attempt", ...WRITE } },
+		),
+		tool(
+			"set_level",
+			"Set a subskill's level (0 unaware, 1 heard of it, 2 can follow along, 3 can do with help, 4 can do independently, 5 can teach it and handle edge cases). The harness enforces the evidence. At placement: after the placement exam is graded, any level up to 4. Afterwards: lowering is always allowed (say why); raising is one step at a time and needs 2 correct checks since the level last changed, at least one unprompted (recall, review or final) and not a placement check; reaching 5 also needs a correct edge_case and a correct teach_back check. A reason is required: what the learner showed. If refused, the reply says exactly what is missing: gather that evidence first.",
+			{
+				subskillId: z.string().describe("The subskill id."),
+				level: levelSchema.describe("The new level, 0 to 5."),
+				reason: z.string().describe("What the learner showed that justifies it."),
+			},
+			guarded((a) => {
+				const s = store.setLevel(workspaceId, a.subskillId, a.level as Level, a.reason);
+				return ok(`${s.id} is now level ${s.level} (${LEVEL_LABELS[s.level]}).`);
+			}),
+			{ annotations: { title: "Set a level", ...WRITE } },
+		),
+		tool(
+			"set_focus",
+			"Set the subskill you are working on now, or clear the focus. The page shows it on the skill map.",
+			{ subskillId: z.string().optional().describe("The subskill id; omit to clear the focus.") },
+			guarded(({ subskillId }) => {
+				store.setFocus(workspaceId, subskillId);
+				return ok(subskillId ? `Focus is now ${subskillId}.` : "Cleared the focus.");
+			}),
+			{ annotations: { title: "Set the focus", ...WRITE } },
+		),
+		tool(
+			"set_phase",
+			"Move the course on. learning: from placement, once the skill map is saved and the placement exam graded (or back from final after a failed final exam). complete: from final, once the latest final exam is graded and passed. Showing a final exam moves the course to final by itself. Refused with the reason otherwise.",
+			{ phase: z.enum(["learning", "complete"]).describe("learning or complete.") },
+			guarded(({ phase }) => {
+				store.setPhase(workspaceId, phase, "tutor");
+				return ok(`The phase is now ${phase}.`);
+			}),
+			{ annotations: { title: "Set the phase", ...WRITE } },
+		),
+		tool(
+			"misconception_add",
+			"Note a misconception the learner showed, so you can return to it in review. Say what they believe that is wrong, specifically.",
+			{ subskillId: z.string().optional().describe("The subskill it belongs to, if any."), text: z.string().describe("The misconception.") },
+			guarded((a) => {
+				const m = store.addMisconception(workspaceId, a);
+				return ok(`Noted misconception #${m.id}.`);
+			}),
+			{ annotations: { title: "Add a misconception", ...WRITE } },
+		),
+		tool(
+			"misconception_resolve",
+			"Mark a misconception resolved once the learner has shown it is gone (ideally on a later, unprompted check).",
+			{ id: z.number().int().describe("The misconception id, from the workspace status.") },
+			guarded(({ id }) => {
+				store.resolveMisconception(workspaceId, id);
+				return ok(`Resolved misconception #${id}.`);
+			}),
+			{ annotations: { title: "Resolve a misconception", ...WRITE } },
+		),
+	];
+}
+
+/** An in-process MCP server with the given tools for one workspace. One per query(). */
+export function createLearnServer(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; tools: readonly LearnToolName[] }): McpSdkServerConfigWithInstance {
+	return createSdkMcpServer({
+		name: LEARN_SERVER,
+		version: "1.0.0",
+		// Never deferred behind tool search: the tutor has no ToolSearch to load them with.
+		alwaysLoad: true,
+		// Only an agent that can grade (the tutor) reads the answer keys.
+		tools: learnTools(store, workspaceId, { ...opts, answerKeys: opts.tools.includes("grade") }).filter((t) => opts.tools.includes(t.name as LearnToolName)),
+	});
+}
+

@@ -1,0 +1,215 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LearnStore } from "../src/db.ts";
+import { createLearnServer, LEARN_TOOLS, learnTool, learnTools, SIDE_TOOLS, TUTOR_TOOLS } from "../src/tools.ts";
+import { widgetMarker } from "../src/types.ts";
+
+const homes: string[] = [];
+const stores: LearnStore[] = [];
+afterEach(() => {
+	for (const s of stores.splice(0)) s.close();
+	for (const h of homes.splice(0)) rmSync(h, { recursive: true, force: true });
+});
+
+const subs = [
+	{ id: "vectors", name: "Vectors", description: "Add and scale vectors." },
+	{ id: "eigen", name: "Eigenvalues", description: "Find eigenvalues." },
+];
+
+function setup() {
+	const home = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-tools-")));
+	homes.push(home);
+	const store = new LearnStore(home);
+	stores.push(store);
+	const id = store.createWorkspace({ name: "Linear algebra", goal: "Understand PCA" }).id;
+	const tools = learnTools(store, id, { sessionId: "sess-1" });
+	const call = async (name: string, args: Record<string, unknown> = {}, toolUseId?: string) => {
+		const t = tools.find((x) => x.name === name);
+		if (!t) throw new Error(`no tool ${name}`);
+		const r = await t.handler(args as never, toolUseId ? { _meta: { "claudecode/toolUseId": toolUseId } } : {});
+		return { text: r.content.map((c) => (c.type === "text" ? c.text : "")).join(""), isError: r.isError === true };
+	};
+	return { store, id, tools, call };
+}
+
+const exam = (purpose: string, qs: Record<string, unknown>[]) => ({ purpose, title: "Exam", questions: qs });
+const qa = (id: string, sub: string[], extra: Record<string, unknown> = {}) => ({ id, prompt: `Q ${id}?`, format: "short_answer", subskillIds: sub, ...extra });
+
+/** Placement phase, map saved, placement exam shown, answered, graded, starting levels set, now learning. */
+async function toLearning(s: ReturnType<typeof setup>) {
+	s.store.setPhase(s.id, "placement", "learner");
+	expect((await s.call("skill_map_save", { topic: "LA", subskills: subs })).isError).toBe(false);
+	const shown = await s.call("show_exam", exam("placement", [qa("q1", ["vectors"], { answer_key: "SECRET-A" }), qa("q2", ["eigen"]), qa("q3", ["eigen", "vectors"])]), "toolu_1");
+	expect(shown.isError).toBe(false);
+	const wid = s.store.listWidgets(s.id)[0]?.id ?? 0;
+	s.store.submitWidget(s.id, wid, { q1: "a" });
+	const g = await s.call("grade", { widgetId: wid, grades: ["q1", "q2", "q3"].map((questionId) => ({ questionId, verdict: "partial", feedback: "close" })), summary: "ok" });
+	expect(g.isError).toBe(false);
+	for (const sub of subs) expect((await s.call("set_level", { subskillId: sub.id, level: 1, reason: "placement" })).isError).toBe(false);
+	expect((await s.call("set_phase", { phase: "learning" })).isError).toBe(false);
+	return wid;
+}
+
+test("the tool lists and the server", () => {
+	expect(learnTool("grade")).toBe("mcp__learn__grade");
+	expect([...TUTOR_TOOLS]).toEqual([...LEARN_TOOLS]);
+	expect([...SIDE_TOOLS]).toEqual(["workspace_status", "widget_get"]);
+	const { store, id, tools } = setup();
+	expect(tools.map((t) => t.name)).toEqual([...LEARN_TOOLS]);
+	for (const t of tools) {
+		expect(t.description.length).toBeGreaterThan(60);
+		for (const [field, schema] of Object.entries(t.inputSchema)) expect([t.name, field, (schema as { description?: string }).description?.length ?? 0]).not.toEqual([t.name, field, 0]);
+		expect(t.annotations?.readOnlyHint).toBe(SIDE_TOOLS.includes(t.name as never));
+	}
+	const server = createLearnServer(store, id, { tools: SIDE_TOOLS });
+	expect(server.name).toBe("learn");
+	expect(server.type).toBe("sdk");
+});
+
+test("refusals come back as readable error results", async () => {
+	const s = setup();
+	let r = await s.call("skill_map_save", { topic: "LA", subskills: subs });
+	expect(r).toMatchObject({ isError: true });
+	expect(r.text).toContain("not in setup");
+	r = await s.call("set_phase", { phase: "learning" });
+	expect(r.isError).toBe(true);
+	expect(r.text).toContain("cannot move");
+	r = await s.call("widget_get", { widgetId: 99 });
+	expect(r).toMatchObject({ isError: true, text: "There is no widget 99 in this workspace." });
+	r = await s.call("show_exam", exam("placement", [qa("q1", ["vectors"])]));
+	expect(r.isError).toBe(true);
+	expect(r.text).toContain("placement phase");
+	r = await s.call("misconception_resolve", { id: 5 });
+	expect(r.isError).toBe(true);
+});
+
+test("workspace_status describes the phase, references and the map", async () => {
+	const s = setup();
+	s.store.addNote(s.id, { title: "Notes", text: "x" });
+	s.store.addLink(s.id, { url: "https://example.com/la" });
+	let r = await s.call("workspace_status");
+	expect(r.text).toContain("# Linear algebra");
+	expect(r.text).toContain("Goal: Understand PCA");
+	expect(r.text).toContain("Phase: setup");
+	expect(r.text).toContain(`Read \`${join(s.store.dirOf(s.id), "references", "notes.md")}\``);
+	expect(r.text).toContain("working directory is");
+	expect(r.text).toContain(join(s.store.dirOf(s.id), "scratch"));
+	expect(r.text).toContain("https://example.com/la");
+	await toLearning(s);
+	r = await s.call("workspace_status");
+	expect(r.text).toContain("Phase: learning");
+	expect(r.text).toContain("- eigen: Eigenvalues: level 1 (heard of it)");
+	expect(r.text).toContain("Last change: placement");
+	expect(r.text).toContain("Evidence toward 2: 0 correct since its level last changed, none unprompted; set_level to 2 would be refused");
+});
+
+test("workspace_status reports evidence, widgets and attempts as they build up", async () => {
+	const s = setup();
+	await toLearning(s);
+	expect((await s.call("record_attempt", { subskillId: "eigen", check: "probe", verdict: "correct", note: "got it" })).text).toContain("1 correct since its level last changed, none unprompted");
+	let r = await s.call("set_level", { subskillId: "eigen", level: 2, reason: "x" });
+	expect(r.isError).toBe(true);
+	expect(r.text).toBe("Raising eigen to 2 needs 2 correct checks since its level last changed, at least one unprompted (recall, review or final); it has 1 correct check, none unprompted.");
+	await s.call("record_attempt", { subskillId: "eigen", check: "recall", verdict: "correct" });
+	await s.call("misconception_add", { subskillId: "eigen", text: "confuses trace with determinant" });
+	await s.call("show_question", { check: "probe", question: qa("x1", ["eigen"]) });
+	const st = (await s.call("workspace_status")).text;
+	expect(st).toContain("Evidence toward 2: 2 correct since its level last changed, 1 unprompted; set_level to 2 would pass");
+	expect(st).toContain("eigen: recall correct");
+	expect(st).toContain("confuses trace with determinant");
+	expect(st).toContain("Widget 2: question (probe), open");
+	r = await s.call("set_level", { subskillId: "eigen", level: 2, reason: "two correct checks" });
+	expect(r).toMatchObject({ isError: false });
+	expect(r.text).toContain("level 2 (can follow along)");
+	expect((await s.call("workspace_status")).text).toContain("toward 3: 0 correct");
+});
+
+test("show tools return the marker and the end-your-turn instruction, and keep the ids", async () => {
+	const s = setup();
+	await toLearning(s);
+	const r = await s.call("show_question", { check: "recall", question: qa("m", ["eigen"], { format: "multiple_choice", choices: ["a", "b"] }) }, "toolu_77");
+	expect(r.isError).toBe(false);
+	const w = s.store.listWidgets(s.id).at(-1);
+	expect(r.text).toContain(widgetMarker(w?.id ?? 0));
+	expect(r.text).toContain("End your turn");
+	expect(w).toMatchObject({ sessionId: "sess-1", toolUseId: "toolu_77", status: "open" });
+	const ex = await s.call("show_exercise", { check: "teach_back", title: "Explain", task: "Explain it", format: "text", subskillIds: ["eigen"], hint: "think of Av", answer_key: "SECRET-EX" });
+	const w2 = s.store.listWidgets(s.id).at(-1);
+	expect(ex.text).toContain(widgetMarker(w2?.id ?? 0));
+	expect(w2?.payload).toMatchObject({ kind: "exercise", hint: "think of Av" });
+	expect(s.store.widget(s.id, w?.id ?? 0)?.status).toBe("superseded");
+	// no tool_use id: still shown
+	expect(s.store.listWidgets(s.id).at(-1)?.toolUseId).toBeUndefined();
+	// show-time refusals
+	let bad = await s.call("show_question", { check: "final", question: qa("z", ["eigen"]) });
+	expect(bad.isError).toBe(true);
+	bad = await s.call("show_question", { check: "probe", question: qa("z", ["ghost"]) });
+	expect(bad.text).toContain("unknown subskill");
+	bad = await s.call("show_exercise", { check: "probe", title: "t", task: "t", format: "code", subskillIds: [] });
+	expect(bad.text).toContain("at least one subskill");
+});
+
+test("answer keys are visible through widget_get only, never in status", async () => {
+	const s = setup();
+	await toLearning(s);
+	const wid = s.store.listWidgets(s.id)[0]?.id ?? 0;
+	const got = await s.call("widget_get", { widgetId: wid });
+	expect(got.text).toContain("Answer key: SECRET-A");
+	expect(got.text).toContain("Answer: a");
+	expect(got.text).toContain("Grade: partial. Feedback: close");
+	expect((await s.call("workspace_status")).text).not.toContain("SECRET");
+});
+
+test("grade reports the recorded attempts and the evidence standing", async () => {
+	const s = setup();
+	await toLearning(s);
+	await s.call("show_question", { check: "recall", question: qa("r1", ["eigen"]) });
+	const wid = s.store.listWidgets(s.id).at(-1)?.id ?? 0;
+	s.store.submitWidget(s.id, wid, { r1: "answer" });
+	const r = await s.call("grade", { widgetId: wid, grades: [{ questionId: "r1", verdict: "correct", feedback: "yes" }] });
+	expect(r.isError).toBe(false);
+	expect(r.text).toContain("1 correct");
+	expect(r.text).toContain("eigen (level 1): toward 2: 1 correct since its level last changed, 1 unprompted");
+	expect(s.store.attempts(s.id, { subskillId: "eigen", limit: 1 })[0]?.check).toBe("recall");
+	const again = await s.call("grade", { widgetId: wid, grades: [{ questionId: "r1", verdict: "correct", feedback: "yes" }] });
+	expect(again).toMatchObject({ isError: true });
+	expect(again.text).toContain("already graded");
+	const incomplete = await s.call("grade", { widgetId: 1, grades: [{ questionId: "q1", verdict: "correct", feedback: "" }] });
+	expect(incomplete.isError).toBe(true);
+});
+
+test("a final exam through the tools moves the phase and completes the course", async () => {
+	const s = setup();
+	await toLearning(s);
+	for (const sub of subs) {
+		for (const lvl of [2, 3, 4]) {
+			await s.call("record_attempt", { subskillId: sub.id, check: "recall", verdict: "correct" });
+			await s.call("record_attempt", { subskillId: sub.id, check: "review", verdict: "correct" });
+			expect((await s.call("set_level", { subskillId: sub.id, level: lvl, reason: "step" })).isError).toBe(false);
+		}
+	}
+	const early = await s.call("show_exam", exam("final", [qa("f1", ["vectors"]), qa("f2", ["eigen"])]));
+	expect(early.text).toContain("integrative");
+	const shown = await s.call("show_exam", exam("final", [qa("f1", ["vectors", "eigen"])]));
+	expect(shown.isError).toBe(false);
+	expect(s.store.workspace(s.id)?.phase).toBe("final");
+	const wid = s.store.listWidgets(s.id).at(-1)?.id ?? 0;
+	expect((await s.call("set_phase", { phase: "complete" })).text).toContain("Grade the latest final");
+	await s.call("grade", { widgetId: wid, grades: [{ questionId: "f1", verdict: "correct", feedback: "great" }], summary: "passed" });
+	expect((await s.call("set_phase", { phase: "complete" })).isError).toBe(false);
+	expect(s.store.workspace(s.id)?.phase).toBe("complete");
+});
+
+test("set_focus and misconception tools", async () => {
+	const s = setup();
+	await toLearning(s);
+	expect((await s.call("set_focus", { subskillId: "eigen" })).text).toContain("eigen");
+	expect((await s.call("set_focus", { subskillId: "nope" })).isError).toBe(true);
+	expect((await s.call("set_focus", {})).text).toContain("Cleared");
+	const m = await s.call("misconception_add", { text: "general confusion" });
+	expect(m.text).toContain("#1");
+	expect((await s.call("misconception_resolve", { id: 1 })).isError).toBe(false);
+	expect((await s.call("workspace_status")).text).not.toContain("general confusion");
+});
