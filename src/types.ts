@@ -217,6 +217,9 @@ export type WidgetStatus = (typeof WIDGET_STATUSES)[number];
  *  multiple_choice: the choice index as a string; multi_select: indexes joined with ","; others: the text. */
 export type Answers = Record<string, string>;
 
+/** The answer a learner submits with the widget's "I don't know" option, for any question format. */
+export const DONT_KNOW = "__dont_know__";
+
 export interface Grade {
 	/** The question id (an exam's), or the question's / "answer" for a single-question widget. */
 	questionId: string;

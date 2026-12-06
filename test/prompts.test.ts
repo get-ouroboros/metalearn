@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { formatSubmission, lobbyPrompt, PLACEMENT_REQUEST, SIDE_APPEND, tutorPrompt } from "../src/prompts.ts";
-import type { ExamPayload, QuestionPayload, ExercisePayload, Widget, WidgetPayload } from "../src/types.ts";
+import { DONT_KNOW, type ExamPayload, QuestionPayload, type ExercisePayload, type Widget, type WidgetPayload } from "../src/types.ts";
 
 const widget = (id: number, payload: WidgetPayload): Widget => ({ id, workspaceId: "w", payload, status: "submitted", createdAt: "2026-01-01T00:00:00Z" });
 
@@ -45,6 +45,18 @@ test("an exercise submission: code in a fence longer than any backticks in it, t
 	expect(text).toContain("````ts\nconst s = `x`;\n```\n````");
 	const prose = formatSubmission(widget(4, { ...ex, format: "text" }), { answer: "an answer" });
 	expect(prose).toContain("Reverse a list (text): an answer");
+});
+
+test("\"I don't know\" reads differently from a blank, for a choice, a text question and an exercise", () => {
+	const q: QuestionPayload = { kind: "question", check: "recall", question: { id: "q1", prompt: "Pick one", format: "multiple_choice", choices: ["a", "b"], subskillIds: ["s"] } };
+	expect(formatSubmission(widget(2, q), { q1: DONT_KNOW })).toContain("q1 (Pick one): (I don't know)");
+	const text = formatSubmission(widget(7, exam), { q2: DONT_KNOW, q3: DONT_KNOW, q6: "" });
+	expect(text).toContain("q2 (Which are prime? Pick all.): (I don't know)");
+	expect(text).toContain("q3 (Explain why.): (I don't know)");
+	expect(text).toContain("q6 (Skipped): (no answer)");
+	expect(text).not.toContain("invalid choice");
+	const ex: ExercisePayload = { kind: "exercise", check: "probe", title: "Reverse a list", task: "t", format: "code", language: "ts", subskillIds: ["s"] };
+	expect(formatSubmission(widget(3, ex), { answer: DONT_KNOW })).toContain("Reverse a list (code): (I don't know)");
 });
 
 test("answers for unknown question ids are not dropped", () => {

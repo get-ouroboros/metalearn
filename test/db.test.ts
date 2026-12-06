@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LearnStore, ValidationError } from "../src/db.ts";
-import type { Check, QuestionSpec, Verdict, Widget } from "../src/types.ts";
+import { type Check, DONT_KNOW, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
 
 const homes: string[] = [];
 const stores: LearnStore[] = [];
@@ -429,6 +429,15 @@ test("submitWidget validation", () => {
 	const ex = store.showWidget(id, { payload: { kind: "exercise", check: "probe", title: "t", task: "t", format: "text", subskillIds: ["eigen"] } });
 	expect(refusal(() => store.submitWidget(id, ex.id, { q1: "x" }))).toContain("not a question");
 	expect(store.submitWidget(id, ex.id, { answer: "text" }).answers).toEqual({ answer: "text" });
+});
+
+test("submitWidget accepts the don't-know value for choice questions and stores it", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	const mc = store.showWidget(id, { payload: { kind: "question", check: "probe", question: q("mc", ["eigen"], { format: "multiple_choice", choices: ["a", "b"] }) } });
+	expect(store.submitWidget(id, mc.id, { mc: DONT_KNOW }).answers).toEqual({ mc: DONT_KNOW });
+	const ms = store.showWidget(id, { payload: { kind: "question", check: "probe", question: q("ms", ["eigen"], { format: "multi_select", choices: ["a", "b"] }) } });
+	expect(store.submitWidget(id, ms.id, { ms: DONT_KNOW }).answers).toEqual({ ms: DONT_KNOW });
 });
 
 test("gradeWidget records attempts per question per subskill with the right check", () => {

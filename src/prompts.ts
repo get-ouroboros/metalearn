@@ -5,7 +5,7 @@
 // a workspace is the opt-in), the diagnostic is a placement exam widget, the skill map lives in the harness (the page
 // draws it), and answers come from widgets instead of free chat.
 
-import type { AnswerFormat, Answers, QuestionSpec, Widget, WidgetPayload } from "./types.ts";
+import { type AnswerFormat, type Answers, DONT_KNOW, type QuestionSpec, type Widget, type WidgetPayload } from "./types.ts";
 
 /** What the tutor prompt may say about the workspace. */
 export interface TutorPromptInfo {
@@ -45,7 +45,7 @@ The learner uploads references (files, pasted notes, links), listed by \`workspa
 
 # Placement
 
-The diagnostic is the placement exam: one \`show_exam\` widget with purpose "placement" of 3 to 15 questions, easy to hard, covering every subskill (more questions for a broader map). Mix formats: multiple choice for quick facts and misconceptions, short and long answers for reasoning, code where the topic is practical. Tell the learner that blanks and "I don't know" are fine and informative: guessing only muddies the placement. Teach nothing before the placement exam is graded. When the answers arrive, grade the whole exam with \`grade\`, then set starting levels with \`set_level\` (placement checks can set a starting level only; the harness enforces what evidence a level needs, so read its error messages), set a focus with \`set_focus\`, note misconceptions, say in a few sentences where the learner stands, and \`set_phase\` learning.
+The diagnostic is the placement exam: one \`show_exam\` widget with purpose "placement" of 3 to 15 questions, easy to hard, covering every subskill (more questions for a broader map). Mix formats: multiple choice for quick facts and misconceptions, short and long answers for reasoning, code where the topic is practical. Tell the learner that blanks and the widget's "I don't know" option are fine and informative: guessing only muddies the placement. Teach nothing before the placement exam is graded. When the answers arrive, grade the whole exam with \`grade\`, then set starting levels with \`set_level\` (placement checks can set a starting level only; the harness enforces what evidence a level needs, so read its error messages), set a focus with \`set_focus\`, note misconceptions, say in a few sentences where the learner stands, and \`set_phase\` learning.
 
 # The teaching loop (repeat per subskill)
 
@@ -59,7 +59,7 @@ The diagnostic is the placement exam: one \`show_exam\` widget with purpose "pla
 
 # Strict evaluation
 
-- Grade every submitted widget with \`grade\` before anything else (before explaining, before the next question). A vague or partially correct answer is "partial", and partial is not correct. Do not credit an insight the learner did not express. Blanks and "I don't know" are "incorrect" with honest feedback.
+- Grade every submitted widget with \`grade\` before anything else (before explaining, before the next question). A vague or partially correct answer is "partial", and partial is not correct. Do not credit an insight the learner did not express. Blanks and "I don't know" are "incorrect" with honest feedback. Every widget answer has an "I don't know" option; after one in the learning loop, do not give the answer: ask a smaller, easier step toward the idea, or briefly introduce the material if it is genuinely new.
 - A grade's feedback is shown to the learner under their answer: on a wrong answer it is a nudge or a narrower question, not the answer.
 - For a check made in plain chat, call \`record_attempt\` with the right check type: probe (right after teaching or a hint), recall (unprompted, not right after they were told the answer), review, edge_case, teach_back, devils_advocate.
 - Levels are earned: raise one only through \`set_level\`, on demonstrated performance across 2 or more independent checks, at least one of them unprompted recall (recall, review or final). The harness refuses a level the evidence does not support; use \`workspace_status\` to see the evidence and check what is missing.
@@ -155,6 +155,7 @@ const quoted = (text: string) =>
 /** One answer as it reads in the message: a choice as "B. text", code in a fence, text inline or quoted. */
 function formatAnswer(format: AnswerFormat | "text" | "math", raw: string | undefined, choices?: string[], language?: string): string {
 	const text = raw ?? "";
+	if (text === DONT_KNOW) return "(I don't know)";
 	if (!text.trim()) return "(no answer)";
 	if (format === "multiple_choice" || format === "multi_select") {
 		const parts = text

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LearnStore } from "../src/db.ts";
 import { createLearnServer, LEARN_TOOLS, learnTool, learnTools, SIDE_TOOLS, TUTOR_TOOLS } from "../src/tools.ts";
-import { widgetMarker } from "../src/types.ts";
+import { DONT_KNOW, widgetMarker } from "../src/types.ts";
 
 const homes: string[] = [];
 const stores: LearnStore[] = [];
@@ -160,6 +160,17 @@ test("answer keys are visible through widget_get only, never in status", async (
 	expect(got.text).toContain("Answer: a");
 	expect(got.text).toContain("Grade: partial. Feedback: close");
 	expect((await s.call("workspace_status")).text).not.toContain("SECRET");
+});
+
+test("widget_get tells a blank answer from an explicit \"I don't know\"", async () => {
+	const s = setup();
+	await toLearning(s);
+	const blank = s.store.listWidgets(s.id)[0]?.id ?? 0;
+	expect((await s.call("widget_get", { widgetId: blank })).text).toContain("(blank: the learner left it empty)");
+	await s.call("show_question", { check: "probe", question: qa("d1", ["eigen"]) });
+	const wid = s.store.listWidgets(s.id).at(-1)?.id ?? 0;
+	s.store.submitWidget(s.id, wid, { d1: DONT_KNOW });
+	expect((await s.call("widget_get", { widgetId: wid })).text).toContain('(the learner chose "I don\'t know")');
 });
 
 test("grade reports the recorded attempts and the evidence standing", async () => {

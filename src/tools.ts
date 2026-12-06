@@ -12,6 +12,7 @@ import {
 	ANSWER_FORMATS,
 	type Attempt,
 	CHECKS,
+	DONT_KNOW,
 	EXAM_PURPOSES,
 	LEVEL_LABELS,
 	type Level,
@@ -108,7 +109,8 @@ function evidenceNote(store: LearnStoreApi, workspaceId: string, subskillIds: st
 const answerText = (w: Widget, id: string): string => {
 	const a = w.answers?.[id];
 	if (a === undefined) return "(none yet)";
-	if (a === "") return "(blank: the learner said they do not know or left it empty)";
+	if (a === DONT_KNOW) return '(the learner chose "I don\'t know")';
+	if (a === "") return "(blank: the learner left it empty)";
 	const q = w.payload.kind === "exam" ? w.payload.questions.find((x) => x.id === id) : w.payload.kind === "question" ? w.payload.question : undefined;
 	if (q?.choices && (q.format === "multiple_choice" || q.format === "multi_select")) {
 		return a

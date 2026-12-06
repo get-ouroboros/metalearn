@@ -22,6 +22,7 @@ import {
 	MAX_NOTE_CHARS,
 	MAX_REFERENCE_BYTES,
 	MAX_REFERENCES,
+	DONT_KNOW,
 	MAX_SUBSKILLS,
 	MIN_SUBSKILLS,
 	type Misconception,
@@ -865,10 +866,10 @@ export class LearnStore implements LearnStoreApi {
 			if (v.length > MAX_ANSWER_CHARS) problems.push(`The answer to "${k}" is longer than ${MAX_ANSWER_CHARS} characters`);
 			const q = specs.get(k);
 			const n = q?.choices?.length ?? 0;
-			if (q?.format === "multiple_choice" && v !== "" && !(/^\d+$/.test(v) && Number(v) < n)) problems.push(`The answer to "${k}" must be one choice index from 0 to ${n - 1}, or empty`);
-			if (q?.format === "multi_select" && v !== "") {
+			if (q?.format === "multiple_choice" && v !== "" && v !== DONT_KNOW && !(/^\d+$/.test(v) && Number(v) < n)) problems.push(`The answer to "${k}" must be one choice index from 0 to ${n - 1}, the don't-know value, or empty`);
+			if (q?.format === "multi_select" && v !== "" && v !== DONT_KNOW) {
 				const parts = v.split(",");
-				if (!parts.every((p) => /^\d+$/.test(p) && Number(p) < n) || new Set(parts).size !== parts.length) problems.push(`The answer to "${k}" must be unique choice indexes from 0 to ${n - 1} joined with commas, or empty`);
+				if (!parts.every((p) => /^\d+$/.test(p) && Number(p) < n) || new Set(parts).size !== parts.length) problems.push(`The answer to "${k}" must be unique choice indexes from 0 to ${n - 1} joined with commas, the don't-know value, or empty`);
 			}
 		}
 		if (problems.length) throw new ValidationError(problems);
