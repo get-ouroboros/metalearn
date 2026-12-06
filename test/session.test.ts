@@ -263,3 +263,52 @@ test("resumeSession: a session from an unknown folder is refused", async () => {
 	expect(() => resumeSession(other.deps, other.sessions, "x1")).toThrow("not a workspace");
 	expect(() => resumeSession(other.deps, other.sessions, "missing")).toThrow();
 });
+
+test("the tutor's thinking and tool details never reach the history, saved or restored", async () => {
+	const { deps, sessions, tutors } = setup();
+	const lobby = sessions.add("lobby");
+	tutors[0]!.extra = [
+		{ type: "thinking", text: "the answer is 42" },
+		{ type: "tool", id: "t1", name: "Bash", summary: "echo 42", description: "compute", status: "started", input: { command: "echo 42" } },
+		{ type: "tool", id: "t1", name: "Bash", summary: "echo 42", status: "completed", output: "42" },
+	];
+	await lobby.session.chat(TUTOR, "hi");
+	const json = JSON.stringify(lobby.session.history());
+	expect(json).not.toContain("thinking");
+	expect(json).not.toContain("42");
+	expect(json).toContain("ran code in the scratch folder");
+
+	const leaked = [
+		{ type: "agent", role: TUTOR, turn: 1, event: { type: "thinking", text: "secret" } },
+		{ type: "agent", role: TUTOR, turn: 1, event: { type: "text", text: "ok" } },
+	] as never[];
+	const s = buildSession(deps, "restored", () => undefined, undefined, { restore: { title: "t", events: leaked } } as never);
+	const replay = JSON.stringify(s.history());
+	expect(replay).not.toContain("secret");
+	expect(replay).toContain('"ok"');
+});
+
+test("a /btw side chat's thinking and tool details never reach the btw stream", async () => {
+	const { sessions } = setup({
+		createTutor: (o) => {
+			const t = new FakeTutor(o);
+			if (o.side) {
+				t.extra = [
+					{ type: "thinking", text: "the answer is 42" },
+					{ type: "tool", id: "t1", name: "Read", summary: "solution-42.py", status: "started", input: { file_path: "solution-42.py" } },
+				];
+			}
+			return t;
+		},
+	});
+	const { session } = sessions.add("lobby");
+	await session.chat(TUTOR, "hi");
+	const seen: unknown[] = [];
+	session.subscribeBtw((e) => seen.push(e));
+	await session.btw(TUTOR, "why?");
+	const json = JSON.stringify(seen);
+	expect(json).toContain('"ok"');
+	expect(json).not.toContain("thinking");
+	expect(json).not.toContain("42");
+	expect(json).toContain("read a file");
+});

@@ -10,6 +10,8 @@ export class FakeTutor implements Backend {
 	prompts: string[] = [];
 	private sid: string | undefined;
 	private effort: Effort | undefined;
+	/** Events emitted before the reply on every turn. */
+	extra: AgentEvent[] = [];
 	constructor(readonly opts: TutorBackendOptions) {
 		this.effort = opts.effort;
 		this.sid = opts.resumeSessionId;
@@ -31,6 +33,7 @@ export class FakeTutor implements Backend {
 		this.prompts.push(prompt);
 		this.sid = "c-1";
 		this.opts.onSessionId?.("c-1");
+		for (const e of this.extra) onEvent(e);
 		onEvent({ type: "text", text: "ok" });
 		return { text: "ok", stopReason: "end_turn" };
 	}

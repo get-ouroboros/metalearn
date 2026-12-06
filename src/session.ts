@@ -20,6 +20,7 @@ import {
 	SessionStore,
 } from "@get-ouroboros/ouroboros-server";
 import { TUTOR } from "./defaults.ts";
+import { redactHistory, redacting } from "./redact.ts";
 import { type CodeMode, createTutorBackend, scratchDir, type TutorBackendOptions } from "./tutor-backend.ts";
 import type { LearnStoreApi } from "./types.ts";
 
@@ -121,10 +122,10 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 		if (kind !== "claude") throw new Error(`metalearn runs Claude models only, so "${kind}:${o.model}" can't be used for the tutor.`);
 		if (workspaceId) mkdirSync(backendCwd, { recursive: true });
 		const common = { ...o, cwd: backendCwd, workspaceId, store: deps.store, sessionId: id, onNotice: deps.onNotice };
-		if (side) return make({ ...common, side: true });
+		if (side) return redacting(make({ ...common, side: true }));
 		const resumed = first ? resume : undefined;
 		first = false;
-		return make({
+		return redacting(make({
 			...common,
 			yolo: deps.yolo,
 			code: deps.code,
@@ -138,7 +139,7 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 			},
 			...(onFeedback && { onFeedback }),
 			...(listFeedback && { listFeedback }),
-		});
+		}));
 	};
 }
 
@@ -160,7 +161,7 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 		yolo: deps.yolo,
 		// The workspace's name, with no model call; the lobby is "Welcome".
 		generateTitle: async (_text, dir) => deps.store.workspaceByDir(dir)?.name ?? LOBBY_TITLE,
-		restore: resume?.restore,
+		restore: resume?.restore && { ...resume.restore, events: redactHistory(resume.restore.events) },
 		peers,
 	});
 	const savedHistory = () => ({ title: session.title, lastTask: session.lastTask, events: session.history() });
