@@ -63,6 +63,10 @@ The tutor calls `show_exam` (placement, checkpoint or final), `show_question` or
 
 When you submit, your answers go to the tutor as your next message. The tutor grades each one with `grade`, and the verdict (correct, partial or incorrect) and its feedback appear in the widget. Grading also records the checks that count as evidence. Any answer key the tutor writes stays on the server: the page never receives it, and neither does the `/btw` side chat. The page also never shows the tutor's thinking, its calls to the learn tools (grading, levels, notes, the widget calls themselves) or the details of its other tool calls (inputs, outputs, commands), so none of it can give an answer away: you see only the widgets and the tutor's replies.
 
+### Closed-book tests
+
+The tutor can show a widget as a closed-book test (`closed_book` on `show_exam`, `show_question` or `show_exercise`), meant for unprompted checks (recall, review, edge cases, teach-back) and checkpoint exams. A final exam is always closed book. While one is open, the page hides the earlier conversation in every chat of the workspace, plus the Workspace panel's Activity tab and the reasons for level changes, and `/btw` side questions are refused. If you ask the tutor in chat to see earlier material, it won't recap it or hint. Everything returns when you submit (or choose "I don't know").
+
 ## Running code
 
 By default the tutor has **Bash, Write and Edit** for exercises. It can run your submitted code, compare the real output with your prediction, and write small test harnesses. Its working directory is the workspace's `scratch/` folder, and Bash runs in Claude Code's OS sandbox:

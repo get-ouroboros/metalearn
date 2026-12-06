@@ -241,6 +241,23 @@ export function planPlacement<C>(items: readonly { key: string; container: C }[]
 /** The widgets still to answer. */
 export const openWidgets = (widgets: readonly Widget[]) => widgets.filter((w) => w.status === "open");
 
+/**
+ * Closed-book hiding: how many of a log's first children to hide. `anchor` is the index of the child holding the open
+ * test's card: everything before it goes. With no anchor (another chat of the workspace, or the card not placed yet)
+ * everything goes.
+ */
+export function closedBookHideCount(count: number, anchor: number | undefined): number {
+	return anchor === undefined || anchor < 0 ? count : Math.min(anchor, count);
+}
+
+/** The notice shown where the history was hidden; `here` is whether the test's card is in this transcript. */
+export function closedBookNotice(kind: Widget["payload"]["kind"], here: boolean): string {
+	const noun = kind === "exam" ? "exam" : kind === "exercise" ? "exercise" : "question";
+	return here
+		? `Closed book: the earlier conversation is hidden until you submit this ${noun}.`
+		: `A closed-book ${noun} is open in another chat of this workspace. The conversation comes back once you submit it.`;
+}
+
 /** A one-line signature of what a widget shows, so an unchanged one is not re-rendered (and loses nothing typed). */
 export const widgetSignature = (w: Widget) => JSON.stringify([w.status, w.answers, w.grades, w.summary, w.payload]);
 

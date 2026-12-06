@@ -12,7 +12,7 @@
 import { confirmDialog } from "@get-ouroboros/ouroboros-web/src/confirm.ts";
 import { el, icon, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
 import { type ActionButton, addComposerButton, addPanel, type Panel } from "@get-ouroboros/ouroboros-web/src/extend.ts";
-import { MAX_NOTE_CHARS, MAX_REFERENCE_BYTES, MAX_REFERENCES, type Reference, type WorkspaceSnapshot } from "../src/types.ts";
+import { MAX_NOTE_CHARS, MAX_REFERENCE_BYTES, MAX_REFERENCES, type Reference, type WorkspaceSnapshot, openClosedBook } from "../src/types.ts";
 import {
 	formatSize,
 	groupByBranch,
@@ -167,6 +167,7 @@ function checklist(snap: WorkspaceSnapshot): HTMLElement {
 }
 
 function skillMap(snap: WorkspaceSnapshot): HTMLElement {
+	const closed = !!openClosedBook(snap.widgets);
 	const map = snap.skillMap!;
 	const root = el("div", s.section);
 	const target = snap.workspace.target;
@@ -195,10 +196,12 @@ function skillMap(snap: WorkspaceSnapshot): HTMLElement {
 				if (seg.filled) x.dataset.filled = "";
 				if (seg.target) x.dataset.target = "";
 			}
-			if (sub.levelReason) sum.title = sub.levelReason;
+			if (sub.levelReason && !closed) sum.title = sub.levelReason;
 			const body = d.appendChild(el("div", s.skillBody));
 			if (sub.description) body.append(el("p", null, sub.description));
-			if (sub.levelReason) body.append(el("p", s.muted, `Last change: ${sub.levelReason}${sub.levelChangedAt ? ` (${timeAgo(sub.levelChangedAt)})` : ""}`));
+			if (closed) {
+				// Closed book: the reasons for level changes would give the earlier checks away.
+			} else if (sub.levelReason) body.append(el("p", s.muted, `Last change: ${sub.levelReason}${sub.levelChangedAt ? ` (${timeAgo(sub.levelChangedAt)})` : ""}`));
 			else body.append(el("p", s.muted, "No evidence yet."));
 		}
 	}
@@ -439,6 +442,10 @@ function buildReferences(): HTMLElement {
 
 function renderActivity(snap: WorkspaceSnapshot) {
 	const root = tabPanels.activity;
+	if (openClosedBook(snap.widgets)) {
+		root.replaceChildren(el("p", s.muted, "Hidden during the closed-book test."));
+		return;
+	}
 	const subs = snap.skillMap?.subskills;
 	const attempts = recentAttempts(snap.attempts);
 	const open = openMisconceptions(snap.misconceptions);

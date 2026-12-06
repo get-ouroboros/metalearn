@@ -20,13 +20,15 @@ import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
 import { panes } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import { storageKey } from "@get-ouroboros/ouroboros-web/src/store.ts";
 import type { ToolData } from "@get-ouroboros/ouroboros-web/src/transcript.ts";
-import { type Answers, DONT_KNOW, type ExamPurpose, type Grade, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
+import { type Answers, DONT_KNOW, isClosedBook, openClosedBook, type ExamPurpose, type Grade, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
 import {
 	answerKey,
 	answerProgress,
 	blankMessage,
 	buildAnswers,
 	choiceLetter,
+	closedBookHideCount,
+	closedBookNotice,
 	decodeMatch,
 	decodeMulti,
 	decodeOrder,
@@ -52,6 +54,7 @@ import s from "./widgets.module.css";
 const PURPOSE_LABEL: Record<ExamPurpose, string> = { placement: "Placement quiz", checkpoint: "Checkpoint", final: "Final exam" };
 const KIND_NOUN = { exam: "exam", question: "question", exercise: "exercise" } as const;
 const DASH_ICON = { d: "M4.5 8h7" };
+const LOCK_ICON = { d: "M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" };
 
 /** One card in the transcript, per widget tool call. */
 interface Entry {
@@ -134,6 +137,11 @@ function header(w: Widget, status: Widget["status"], title: string | undefined, 
 	const p = w.payload;
 	const label = p.kind === "exam" ? PURPOSE_LABEL[p.purpose] : p.kind === "exercise" ? "Exercise" : "Question";
 	head.append(el("span", s.kind, label));
+	if (status === "open" && isClosedBook(p)) {
+		const tag = head.appendChild(el("span", s.closed, "Closed book"));
+		tag.prepend(icon(LOCK_ICON));
+		tag.title = "The earlier conversation is hidden until you submit";
+	}
 	const state = head.appendChild(el("span", s.state));
 	if (status === "submitted") state.append(spinner(), document.createTextNode("Submitted"));
 	else if (status === "superseded") state.textContent = "Replaced";
@@ -684,6 +692,44 @@ function onlyWidgetRows(container: HTMLElement, rows: ToolData[]): boolean {
 	return inside.length > 0 && inside.every((d) => widgetToolKind(d.name) !== undefined);
 }
 
+// --- closed book ---
+
+const HIDDEN = "data-metalearn-closed-book-hidden";
+const NOTICE = "data-metalearn-closed-book-notice";
+const notices = new WeakMap<HTMLElement, HTMLElement>();
+
+/**
+ * While a closed-book test is open, hides the log's children before the one holding the test's card (all of them when
+ * the card is not in this log), and shows one notice where they were. Attribute-based, so it undoes cleanly; run on
+ * every scan, since a replayed history re-renders the log. `anchor` is the child holding the card, if it is in `log`.
+ */
+function applyClosedBook(log: HTMLElement, open: Widget | undefined, anchor: HTMLElement | undefined) {
+	const kids = [...log.children].filter((c): c is HTMLElement => c instanceof HTMLElement && !c.hasAttribute(NOTICE));
+	const hidden = open ? closedBookHideCount(kids.length, anchor ? kids.indexOf(anchor) : undefined) : 0;
+	kids.forEach((k, i) => k.toggleAttribute(HIDDEN, i < hidden));
+	let notice = notices.get(log);
+	if (!open) {
+		notice?.remove();
+		notices.delete(log);
+		return;
+	}
+	if (!notice) {
+		notice = el("div", s.closedNotice);
+		notice.setAttribute(NOTICE, "");
+		notice.setAttribute("role", "status");
+		notice.append(icon(LOCK_ICON), el("span"));
+		notices.set(log, notice);
+	}
+	// This chat is the test's when its card is here, or (before the card's tool row arrives) when the widget was shown here.
+	const here = !!anchor || (open.sessionId !== undefined && open.sessionId === currentSessionId());
+	const text = closedBookNotice(open.payload.kind, here);
+	const span = notice.lastElementChild as HTMLElement;
+	if (span.textContent !== text) span.textContent = text;
+	// Right before the first visible child, else at the end.
+	const first = kids[hidden];
+	if (first ? notice.nextElementSibling !== first : log.lastElementChild !== notice) log.insertBefore(notice, first ?? null);
+}
+
 let scanning = false;
 /** Mounts, updates, re-places and removes the cards; idempotent, cheap when nothing changed. */
 export function scan(cause: "state" | "live" = "live") {
@@ -711,7 +757,7 @@ function watch(log: HTMLElement) {
 		// Outside a workspace with no cards to tidy (the lobby), a scan has nothing to do.
 		if (!learn.currentId && entries.size === 0) return;
 		// Our own cards moving or changing are not events.
-		if (scanning || queued || records.every((r) => [...r.addedNodes, ...r.removedNodes].every((n) => n instanceof HTMLElement && n.hasAttribute("data-metalearn-widget-card")))) return;
+		if (scanning || queued || records.every((r) => [...r.addedNodes, ...r.removedNodes].every((n) => n instanceof HTMLElement && (n.hasAttribute("data-metalearn-widget-card") || n.hasAttribute(NOTICE))))) return;
 		queued = true;
 		requestAnimationFrame(() => {
 			queued = false;
@@ -725,6 +771,8 @@ function scanNow(cause: "state" | "live") {
 	const snapshot = currentSnapshot();
 	const wid = learn.currentId;
 	const seen = new Set<string>();
+	const closed = wid && snapshot ? openClosedBook(snapshot.widgets) : undefined;
+	const anchors = new Map<HTMLElement, HTMLElement>();
 	const items: { key: string; container: HTMLElement; entry: Entry }[] = [];
 	if (wid) {
 		for (const [role, pane] of Object.entries(panes)) {
@@ -734,8 +782,10 @@ function scanNow(cause: "state" | "live") {
 				if (!widgetToolKind(data.name)) continue;
 				const key = `${role}:${toolId}`;
 				let top: HTMLElement | undefined;
+				let turnBox: HTMLElement | undefined;
 				for (const turn of pane.turns.values()) {
 					if (!turn.box.contains(data.row)) continue;
+					turnBox = turn.box;
 					top = topLevelOf<HTMLElement>(data.row, turn.box);
 					break;
 				}
@@ -762,6 +812,10 @@ function scanNow(cause: "state" | "live") {
 				seen.add(key);
 				const widget = snapshot ? matchWidget(snapshot.widgets, toolId, data.output) : undefined;
 				sync(entry, cause, widget, !widget && !!snapshot && data.output !== undefined);
+				if (closed && widget?.id === closed.id && pane.log && turnBox) {
+					const child = topLevelOf<HTMLElement>(turnBox, pane.log);
+					if (child) anchors.set(pane.log, child);
+				}
 				items.push({ key, container: top, entry });
 			}
 		}
@@ -778,6 +832,7 @@ function scanNow(cause: "state" | "live") {
 		const anchor = after ? entries.get(after)!.root : container;
 		if (anchor.nextElementSibling !== root) anchor.after(root);
 	}
+	for (const pane of Object.values(panes)) if (pane?.log) applyClosedBook(pane.log, closed, anchors.get(pane.log));
 	updateBadge(snapshot?.widgets.filter((w) => w.status === "open").length ?? 0);
 }
 
