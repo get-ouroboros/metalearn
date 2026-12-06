@@ -61,7 +61,7 @@ Levels run from 0 (unaware) to 5 (can teach it and handle edge cases). The tutor
 
 The tutor calls `show_exam` (placement, checkpoint or final), `show_question` or `show_exercise`. The page draws the widget inline in the chat, where the tool call happened. Supported answer formats are multiple choice, multi-select, short answer, long answer and code. Half-finished answers are kept as drafts in the browser.
 
-When you submit, your answers go to the tutor as your next message. The tutor grades each one with `grade`, and the verdict (correct, partial or incorrect) and its feedback appear in the widget. Grading also records the checks that count as evidence. Any answer key the tutor writes stays on the server: the page never receives it, and neither does the `/btw` side chat. The page also never shows the tutor's thinking or the details of its tool calls (inputs, outputs, commands), so neither can give an answer away: you see only the widgets and the tutor's replies.
+When you submit, your answers go to the tutor as your next message. The tutor grades each one with `grade`, and the verdict (correct, partial or incorrect) and its feedback appear in the widget. Grading also records the checks that count as evidence. Any answer key the tutor writes stays on the server: the page never receives it, and neither does the `/btw` side chat. The page also never shows the tutor's thinking, its calls to the learn tools (grading, levels, notes, the widget calls themselves) or the details of its other tool calls (inputs, outputs, commands), so none of it can give an answer away: you see only the widgets and the tutor's replies.
 
 ## Running code
 

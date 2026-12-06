@@ -1,25 +1,22 @@
 // What the page may see of the tutor's work. The learner reads the page, and the session history is replayed to it, so
 // anything the tutor's backend streams there is shown: its reasoning and its tool calls' inputs and outputs (answer
-// keys, computed answers) would give answers away. Only text, widgets and notices get through.
+// keys, computed answers) would give answers away. Only text, widgets and notices get through. The learn tools'
+// own calls (grading, levels, notes, reading the workspace) are the tutor's bookkeeping, not part of the conversation,
+// so they do not show at all; the widget calls stay only as the anchors the page puts their cards after (and hides).
 
 import type { AgentEvent, Backend, SessionEvent } from "@get-ouroboros/ouroboros-server";
-import { LEARN_SERVER, type LearnToolName } from "./tools.ts";
+import { LEARN_SERVER, LEARN_TOOLS, type LearnToolName } from "./tools.ts";
 
 type ToolEvent = Extract<AgentEvent, { type: "tool" }>;
 
-const str = (v: unknown): string => (typeof v === "string" ? v : "");
-
-/** A learn tool's bare name ("show_exam") from the raw MCP name ("mcp__learn__show_exam") or the prettified one
- *  ("show exam"); undefined for any other tool. */
+/** A learn tool's bare name ("show_exam") from the raw MCP name ("mcp__learn__show_exam") or a prettified one
+ *  ("show exam", "learn grade"); undefined for any other tool. */
 function learnName(name: string): string | undefined {
 	const prefix = `mcp__${LEARN_SERVER}__`;
 	if (name.startsWith(prefix)) return name.slice(prefix.length);
-	const m = /^(?:learn )?(show[ _](?:exam|question|exercise)|widget[ _]get)$/.exec(name);
-	return m ? m[1]!.replace(" ", "_") : undefined;
+	const bare = name.replace(/^learn /, "").replaceAll(" ", "_");
+	return (LEARN_TOOLS as readonly string[]).includes(bare) ? bare : undefined;
 }
-
-/** Learn tools whose input and output hold nothing the learner should not see (grades and notes come after the answer). */
-const SAFE_LEARN: ReadonlySet<string> = new Set<LearnToolName>(["workspace_status", "skill_map_save", "grade", "record_attempt", "set_level", "set_focus", "set_phase", "misconception_add", "misconception_resolve"]);
 
 /** The tools that show a widget: their input holds the answer key. */
 const WIDGET_TOOLS: ReadonlySet<string> = new Set<LearnToolName>(["show_exam", "show_question", "show_exercise"]);
@@ -34,63 +31,53 @@ const GENERIC: Record<string, string> = {
 	WebFetch: "fetched a link",
 };
 
-/** A filter for one backend's events: undefined drops the event. Stateful, because a widget call's later events repeat
- *  the summary upstream made from its input (which may be the answer key), and only its "started" event has the input
- *  to make a safe one from. */
-export function createRedactor(): (e: AgentEvent) => AgentEvent | undefined {
-	const widgetSummaries = new Map<string, string>();
-	const redactTool = (e: ToolEvent): ToolEvent => {
-		const learn = learnName(e.name);
-		if (learn !== undefined && SAFE_LEARN.has(learn)) return e;
-		if (learn === "widget_get") {
-			// Its output holds the answer keys.
-			const { output: _o, ...rest } = e;
-			return rest;
+function redactTool(e: ToolEvent): ToolEvent | undefined {
+	const learn = learnName(e.name);
+	if (learn !== undefined && WIDGET_TOOLS.has(learn)) {
+		// Only the completed call gets through, as the (hidden) row the page puts the card after: it finds the widget by
+		// call id or by the marker in the output. Its input is the model's raw arguments, sent before validation, so a
+		// malformed call can carry an answer key anywhere in it; the summary upstream made from it may be the key too. A
+		// started call would also show its name in the progress line, and a failed one has no card.
+		if (e.status !== "completed") return undefined;
+		const { input: _i, output, description: _d, ...rest } = e;
+		return { ...rest, summary: "", ...(output !== undefined && { output }) };
+	}
+	// Every other learn tool, known or not: not shown at all.
+	if (learn !== undefined) return undefined;
+	// Any other tool: nothing but the fact that it ran.
+	const { input: _i, output: _o, description: _d, ...rest } = e;
+	return { ...rest, summary: GENERIC[e.name] ?? "" };
+}
+
+/** What the page may see of one backend event: undefined drops it. */
+export function redactEvent(e: AgentEvent): AgentEvent | undefined {
+	switch (e.type) {
+		case "thinking":
+		case "tool-summary":
+		case "agent-message":
+			return undefined;
+		case "image":
+		case "text":
+			return e.parentId ? undefined : e;
+		case "task": {
+			const { command: _c, summary: _s, output: _o, ...rest } = e;
+			return { ...rest, description: "Background command" };
 		}
-		const { input, output, description: _d, ...rest } = e;
-		if (learn !== undefined && WIDGET_TOOLS.has(learn)) {
-			// The input is the model's raw arguments, sent before validation, so a malformed call can carry an answer key
-			// anywhere in it; and a failed call's row stays on the page. The page draws widgets from the store and finds
-			// them by call id or by the marker in the output, which is kept.
-			const args = typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
-			const summary = widgetSummaries.get(e.id) ?? str(args.title ?? args.check);
-			if (e.status === "started") widgetSummaries.set(e.id, summary);
-			else widgetSummaries.delete(e.id);
-			return { ...rest, summary, ...(output !== undefined && { output }) };
-		}
-		// Any other tool, or a learn tool we do not know: nothing but the fact that it ran.
-		return { ...rest, summary: GENERIC[e.name] ?? "" };
-	};
-	return (e) => {
-		switch (e.type) {
-			case "thinking":
-			case "tool-summary":
-			case "agent-message":
-				return undefined;
-			case "image":
-			case "text":
-				return e.parentId ? undefined : e;
-			case "task": {
-				const { command: _c, summary: _s, output: _o, ...rest } = e;
-				return { ...rest, description: "Background command" };
-			}
-			case "tool":
-				return redactTool(e);
-			default:
-				return e;
-		}
-	};
+		case "tool":
+			return redactTool(e);
+		default:
+			return e;
+	}
 }
 
 /** The backend with its events redacted before anything sees them (the session, the page, the saved history). Other
  *  members pass through, functions bound to the backend, and `instanceof` still holds. */
 export function redacting<B extends Backend>(backend: B): B {
-	const redact = createRedactor();
 	const send: Backend["send"] = (prompt, onEvent, images) =>
 		backend.send(
 			prompt,
 			(e) => {
-				const r = redact(e);
+				const r = redactEvent(e);
 				if (r) onEvent(r);
 			},
 			images,
@@ -106,14 +93,13 @@ export function redacting<B extends Backend>(backend: B): B {
 
 /** A saved transcript with the same redaction, for sessions saved before it existed. */
 export function redactHistory(events: SessionEvent[]): SessionEvent[] {
-	const redact = createRedactor();
 	const out: SessionEvent[] = [];
 	for (const s of events) {
 		if (s.type !== "agent") {
 			out.push(s);
 			continue;
 		}
-		const event = redact(s.event);
+		const event = redactEvent(s.event);
 		if (event) out.push({ ...s, event });
 	}
 	return out;
