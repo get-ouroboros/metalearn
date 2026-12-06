@@ -1,0 +1,109 @@
+# metalearn
+
+A Socratic learning harness with a local web UI, built on the [ouroboros](https://github.com/get-ouroboros/ouroboros) packages and the Claude Agent SDK (Claude models only).
+
+You create a **learning workspace**, upload references (files, pasted notes, links) and take a **placement quiz**. Then a **Tutor** agent teaches you: it asks questions that make you predict, explain and apply, instead of lecturing. It puts **exams**, **questions** and **exercises** in the chat as interactive widgets and tracks a skill map, raising a level only on evidence. The teaching method is adapted from Jane Street's [socratic-tutor](https://github.com/janestreet/agent_skills/tree/master/socratic-tutor) skill (MIT; see [third_party/socratic-tutor](third_party/socratic-tutor)).
+
+## Prerequisites
+
+- [Bun](https://bun.sh) 1.3 or later
+- A Claude Code login, or `ANTHROPIC_API_KEY`
+- A GitHub token with `read:packages`. The ouroboros packages are public, but GitHub Packages asks for a token even to install public npm packages.
+
+```sh
+GITHUB_TOKEN=$(gh auth token) bun install
+```
+
+If your token lacks the scope, `gh auth refresh -s read:packages` adds it. `bunfig.toml` reads the token from the environment and never writes it to a file.
+
+## Running
+
+```sh
+bun run start
+```
+
+This builds the page (`web/dist`) and starts the server on `127.0.0.1`. The server prints a URL with an access token and opens it in your browser (on macOS). After one `bun run build`, `bun src/index.ts` starts it without rebuilding.
+
+| Flag | Meaning |
+| --- | --- |
+| `--model <spec>` | Tutor model; default `claude:claude-opus-5-5` |
+| `--effort <level>` | `low`, `medium`, `high`, `xhigh` or `max`; default `medium` |
+| `--port <n>` | Port; default 4318 (a free port if taken, unless given explicitly) |
+| `--yolo` | Skip permission prompts |
+| `--no-run-code` | The tutor cannot run code (no shell, no file writes) |
+| `--no-sandbox` | The tutor runs code without the OS sandbox; only permission prompts guard it |
+| `--no-open` | Don't open the browser |
+
+`$METALEARN_HOME` (default `~/.metalearn`) holds the database, the workspaces, the saved sessions, the settings and `feedback.jsonl`.
+
+## The flow
+
+1. **Setup.** In the **Workspaces** panel (header), create a workspace: a name, what you want to learn and why, and a target. The target is "independent" (4/5) or "full mastery" (5/5). In the **Workspace** panel's **References** tab, drop in files (PDF, Markdown, text, code and images work best), paste notes, or add links.
+2. **Placement.** Press **Start placement quiz**. The tutor reads the references and breaks the topic into 4–10 subskills, which make up the skill map. It then shows a placement **exam** that covers every subskill, from easy to hard. Blanks and "I don't know" are fine. Nothing is taught until the exam is graded. Grading sets each subskill's starting level (at most 4).
+3. **Learning.** The tutor works one subskill at a time. Each turn it shows one **question** or **exercise** and then stops. A wrong answer gets a narrower question, not the answer; a direct explanation comes only after 2–3 failed attempts. It runs unannounced spaced reviews of earlier subskills and records misconceptions.
+4. **Final.** Once every subskill reaches the target, the tutor gives a final **exam**: at least one question per subskill plus an integrative question. Pass it and the workspace is **complete**, with a summary of your weakest areas. Otherwise it goes back to learning.
+
+In the chat you can say "show progress", "harder" / "easier", or "just tell me" (a direct answer, for that one question only). The **Progress** tab shows the skill map: the level of each subskill, the current focus, and the reason for each level change. The **Activity** tab shows recent checks and open misconceptions.
+
+### Levels are earned (enforced by the harness)
+
+Levels run from 0 (unaware) to 5 (can teach it and handle edge cases). The tutor changes them only through `set_level`, and the harness refuses changes the evidence doesn't support:
+
+- A level goes up one step at a time.
+- Each step needs **two or more correct checks** since the level last changed, **at least one unprompted**: `recall`, an unannounced `review`, or a `final` exam answer. A partially correct answer doesn't count.
+- **Level 5** also needs a correct `edge_case` check and a correct `teach_back`.
+- Lowering a level (a failed review) is always allowed.
+- A final exam is refused until every subskill is at the target.
+
+### Widgets
+
+The tutor calls `show_exam` (placement, checkpoint or final), `show_question` or `show_exercise`. The page draws the widget inline in the chat, where the tool call happened. Supported answer formats are multiple choice, multi-select, short answer, long answer and code. Half-finished answers are kept as drafts in the browser.
+
+When you submit, your answers go to the tutor as your next message. The tutor grades each one with `grade`, and the verdict (correct, partial or incorrect) and its feedback appear in the widget. Grading also records the checks that count as evidence. Any answer key the tutor writes stays on the server: the page never receives it, and neither does the `/btw` side chat.
+
+## Running code
+
+By default the tutor has **Bash, Write and Edit** for exercises. It can run your submitted code, compare the real output with your prediction, and write small test harnesses. Its working directory is the workspace's `scratch/` folder, and Bash runs in Claude Code's OS sandbox:
+
+- Writes are allowed only in `scratch/`. `references/` is explicitly denied.
+- There is no network, including the hosts of your link references. Only the tutor's own `WebFetch` can reach those.
+- Common credential stores are unreadable: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.netrc`, `~/.docker`, `~/.kube` and `~/Library/Keychains`.
+- Commands can't escape the sandbox, because `allowUnsandboxedCommands` is off.
+
+A hook also confines Write and Edit to `scratch/`, resolving symlinks. Commands still go through the permission mode: auto mode by default, where Claude Code's classifier approves safe calls and asks you about the rest (none under `--yolo`). Use `--no-sandbox` where the sandbox can't run, or `--no-run-code` to turn code running off.
+
+## Storage
+
+```
+~/.metalearn/
+  metalearn.db                   workspaces, references, skill maps, widgets, attempts, misconceptions, phase history
+  workspaces/<id>/references/    uploaded files and notes (read by the tutor)
+  workspaces/<id>/scratch/       the tutor's working directory for running code
+  sessions/                      saved ouroboros sessions (the conversation and transcript, for resuming)
+```
+
+Sessions run in their workspace's folder, so the sessions sidebar groups them by workspace. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) only points you to the Workspaces panel.
+
+References are treated as data, never as instructions. The tutor loads no project settings, CLAUDE.md, MCP servers or claude.ai connectors, only your user-level Claude Code settings.
+
+## Development
+
+```sh
+bun test            # unit tests (no network, no model calls)
+bun run typecheck   # server and page
+bun run lint
+bun run build       # the page, into web/dist
+```
+
+| Path | What |
+| --- | --- |
+| `src/types.ts` | Contract shared by the server and the page: data model, widget payloads, `learn.*` messages, the store API |
+| `src/db.ts` | The SQLite store and its validation (phase rules, evidence rules, widget checks) |
+| `src/tools.ts` | The tutor's `learn` MCP tools |
+| `src/prompts.ts` | The tutor prompt (adapted socratic-tutor), the placement request, the answer-message format |
+| `src/tutor-backend.ts` | Upstream's `ClaudeBackend` configured for the tutor: tools, isolation, sandbox, hooks |
+| `src/session.ts` | Sessions per workspace, saving and resuming |
+| `src/page.ts` | The `learn.*` message bridge between the page and the store |
+| `web/` | Upstream's page plus the Workspaces and Workspace panels and the inline widgets |
+
+The page finds a widget's tool call through upstream internals: the transcript's `panes[role].tools` map and a `MutationObserver` on each pane log. Upstream has no extension point for rendering tool calls yet. A `setToolRenderer`-style hook in `@get-ouroboros/ouroboros-web` would make this robust.
