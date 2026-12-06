@@ -22,7 +22,7 @@ If your token lacks the scope, `gh auth refresh -s read:packages` adds it. `bunf
 bun run start
 ```
 
-This builds the page (`web/dist`) and starts the server on `127.0.0.1`. The server prints a URL with an access token and opens it in your browser (on macOS). After one `bun run build`, `bun src/index.ts` starts it without rebuilding.
+This builds the page (`web/dist`) and starts the server on `127.0.0.1`. The server prints a URL with an access token; open it in your browser, or press `b` in the terminal (`c` copies the URL, Ctrl+C quits), or start with `--open` to open it at startup. After one `bun run build`, `bun src/index.ts` starts it without rebuilding.
 
 | Flag | Meaning |
 | --- | --- |
@@ -32,7 +32,7 @@ This builds the page (`web/dist`) and starts the server on `127.0.0.1`. The serv
 | `--yolo` | Skip permission prompts |
 | `--no-run-code` | The tutor cannot run code (no shell, no file writes) |
 | `--no-sandbox` | The tutor runs code without the OS sandbox; only permission prompts guard it |
-| `--no-open` | Don't open the browser |
+| `--open` | Open the browser at startup |
 
 `$METALEARN_HOME` (default `~/.metalearn`) holds the database, the workspaces, the saved sessions, the settings and `feedback.jsonl`.
 

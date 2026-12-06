@@ -22,7 +22,7 @@ Options:
   --no-run-code       the tutor cannot run code (no shell, no file writes)
   --no-sandbox        let the tutor run code without the OS sandbox (only for platforms where
                       the sandbox cannot run; commands are then limited by permission prompts only)
-  --no-open           don't open the browser
+  --open              open the browser at startup
   -h, --help          show this help
 
 Model specs: claude:<id> or a bare id.
@@ -50,7 +50,7 @@ export function parseCli(argv: string[]): { help: true } | ({ help: false } & Cl
 		parsed = parseArgs({
 			args: argv,
 			allowPositionals: true,
-			options: { model: { type: "string" }, effort: { type: "string" }, port: { type: "string" }, yolo: { type: "boolean" }, "no-open": { type: "boolean" }, "no-run-code": { type: "boolean" }, "no-sandbox": { type: "boolean" }, help: { type: "boolean", short: "h" } },
+			options: { model: { type: "string" }, effort: { type: "string" }, port: { type: "string" }, yolo: { type: "boolean" }, open: { type: "boolean" }, "no-run-code": { type: "boolean" }, "no-sandbox": { type: "boolean" }, help: { type: "boolean", short: "h" } },
 		});
 	} catch (e) {
 		throw new CliError(`${(e as Error).message}\n\n${HELP}`);
@@ -64,5 +64,5 @@ export function parseCli(argv: string[]): { help: true } | ({ help: false } & Cl
 	if (!EFFORTS.includes(effort as Effort)) throw new CliError(`--effort must be one of ${EFFORTS.join(", ")}`);
 	const port = Number((v.port as string | undefined) ?? DEFAULT_PORT);
 	if (!Number.isInteger(port) || port < 0 || port > 65535) throw new CliError("--port must be a port number");
-	return { help: false, model: `claude:${model}`, effort: effort as Effort, port, portExplicit: v.port !== undefined, yolo: !!v.yolo, code: v["no-run-code"] ? "off" : v["no-sandbox"] ? "open" : "sandbox", open: !v["no-open"] };
+	return { help: false, model: `claude:${model}`, effort: effort as Effort, port, portExplicit: v.port !== undefined, yolo: !!v.yolo, code: v["no-run-code"] ? "off" : v["no-sandbox"] ? "open" : "sandbox", open: !!v.open };
 }
