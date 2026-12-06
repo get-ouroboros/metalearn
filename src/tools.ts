@@ -8,6 +8,7 @@ import { toolUseIdOf } from "@get-ouroboros/ouroboros-server/backends/tool-calle
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { answerLines, choiceLetter } from "./answers.ts";
 import {
 	ANSWER_FORMATS,
 	type Attempt,
@@ -112,13 +113,7 @@ const answerText = (w: Widget, id: string): string => {
 	if (a === DONT_KNOW) return '(the learner chose "I don\'t know")';
 	if (a === "") return "(blank: the learner left it empty)";
 	const q = w.payload.kind === "exam" ? w.payload.questions.find((x) => x.id === id) : w.payload.kind === "question" ? w.payload.question : undefined;
-	if (q?.choices && (q.format === "multiple_choice" || q.format === "multi_select")) {
-		return a
-			.split(",")
-			.map((i) => `${i}: ${q.choices?.[Number(i)] ?? "?"}`)
-			.join("; ");
-	}
-	return a;
+	return (q && answerLines(q, a)?.join("\n")) ?? a;
 };
 
 function widgetHeading(w: Widget): string {
@@ -126,6 +121,14 @@ function widgetHeading(w: Widget): string {
 	const what = p.kind === "exam" ? `exam (${p.purpose}) "${p.title}", ${p.questions.length} questions` : p.kind === "question" ? `question (${p.check})` : `exercise (${p.check}) "${p.title}"`;
 	return `Widget ${w.id}: ${what}, ${w.status}`;
 }
+
+/** The choices (or categories) and items of a question, one per line, numbered the way the page shows them. */
+const choiceLines = (q: QuestionSpec): string[] =>
+	q.format === "match"
+		? ["Categories:", ...(q.choices ?? []).map((c, i) => `  ${choiceLetter(i)}. ${c}`), "Items:", ...(q.items ?? []).map((c, i) => `  ${i + 1}. ${c}`)]
+		: q.format === "order"
+			? ["Items (shown in this scrambled order):", ...(q.items ?? []).map((c, i) => `  ${i + 1}. ${c}`)]
+			: (q.choices ?? []).map((c, i) => `  ${choiceLetter(i)}. ${c}`);
 
 /** A widget as readable text: its questions, the learner's answers, the grades; the answer key only if given. */
 function widgetText(w: Widget, key?: Record<string, string>): string {
@@ -140,9 +143,9 @@ function widgetText(w: Widget, key?: Record<string, string>): string {
 	};
 	if (p.kind === "exam") {
 		if (p.instructions) lines.push(`Instructions: ${p.instructions}`);
-		for (const q of p.questions) section(q.id, q.prompt, [`Format: ${q.format}; tests: ${q.subskillIds.join(", ")}${q.difficulty ? `; difficulty ${q.difficulty}` : ""}`, ...(q.choices ? q.choices.map((c, i) => `  ${i}. ${c}`) : [])]);
+		for (const q of p.questions) section(q.id, q.prompt, [`Format: ${q.format}; tests: ${q.subskillIds.join(", ")}${q.difficulty ? `; difficulty ${q.difficulty}` : ""}`, ...choiceLines(q)]);
 	} else if (p.kind === "question") {
-		section(p.question.id, p.question.prompt, [`Format: ${p.question.format}; tests: ${p.question.subskillIds.join(", ")}`, ...(p.question.choices ? p.question.choices.map((c, i) => `  ${i}. ${c}`) : [])]);
+		section(p.question.id, p.question.prompt, [`Format: ${p.question.format}; tests: ${p.question.subskillIds.join(", ")}`, ...choiceLines(p.question)]);
 	} else {
 		section("answer", p.task, [`Format: ${p.format}; tests: ${p.subskillIds.join(", ")}`]);
 	}
@@ -201,8 +204,9 @@ const levelSchema = z.number().int().min(0).max(5);
 const questionShape = {
 	id: z.string().describe('Unique within the widget, e.g. "q1".'),
 	prompt: z.string().describe("The question, markdown. Do not include the answer."),
-	format: z.enum(ANSWER_FORMATS).describe("How the learner answers: multiple_choice (one choice), multi_select (several), short_answer, long_answer or code."),
-	choices: z.array(z.string()).optional().describe("2 to 8 choices; required for multiple_choice and multi_select, not allowed otherwise. Markdown."),
+	format: z.enum(ANSWER_FORMATS).describe("How the learner answers: multiple_choice (one choice), multi_select (several), match (sort the items into the categories in choices), order (arrange the items into a sequence), short_answer, long_answer or code."),
+	choices: z.array(z.string()).optional().describe("2 to 8 choices; required for multiple_choice and multi_select, and for match, where they are the categories every item is sorted into; not allowed otherwise. Markdown."),
+	items: z.array(z.string()).optional().describe("2 to 10 items; required for match (the things to classify) and order (the things to arrange), not allowed otherwise. No labels like \"(a)\" or numbers in the item text: the page numbers them. For order, list them scrambled, never in the right order. Markdown."),
 	language: z.string().optional().describe("For code: the language, e.g. \"python\"."),
 	starter: z.string().optional().describe("For code or long_answer: text the answer box starts with."),
 	subskillIds: z.array(z.string()).describe("Ids of the subskills this question tests (at least one; an integrative question tests two or more)."),
@@ -217,6 +221,7 @@ const toSpec = (q: z.infer<typeof examQuestion>): QuestionSpec => ({
 	prompt: q.prompt,
 	format: q.format,
 	...(q.choices ? { choices: q.choices } : {}),
+	...(q.items ? { items: q.items } : {}),
 	...(q.language ? { language: q.language } : {}),
 	...(q.starter ? { starter: q.starter } : {}),
 	subskillIds: q.subskillIds,
@@ -276,7 +281,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 		),
 		tool(
 			"show_exam",
-			"Show an exam widget in the chat. purpose placement (placement phase, after the skill map): 3 to 15 questions covering every subskill, to find the starting levels. checkpoint (learning phase): 2 to 10 questions as a spaced review. final (learning or final phase, only when every subskill is at the target): up to 20 questions covering every subskill with at least one integrative question testing two or more. Question ids are unique; choices (2 to 8) are for multiple_choice and multi_select only. Give each question an answer_key for your own grading. After this call, end your turn: the learner answers on screen and their answers come back as the next message.",
+			"Show an exam widget in the chat. purpose placement (placement phase, after the skill map): 3 to 15 questions covering every subskill, to find the starting levels. checkpoint (learning phase): 2 to 10 questions as a spaced review. final (learning or final phase, only when every subskill is at the target): up to 20 questions covering every subskill with at least one integrative question testing two or more. Question ids are unique. Formats: multiple_choice, multi_select, match (sort items into categories), order (arrange items into a sequence), short_answer, long_answer, code; choices (2 to 8) are for multiple_choice, multi_select and match, items (2 to 10) for match and order. Give each question an answer_key for your own grading. After this call, end your turn: the learner answers on screen and their answers come back as the next message.",
 			{
 				purpose: z.enum(EXAM_PURPOSES).describe("placement, checkpoint or final."),
 				title: z.string().describe("The exam's title."),

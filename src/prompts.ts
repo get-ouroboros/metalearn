@@ -5,6 +5,7 @@
 // a workspace is the opt-in), the diagnostic is a placement exam widget, the skill map lives in the harness (the page
 // draws it), and answers come from widgets instead of free chat.
 
+import { answerLines } from "./answers.ts";
 import { type AnswerFormat, type Answers, DONT_KNOW, type QuestionSpec, type Widget, type WidgetPayload } from "./types.ts";
 
 /** What the tutor prompt may say about the workspace. */
@@ -130,8 +131,6 @@ export const FEEDBACK_NOTE =
 
 // --- the learner's submitted widget, as a chat message ---
 
-const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-
 /** The first line of a prompt, whitespace collapsed, cut to `max` characters. */
 function shortPrompt(text: string, max = 100): string {
 	const line = text.trim().replace(/\s+/g, " ");
@@ -152,23 +151,13 @@ const quoted = (text: string) =>
 		.map((l) => `> ${l}`.trimEnd())
 		.join("\n");
 
-/** One answer as it reads in the message: a choice as "B. text", code in a fence, text inline or quoted. */
-function formatAnswer(format: AnswerFormat | "text" | "math", raw: string | undefined, choices?: string[], language?: string): string {
+/** One answer as it reads in the message: a choice as "B. text", a match or order as lines, code in a fence, text inline or quoted. */
+function formatAnswer(format: AnswerFormat | "text" | "math", raw: string | undefined, choices?: string[], language?: string, items?: string[]): string {
 	const text = raw ?? "";
 	if (text === DONT_KNOW) return "(I don't know)";
 	if (!text.trim()) return "(no answer)";
-	if (format === "multiple_choice" || format === "multi_select") {
-		const parts = text
-			.split(",")
-			.map((s) => s.trim())
-			.filter(Boolean);
-		const named = parts.map((p) => {
-			const i = Number(p);
-			const choice = /^\d+$/.test(p) ? choices?.[i] : undefined;
-			return choice === undefined ? `(invalid choice "${p}")` : `${LETTERS[i] ?? i + 1}. ${choice}`;
-		});
-		return named.join("\n");
-	}
+	const lines = answerLines({ format: format as AnswerFormat, choices, items }, text, shortPrompt);
+	if (lines) return lines.join("\n");
 	if (format === "code") return fenced(text, language);
 	return text.includes("\n") ? quoted(text) : text;
 }
@@ -177,7 +166,7 @@ function formatAnswer(format: AnswerFormat | "text" | "math", raw: string | unde
 const labelled = (label: string, answer: string) => `${label}:${answer.includes("\n") ? "\n" : " "}${answer}`;
 
 function questionBlock(q: QuestionSpec, answer: string | undefined): string {
-	return labelled(`${q.id} (${shortPrompt(q.prompt)})`, formatAnswer(q.format, answer, q.choices, q.language));
+	return labelled(`${q.id} (${shortPrompt(q.prompt)})`, formatAnswer(q.format, answer, q.choices, q.language, q.items));
 }
 
 function describe(payload: WidgetPayload): string {

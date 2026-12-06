@@ -4,11 +4,17 @@ import { expect, test } from "bun:test";
 import { DONT_KNOW, widgetMarker, type QuestionSpec, type Subskill, type Widget } from "../src/types.ts";
 import {
 	answerProgress,
+	blankMessage,
 	buildAnswers,
+	progressText,
 	chooseAttachments,
+	decodeMatch,
 	decodeMulti,
+	decodeOrder,
 	draftKey,
+	encodeMatch,
 	encodeMulti,
+	encodeOrder,
 	excerpt,
 	formatSize,
 	groupByBranch,
@@ -264,4 +270,80 @@ test("DONT_KNOW counts as answered for every format, even with a starter, and is
 	const qs = [choice, multi, text, code];
 	expect(answerProgress(qs, { c: DONT_KNOW, m: "", t: DONT_KNOW, k: "def f():" })).toMatchObject({ answered: 2, total: 4 });
 	expect(buildAnswers(qs, { c: DONT_KNOW, m: "1,2", t: DONT_KNOW, k: DONT_KNOW })).toEqual({ c: DONT_KNOW, m: "1,2", t: DONT_KNOW, k: DONT_KNOW });
+});
+
+const matchQ = q({ id: "m", format: "match", items: ["a", "b", "c", "d"], choices: ["w", "x", "y", "z"] });
+const orderQ = q({ id: "o", format: "order", items: ["a", "b", "c"] });
+
+test("match answers encode one entry per item and decode leniently", () => {
+	expect(encodeMatch([2, 0, undefined, 3])).toBe("2,0,,3");
+	expect(encodeMatch([undefined, undefined])).toBe("");
+	expect(decodeMatch("2,0,,3", 4, 4)).toEqual([2, 0, undefined, 3]);
+	expect(decodeMatch("", 3)).toEqual([undefined, undefined, undefined]);
+	expect(decodeMatch(DONT_KNOW, 2)).toEqual([undefined, undefined]);
+	expect(decodeMatch("1,9,x,-1,2", 4, 4)).toEqual([1, undefined, undefined, undefined]);
+	expect(decodeMatch("1", 3, 4)).toEqual([1, undefined, undefined]);
+});
+
+test("order answers encode the sequence and drop junk, duplicates and out-of-range indexes", () => {
+	expect(encodeOrder([2, 0])).toBe("2,0");
+	expect(encodeOrder([])).toBe("");
+	expect(decodeOrder("2,0,1", 3)).toEqual([2, 0, 1]);
+	expect(decodeOrder("2,2,x,7,0,", 3)).toEqual([2, 0]);
+	expect(decodeOrder("", 3)).toEqual([]);
+	expect(decodeOrder(DONT_KNOW, 3)).toEqual([]);
+});
+
+test("isAnswered: match and order need every item placed; DONT_KNOW always counts", () => {
+	expect(isAnswered(matchQ, "2,0,1,3")).toBe(true);
+	expect(isAnswered(matchQ, "2,0,,3")).toBe(false);
+	expect(isAnswered(matchQ, "")).toBe(false);
+	expect(isAnswered(matchQ, "2,0,1,9")).toBe(false);
+	expect(isAnswered(orderQ, "2,0,1")).toBe(true);
+	expect(isAnswered(orderQ, "2,0")).toBe(false);
+	expect(isAnswered(orderQ, "2,2,2")).toBe(false);
+	expect(isAnswered(matchQ, DONT_KNOW)).toBe(true);
+	expect(isAnswered(orderQ, DONT_KNOW)).toBe(true);
+});
+
+test("progressText: an exam counts answers, a single question hints at what is missing", () => {
+	const t = q({ id: "t" });
+	expect(progressText("exam", [matchQ, orderQ, t], { m: "2,,,3", o: DONT_KNOW, t: "x" })).toBe("2 of 3 answered, 1 unfinished");
+	expect(progressText("exam", [t], { t: "x" })).toBe("1 of 1 answered");
+	expect(progressText("question", [matchQ], { m: "" })).toBe("Place every item to submit.");
+	expect(progressText("question", [matchQ], { m: "1,,," })).toBe("1 of 4 placed");
+	expect(progressText("question", [orderQ], { o: "" })).toBe("Put every item in order to submit.");
+	expect(progressText("question", [orderQ], { o: "2,0" })).toBe("2 of 3 placed");
+	expect(progressText("question", [orderQ], { o: "2,0,1" })).toBe("");
+	expect(progressText("question", [t], { t: "" })).toBe("Write your answer to submit.");
+	expect(progressText("question", [t], { t: "x" })).toBe("");
+});
+
+test("blankMessage names what to do per format", () => {
+	expect(blankMessage(matchQ)).toBe("Place every item first.");
+	expect(blankMessage(orderQ)).toBe("Put every item in order first.");
+	expect(blankMessage(q({ id: "t" }))).toBe("Write your answer first.");
+});
+
+test("buildAnswers sends partial match and order answers, and counts them as unfinished", () => {
+	const qs = [matchQ, orderQ, q({ id: "t" })];
+	const values = { m: "2,,,3", o: "2,2,x,0", t: "" };
+	expect(buildAnswers(qs, values)).toEqual({ m: "2,,,3", o: "2,0", t: "" });
+	const p = answerProgress(qs, values);
+	expect(p).toMatchObject({ answered: 0, total: 3, unfinished: 2 });
+	expect(p.blank).toHaveLength(3);
+	expect(buildAnswers(qs, { m: "junk", o: "7", t: "x" })).toEqual({ m: "", o: "", t: "x" });
+	expect(buildAnswers(qs, { m: "0,1,2,3", o: DONT_KNOW, t: DONT_KNOW })).toEqual({ m: "0,1,2,3", o: DONT_KNOW, t: DONT_KNOW });
+	expect(answerProgress(qs, { m: "0,1,2,3", o: DONT_KNOW }).unfinished).toBe(0);
+});
+
+test("buildAnswers re-encodes full but non-canonical match and order values from a draft", () => {
+	expect(buildAnswers([orderQ], { o: "2,2,0,1" })).toEqual({ o: "2,0,1" });
+	expect(buildAnswers([orderQ], { o: "2, 0, 1" })).toEqual({ o: "2,0,1" });
+	expect(buildAnswers([matchQ], { m: "0,1,2,3,9" })).toEqual({ m: "0,1,2,3" });
+	expect(buildAnswers([matchQ], { m: " 0, 1, 2, 3 " })).toEqual({ m: "0,1,2,3" });
+});
+
+test("pruneDraft keeps match and order values as they are", () => {
+	expect(pruneDraft([matchQ, orderQ], { m: "1,,,", o: "2", other: "x" })).toEqual({ m: "1,,,", o: "2" });
 });

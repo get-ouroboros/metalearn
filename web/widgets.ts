@@ -24,15 +24,20 @@ import { type Answers, DONT_KNOW, type ExamPurpose, type Grade, type QuestionSpe
 import {
 	answerKey,
 	answerProgress,
+	blankMessage,
 	buildAnswers,
 	choiceLetter,
+	decodeMatch,
 	decodeMulti,
+	decodeOrder,
 	draftKey,
+	encodeMatch,
 	encodeMulti,
+	encodeOrder,
 	matchWidget,
 	parseDraft,
 	planPlacement,
-	progressLine,
+	progressText,
 	pruneDraft,
 	scoreLine,
 	topLevelOf,
@@ -171,6 +176,89 @@ function choiceInputs(q: QuestionSpec, name: string, values: Answers, onChange: 
 	return list;
 }
 
+/** match: each item is a row with a radio group of the categories as chips; a row's value is the chosen category. */
+function matchInputs(q: QuestionSpec, name: string, values: Answers, onChange: () => void): HTMLElement {
+	const key = answerKey(q);
+	const items = q.items ?? [];
+	const placed = decodeMatch(values[key], items.length, q.choices?.length);
+	const grid = el("div", s.match);
+	items.forEach((item, i) => {
+		const row = grid.appendChild(el("div", s.matchRow));
+		const head = row.appendChild(el("div", s.matchItem));
+		head.append(el("span", s.matchNum, `${i + 1}.`));
+		const text = head.appendChild(markdown(s.choiceText, item));
+		text.id = `${name}-item${i}`;
+		const group = row.appendChild(el("div", s.matchChips));
+		group.setAttribute("role", "radiogroup");
+		group.setAttribute("aria-labelledby", text.id);
+		(q.choices ?? []).forEach((choice, c) => {
+			const label = group.appendChild(el("label", s.opt));
+			const input = label.appendChild(el("input", s.optInput));
+			input.type = "radio";
+			input.name = `${name}-${i}`;
+			input.value = String(c);
+			input.checked = placed[i] === c;
+			label.append(el("span", s.letter, `${choiceLetter(c)}.`), markdown(s.choiceText, choice));
+			input.addEventListener("change", () => {
+				placed[i] = c;
+				values[key] = encodeMatch(placed);
+				onChange();
+			});
+		});
+	});
+	return grid;
+}
+
+/** order: each item is a toggle button; clicking an unplaced one gives it the next step, clicking a placed one takes it out. */
+function orderInputs(q: QuestionSpec, values: Answers, onChange: () => void): HTMLElement {
+	const key = answerKey(q);
+	const items = q.items ?? [];
+	const sequence = decodeOrder(values[key], items.length);
+	const box = el("div", s.order);
+	const bar = box.appendChild(el("div", s.orderBar));
+	bar.append(el("span", s.orderHint, "Click the items in order, first to last. Click a placed item to take it out."));
+	const reset = bar.appendChild(el("button", s.reset, "Reset"));
+	reset.type = "button";
+	reset.dataset.mlOrder = "reset";
+	const list = box.appendChild(el("div", s.orderList));
+	const buttons = items.map((item, i) => {
+		const button = list.appendChild(el("button", s.step));
+		button.type = "button";
+		button.dataset.mlOrder = "item";
+		const badge = button.appendChild(el("span", s.badge));
+		badge.setAttribute("aria-hidden", "true");
+		const text = button.appendChild(markdown(s.choiceText, item));
+		// A button's name is its text; the markdown is rendered once and read back as plain text.
+		const plain = (text.textContent ?? "").trim() || `Item ${i + 1}`;
+		button.addEventListener("click", () => {
+			const at = sequence.indexOf(i);
+			if (at < 0) sequence.push(i);
+			else sequence.splice(at, 1);
+			values[key] = encodeOrder(sequence);
+			update();
+			onChange();
+		});
+		return { button, badge, plain };
+	});
+	const update = () => {
+		buttons.forEach(({ button, badge, plain }, i) => {
+			const at = sequence.indexOf(i);
+			button.setAttribute("aria-pressed", String(at >= 0));
+			button.setAttribute("aria-label", at >= 0 ? `Step ${at + 1}: ${plain}` : `Not placed: ${plain}`);
+			badge.textContent = at >= 0 ? String(at + 1) : "";
+		});
+	};
+	reset.addEventListener("click", () => {
+		if (!sequence.length) return;
+		sequence.length = 0;
+		values[key] = "";
+		update();
+		onChange();
+	});
+	update();
+	return box;
+}
+
 /** Grows a textarea to its content (up to a limit), so a long answer needs no inner scrolling. */
 function autosize(area: HTMLTextAreaElement) {
 	area.style.height = "auto";
@@ -246,7 +334,7 @@ function textInput(q: QuestionSpec, label: string, values: Answers, onChange: ()
 function addDontKnow(q: QuestionSpec, body: HTMLElement, values: Answers, onChange: () => void) {
 	const key = answerKey(q);
 	// The answer's own controls, taken before the checkbox joins them.
-	const controls = [...body.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")];
+	const controls = [...body.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>("input, textarea, button[data-ml-order]")];
 	// What the question held before "I don't know" was checked, restored on uncheck.
 	let previous = values[key] === DONT_KNOW ? emptyValue(q) : (values[key] ?? "");
 	const apply = (on: boolean) => {
@@ -279,13 +367,15 @@ function questionInput(q: QuestionSpec, index: number, numbered: boolean, values
 	legend.append(promptRow(q, index, numbered));
 	const body = el("div", numbered ? s.indent : undefined);
 	if (q.format === "multiple_choice" || q.format === "multi_select") {
-		body.append(choiceInputs(q, `${uid}-${q.id}`, values, onChange));
+		body.append(choiceInputs(q, `${uid}-q${index}`, values, onChange));
 		if (q.format === "multi_select") {
 			const hint = el("p", s.progress, "Choose every answer that applies.");
 			hint.style.margin = "0 0 8px";
 			body.prepend(hint);
 		}
-	} else body.append(textInput(q, `${legendText(index, numbered)}: your answer`, values, onChange, onEnter));
+	} else if (q.format === "match") body.append(matchInputs(q, `${uid}-q${index}`, values, onChange));
+	else if (q.format === "order") body.append(orderInputs(q, values, onChange));
+	else body.append(textInput(q, `${legendText(index, numbered)}: your answer`, values, onChange, onEnter));
 	addDontKnow(q, body, values, onChange);
 	set.append(body);
 	return set;
@@ -331,8 +421,9 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 	const error = el("span", s.error);
 	error.setAttribute("role", "alert");
 	const refresh = () => {
-		const { answered, total } = answerProgress(questions, values);
-		progress.textContent = p.kind === "exam" ? progressLine(answered, total) : answered ? "" : "Write your answer to submit.";
+		const answered = answerProgress(questions, values).answered;
+		const total = questions.length;
+		progress.textContent = progressText(p.kind, questions, values);
 		submit.dataset.blank = answered < total ? "1" : "";
 		if (p.kind !== "exam") submit.disabled = answered < total || !learn.online || entry.sending;
 	};
@@ -378,14 +469,14 @@ async function send(entry: Entry, w: Widget, questions: QuestionSpec[], values: 
 	if (entry.sending) return;
 	const { blank } = answerProgress(questions, values);
 	if (blank.length && w.payload.kind !== "exam") {
-		error.textContent = "Write your answer first.";
+		error.textContent = blankMessage(blank[0]!);
 		return;
 	}
 	if (blank.length) {
 		const n = blank.length;
 		const ok = await confirmDialog({
-			title: "Submit with blank answers?",
-			body: `${n} ${n === 1 ? "question is" : "questions are"} still blank. You can't change your answers after submitting.`,
+			title: "Submit with unfinished answers?",
+			body: `${n} ${n === 1 ? "question is" : "questions are"} still blank or unfinished. You can't change your answers after submitting.`,
 			confirmLabel: "Submit anyway",
 		});
 		if (!ok) return;
@@ -445,6 +536,40 @@ function answerView(q: QuestionSpec, value: string | undefined): HTMLElement {
 		for (const i of decodeMulti(value)) {
 			const li = list.appendChild(el("li"));
 			li.append(el("span", s.letter, `${choiceLetter(i)}.`), markdown(s.choiceText, q.choices?.[i] ?? `Choice ${i + 1}`));
+		}
+		return box;
+	}
+	if (q.format === "match") {
+		const items = q.items ?? [];
+		const placed = decodeMatch(value, items.length, q.choices?.length);
+		const list = box.appendChild(el("ul", s.picked));
+		items.forEach((item, i) => {
+			const li = list.appendChild(el("li", s.matched));
+			const c = placed[i];
+			li.append(el("span", s.matchNum, `${i + 1}.`), markdown(s.choiceText, item));
+			// The category stays in one piece: on a narrow card it wraps below the item as a whole.
+			const answer = li.appendChild(el("span", s.matchAnswer));
+			answer.append(el("span", s.arrow, "\u2192"));
+			if (c === undefined) answer.append(el("span", s.blank, "Not placed"));
+			else answer.append(el("span", s.letter, `${choiceLetter(c)}.`), markdown(s.choiceText, q.choices?.[c] ?? `Choice ${c + 1}`));
+		});
+		return box;
+	}
+	if (q.format === "order") {
+		const items = q.items ?? [];
+		const sequence = decodeOrder(value, items.length);
+		const list = box.appendChild(el("ol", s.picked));
+		sequence.forEach((i, at) => {
+			const li = list.appendChild(el("li", s.matched));
+			li.append(el("span", s.badge, String(at + 1)), markdown(s.choiceText, items[i] ?? `Item ${i + 1}`));
+		});
+		const rest = items.map((item, i) => ({ item, i })).filter(({ i }) => !sequence.includes(i));
+		if (rest.length) {
+			const more = box.appendChild(el("ul", `${s.picked} ${s.unplaced}`));
+			for (const { item } of rest) {
+				const li = more.appendChild(el("li", s.matched));
+				li.append(el("span", s.blank, "Not placed:"), markdown(`${s.choiceText} ${s.blank}`, item));
+			}
 		}
 		return box;
 	}
@@ -510,7 +635,7 @@ function focusFirst(entry: Entry) {
 	const active = document.activeElement;
 	// Don't take focus from something the learner is typing into.
 	if (active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && active.value)) return;
-	entry.root.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled])")?.focus({ preventScroll: true });
+	entry.root.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button[data-ml-order='item']:not([disabled])")?.focus({ preventScroll: true });
 }
 
 /** Renders the entry's card from the snapshot's widget (undefined: not arrived or gone). */

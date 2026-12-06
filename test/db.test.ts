@@ -359,7 +359,7 @@ test("exam validation per purpose", () => {
 			]),
 		),
 	);
-	for (const s of ["used twice", "2 to 8 non-empty choices", "only multiple_choice and multi_select take choices", "at least one subskill", "difficulty", "needs a prompt", "unknown subskill \"ghost\""]) expect(problems).toContain(s);
+	for (const s of ["used twice", "2 to 8 non-empty choices", "only multiple_choice, multi_select and match take choices", "at least one subskill", "difficulty", "needs a prompt", "unknown subskill \"ghost\""]) expect(problems).toContain(s);
 	const w = store.showWidget(id, exam("placement", [q("a", ["vectors"], { format: "multiple_choice", choices: ["x", "y"] }), q("b", ["eigen"]), q("c", ["svd", "eigen"])]));
 	gradeAll(store, id, w);
 	for (const s of subs) store.setLevel(id, s.id, 2, "ok");
@@ -422,6 +422,7 @@ test("submitWidget validation", () => {
 	expect(refusal(() => store.submitWidget(id, mc.id, { mc: "1" }))).toContain("not open");
 	const ms = store.showWidget(id, { payload: { kind: "exam", purpose: "checkpoint", title: "c", questions: [q("ms", ["eigen"], { format: "multi_select", choices: ["a", "b", "c"] }), q("sa", ["svd"])] } });
 	expect(refusal(() => store.submitWidget(id, ms.id, { ms: "0,0" }))).toContain("unique choice indexes");
+	expect(refusal(() => store.submitWidget(id, ms.id, { ms: "0,00" }))).toContain("unique choice indexes");
 	expect(refusal(() => store.submitWidget(id, ms.id, { ms: "0,5" }))).toContain("unique choice indexes");
 	expect(refusal(() => store.submitWidget(id, ms.id, { sa: "x".repeat(50_001) }))).toContain("50000");
 	// missing keys become ""
@@ -522,4 +523,45 @@ test("data persists across reopening and the schema version is set", () => {
 	const again = new LearnStore(home);
 	stores.push(again);
 	expect(again.workspace(id)?.name).toBe("Persist");
+});
+
+const matchQ = (extra: Partial<QuestionSpec>) => q("m", ["eigen"], { format: "match", choices: ["X", "Y"], items: ["one", "two"], ...extra });
+const orderQ = (extra: Partial<QuestionSpec>) => q("o", ["eigen"], { format: "order", items: ["one", "two", "three"], ...extra });
+
+test("match and order payloads are validated per format", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	const show = (question: QuestionSpec) => store.showWidget(id, { payload: { kind: "question", check: "probe", question } });
+	expect(show(matchQ({})).payload).toMatchObject({ question: { format: "match", items: ["one", "two"] } });
+	expect(show(orderQ({})).payload).toMatchObject({ question: { format: "order" } });
+	expect(refusal(() => show(matchQ({ choices: ["only"] })))).toContain("2 to 8 non-empty categories");
+	expect(refusal(() => show(matchQ({ choices: undefined })))).toContain("2 to 8 non-empty categories");
+	expect(refusal(() => show(matchQ({ items: undefined })))).toContain("2 to 10 non-empty items");
+	expect(refusal(() => show(matchQ({ items: ["one", " "] })))).toContain("2 to 10 non-empty items");
+	expect(refusal(() => show(matchQ({ items: Array.from({ length: 11 }, (_, i) => `i${i}`) })))).toContain("2 to 10 non-empty items");
+	expect(refusal(() => show(orderQ({ items: ["only"] })))).toContain("2 to 10 non-empty items");
+	expect(refusal(() => show(orderQ({ items: ["same", "same"] })))).toContain("identical items");
+	expect(refusal(() => show(orderQ({ choices: ["a", "b"] })))).toContain("only multiple_choice, multi_select and match take choices");
+	expect(refusal(() => show(q("s", ["eigen"], { items: ["a", "b"] })))).toContain("only match and order take items");
+	expect(refusal(() => show(q("c", ["eigen"], { format: "multiple_choice", choices: ["a", "b"], items: ["a", "b"] })))).toContain("only match and order take items");
+});
+
+test("submitWidget validates match and order answers and allows partial ones", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	const open = (question: QuestionSpec) => store.showWidget(id, { payload: { kind: "question", check: "probe", question } });
+	const m = open(q("m", ["eigen"], { format: "match", choices: ["X", "Y", "Z"], items: ["a", "b", "c"] }));
+	for (const wrong of ["0,1", "0,1,2,0", "0,1,3", "0,x,1", "-1,0,1"]) expect(refusal(() => store.submitWidget(id, m.id, { m: wrong }))).toContain("comma-separated entries");
+	expect(store.submitWidget(id, m.id, { m: "2,,0" }).answers).toEqual({ m: "2,,0" });
+	for (const ok of ["", DONT_KNOW, ",,", "0,0,0"]) {
+		const w = open(q("m", ["eigen"], { format: "match", choices: ["X", "Y", "Z"], items: ["a", "b", "c"] }));
+		expect(store.submitWidget(id, w.id, { m: ok }).answers).toEqual({ m: ok });
+	}
+	const o = open(q("o", ["eigen"], { format: "order", items: ["a", "b", "c"] }));
+	for (const wrong of ["3", "0,0", "0,00", "0,1,2,1", "a", "0,,1", "0,1,2,0"]) expect(refusal(() => store.submitWidget(id, o.id, { o: wrong }))).toContain("unique item indexes");
+	expect(store.submitWidget(id, o.id, { o: "2,0" }).answers).toEqual({ o: "2,0" });
+	for (const ok of ["", DONT_KNOW, "2,0,1"]) {
+		const w = open(q("o", ["eigen"], { format: "order", items: ["a", "b", "c"] }));
+		expect(store.submitWidget(id, w.id, { o: ok }).answers).toEqual({ o: ok });
+	}
 });

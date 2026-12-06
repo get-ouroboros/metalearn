@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node
 import { basename, join } from "node:path";
 import {
 	ANSWER_FORMATS,
+	CHOICE_FORMATS,
 	type Answers,
 	type Attempt,
 	CHECKS,
@@ -19,11 +20,16 @@ import {
 	LEVELS,
 	type Level,
 	type LearnStoreApi,
+	ITEM_FORMATS,
+	MAX_CHOICES,
+	MAX_ITEMS,
 	MAX_NOTE_CHARS,
 	MAX_REFERENCE_BYTES,
 	MAX_REFERENCES,
 	DONT_KNOW,
 	MAX_SUBSKILLS,
+	MIN_CHOICES,
+	MIN_ITEMS,
 	MIN_SUBSKILLS,
 	type Misconception,
 	type Phase,
@@ -757,10 +763,14 @@ export class LearnStore implements LearnStoreApi {
 			seen.add(q.id);
 			if (!q.prompt?.trim()) problems.push(`${label} needs a prompt`);
 			if (!ANSWER_FORMATS.includes(q.format)) problems.push(`${label} has an unknown format "${q.format}"`);
-			const choiceFormat = q.format === "multiple_choice" || q.format === "multi_select";
-			if (choiceFormat) {
-				if (!q.choices || q.choices.length < 2 || q.choices.length > 8 || q.choices.some((c) => !c.trim())) problems.push(`${label} needs 2 to 8 non-empty choices`);
-			} else if (q.choices?.length) problems.push(`${label} has choices but its format is ${q.format}; only multiple_choice and multi_select take choices`);
+			if (CHOICE_FORMATS.includes(q.format)) {
+				const what = q.format === "match" ? "non-empty categories (its choices)" : "non-empty choices";
+				if (!q.choices || q.choices.length < MIN_CHOICES || q.choices.length > MAX_CHOICES || q.choices.some((c) => !c?.trim())) problems.push(`${label} needs ${MIN_CHOICES} to ${MAX_CHOICES} ${what}`);
+			} else if (q.choices?.length) problems.push(`${label} has choices but its format is ${q.format}; only multiple_choice, multi_select and match take choices`);
+			if (ITEM_FORMATS.includes(q.format)) {
+				if (!q.items || q.items.length < MIN_ITEMS || q.items.length > MAX_ITEMS || q.items.some((c) => !c?.trim())) problems.push(`${label} needs ${MIN_ITEMS} to ${MAX_ITEMS} non-empty items`);
+				else if (q.format === "order" && new Set(q.items.map((c) => c.trim())).size !== q.items.length) problems.push(`${label} has two identical items, which the learner could not tell apart when ordering them`);
+			} else if (q.items?.length) problems.push(`${label} has items but its format is ${q.format}; only ${ITEM_FORMATS.join(" and ")} take items`);
 			if (q.difficulty !== undefined && !(Number.isInteger(q.difficulty) && q.difficulty >= 1 && q.difficulty <= 5)) problems.push(`${label} has a difficulty outside 1 to 5`);
 			testsOf(q, label);
 		}
@@ -869,7 +879,17 @@ export class LearnStore implements LearnStoreApi {
 			if (q?.format === "multiple_choice" && v !== "" && v !== DONT_KNOW && !(/^\d+$/.test(v) && Number(v) < n)) problems.push(`The answer to "${k}" must be one choice index from 0 to ${n - 1}, the don't-know value, or empty`);
 			if (q?.format === "multi_select" && v !== "" && v !== DONT_KNOW) {
 				const parts = v.split(",");
-				if (!parts.every((p) => /^\d+$/.test(p) && Number(p) < n) || new Set(parts).size !== parts.length) problems.push(`The answer to "${k}" must be unique choice indexes from 0 to ${n - 1} joined with commas, the don't-know value, or empty`);
+				if (!parts.every((p) => /^\d+$/.test(p) && Number(p) < n) || new Set(parts.map(Number)).size !== parts.length) problems.push(`The answer to "${k}" must be unique choice indexes from 0 to ${n - 1} joined with commas, the don't-know value, or empty`);
+			}
+			if (q?.format === "match" && v !== "" && v !== DONT_KNOW) {
+				const parts = v.split(",");
+				const items = q.items?.length ?? 0;
+				if (parts.length !== items || !parts.every((p) => p === "" || (/^\d+$/.test(p) && Number(p) < n))) problems.push(`The answer to "${k}" must be ${items} comma-separated entries, one per item in order, each a category index from 0 to ${n - 1} or empty for an item not placed, the don't-know value, or empty`);
+			}
+			if (q?.format === "order" && v !== "" && v !== DONT_KNOW) {
+				const parts = v.split(",");
+				const items = q.items?.length ?? 0;
+				if (parts.length > items || !parts.every((p) => /^\d+$/.test(p) && Number(p) < items) || new Set(parts.map(Number)).size !== parts.length) problems.push(`The answer to "${k}" must be unique item indexes from 0 to ${items - 1} in the learner's sequence joined with commas (at most ${items}), the don't-know value, or empty`);
 			}
 		}
 		if (problems.length) throw new ValidationError(problems);

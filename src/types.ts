@@ -152,18 +152,37 @@ export interface Misconception {
 export const WIDGET_KINDS = ["exam", "question", "exercise"] as const;
 export type WidgetKind = (typeof WIDGET_KINDS)[number];
 
-/** How the learner answers a question. */
-export const ANSWER_FORMATS = ["multiple_choice", "multi_select", "short_answer", "long_answer", "code"] as const;
+/**
+ * How the learner answers a question:
+ * - multiple_choice / multi_select: pick one / several of `choices`.
+ * - match: put each of `items` into one of `choices` (the categories), e.g. classify four threat sources.
+ * - order: arrange `items` into a sequence, e.g. the steps of a process.
+ * - short_answer / long_answer / code: free text.
+ */
+export const ANSWER_FORMATS = ["multiple_choice", "multi_select", "match", "order", "short_answer", "long_answer", "code"] as const;
 export type AnswerFormat = (typeof ANSWER_FORMATS)[number];
 
-/** One question, as the page shows it (the answer key never reaches the page). Markdown in prompt and choices. */
+/** Formats that take `choices`. */
+export const CHOICE_FORMATS: readonly AnswerFormat[] = ["multiple_choice", "multi_select", "match"];
+/** Formats that take `items`. */
+export const ITEM_FORMATS: readonly AnswerFormat[] = ["match", "order"];
+/** Choices per choice question (and categories per match question). */
+export const MIN_CHOICES = 2;
+export const MAX_CHOICES = 8;
+/** Items per match or order question. */
+export const MIN_ITEMS = 2;
+export const MAX_ITEMS = 10;
+
+/** One question, as the page shows it (the answer key never reaches the page). Markdown in prompt, choices and items. */
 export interface QuestionSpec {
 	/** Unique within its widget ("q1"). */
 	id: string;
 	prompt: string;
 	format: AnswerFormat;
-	/** multiple_choice / multi_select: 2..8 choices. */
+	/** multiple_choice / multi_select: 2..8 choices. match: the 2..8 categories every item is put into. */
 	choices?: string[];
+	/** match: the 2..10 things to classify. order: the 2..10 things to arrange, in the (scrambled) order shown. */
+	items?: string[];
 	/** code: the language, for the editor label and highlighting. */
 	language?: string;
 	/** code / long_answer: text the answer box starts with. */
@@ -214,7 +233,12 @@ export const WIDGET_STATUSES = ["open", "submitted", "graded", "superseded"] as 
 export type WidgetStatus = (typeof WIDGET_STATUSES)[number];
 
 /** The learner's answers: per question id (a question or exercise widget uses its question id, "answer" for an exercise).
- *  multiple_choice: the choice index as a string; multi_select: indexes joined with ","; others: the text. */
+ *  multiple_choice: the choice index as a string; multi_select: indexes joined with ",";
+ *  match: one entry per item, in item order, joined with ",": the item's choice index, or "" for an item left unplaced
+ *  ("2,0,,3"); no item placed at all is "";
+ *  order: the item indexes in the learner's sequence, joined with ",", each at most once ("2,0,3,1"); a prefix when not
+ *  every item is placed yet ("2,0"); none placed is "";
+ *  others: the text. Any format may also be DONT_KNOW. */
 export type Answers = Record<string, string>;
 
 /** The answer a learner submits with the widget's "I don't know" option, for any question format. */

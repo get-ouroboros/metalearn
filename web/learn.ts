@@ -2,6 +2,7 @@
 // a session's cwd to a workspace, answer encoding and drafts, scoring, the mapping from tool calls to widgets and the
 // placement of a widget element in the transcript, and the formatting of the skill map and the reference list.
 
+import { choiceLetter, decodeMatch, decodeMulti, decodeOrder, encodeMatch, encodeMulti, encodeOrder } from "../src/answers.ts";
 import {
 	type Answers,
 	DONT_KNOW,
@@ -65,6 +66,9 @@ export const isLobby = (cwd: string | undefined, root: string | undefined) => !!
 
 // --- widgets: questions, answers, drafts, scores ---
 
+// The answer wire format lives in src/answers.ts, shared with the server; the page imports it from here.
+export { choiceLetter, decodeMatch, decodeMulti, decodeOrder, encodeMatch, encodeMulti, encodeOrder };
+
 /** The questions a widget asks, in order. An exercise is one question keyed "answer". */
 export function widgetQuestions(w: Pick<Widget, "payload">): QuestionSpec[] {
 	const p = w.payload;
@@ -76,42 +80,79 @@ export function widgetQuestions(w: Pick<Widget, "payload">): QuestionSpec[] {
 /** The key under which a widget's answer is stored: the question's id (an exercise's is "answer"). */
 export const answerKey = (q: QuestionSpec) => q.id;
 
-/** multi_select answers: the chosen indexes, ascending, joined with ",". */
-export const encodeMulti = (indexes: Iterable<number>) => [...new Set(indexes)].toSorted((a, b) => a - b).join(",");
-
-/** The indexes in a multi_select answer. */
-export function decodeMulti(value: string | undefined): number[] {
-	if (!value || value === DONT_KNOW) return [];
-	return [...new Set(value.split(",").map((x) => Number.parseInt(x, 10)).filter((n) => Number.isInteger(n) && n >= 0))].toSorted((a, b) => a - b);
+/** How many of a match or order question's items the value places (0 for other formats and for DONT_KNOW). */
+function placedCount(q: Pick<QuestionSpec, "format" | "items" | "choices">, value: string | undefined): number {
+	const n = q.items?.length ?? 0;
+	if (q.format === "match") return decodeMatch(value, n, q.choices?.length).filter((c) => c !== undefined).length;
+	if (q.format === "order") return decodeOrder(value, n).length;
+	return 0;
 }
 
-/** A choice letter: 0 -> A. */
-export const choiceLetter = (index: number) => String.fromCharCode(65 + index);
+/** Whether a match or order answer is begun but not complete: it is still sent, but counts as unfinished. */
+function isPartial(q: Pick<QuestionSpec, "format" | "items" | "choices">, value: string | undefined): boolean {
+	if (value === undefined || value === DONT_KNOW) return false;
+	const placed = placedCount(q, value);
+	return placed > 0 && placed < (q.items?.length ?? 0);
+}
 
-/** Whether the learner has answered: a choice picked, or text that differs from the starter and is not blank. */
-export function isAnswered(q: Pick<QuestionSpec, "format" | "starter">, value: string | undefined): boolean {
+/** "2 of 4 placed", or "Place every item to submit." when none is. */
+function placementHint(q: Pick<QuestionSpec, "format" | "items" | "choices">, value: string | undefined): string {
+	const total = q.items?.length ?? 0;
+	const placed = value === DONT_KNOW ? 0 : placedCount(q, value);
+	if (placed >= total) return "";
+	return placed ? `${placed} of ${total} placed` : q.format === "order" ? "Put every item in order to submit." : "Place every item to submit.";
+}
+
+/** Whether the learner has answered: a choice picked, every item placed, or text that differs from the starter and is not blank. */
+export function isAnswered(q: Pick<QuestionSpec, "format" | "starter"> & Partial<Pick<QuestionSpec, "items" | "choices">>, value: string | undefined): boolean {
 	if (value === undefined) return false;
 	if (value === DONT_KNOW) return true;
 	if (q.format === "multiple_choice" || q.format === "multi_select") return value.trim() !== "";
+	if (q.format === "match" || q.format === "order") {
+		const n = q.items?.length ?? 0;
+		return n > 0 && placedCount({ format: q.format, items: q.items, choices: q.choices }, value) === n;
+	}
 	const text = value.trim();
 	return text !== "" && text !== (q.starter ?? "").trim();
 }
 
-/** How many of the questions are answered, and which are blank. */
+/** How many of the questions are answered, which are blank or unfinished, and how many of those are partly placed. */
 export function answerProgress(questions: readonly QuestionSpec[], answers: Answers) {
 	const blank = questions.filter((q) => !isAnswered(q, answers[answerKey(q)]));
-	return { answered: questions.length - blank.length, total: questions.length, blank };
+	const unfinished = blank.filter((q) => isPartial(q, answers[answerKey(q)])).length;
+	return { answered: questions.length - blank.length, total: questions.length, blank, unfinished };
 }
 
 /** "3 of 8 answered". */
-export const progressLine = (answered: number, total: number) => `${answered} of ${total} answered`;
+const progressLine = (answered: number, total: number) => `${answered} of ${total} answered`;
 
-/** The answers to send: every question's key, a blank one as "". */
+/** The status line under a widget: an exam's "3 of 5 answered" (", 1 unfinished"); a single question's placement hint, or "" once answered. */
+export function progressText(kind: Widget["payload"]["kind"], questions: readonly QuestionSpec[], values: Answers): string {
+	const { answered, total, unfinished } = answerProgress(questions, values);
+	if (kind === "exam") return unfinished ? `${progressLine(answered, total)}, ${unfinished} unfinished` : progressLine(answered, total);
+	const q = questions[0]!;
+	if (answered) return "";
+	return q.format === "match" || q.format === "order" ? placementHint(q, values[answerKey(q)]) : "Write your answer to submit.";
+}
+
+/** What to tell the learner who submits a single question that is still blank. */
+export const blankMessage = (q: Pick<QuestionSpec, "format">) =>
+	q.format === "match" ? "Place every item first." : q.format === "order" ? "Put every item in order first." : "Write your answer first.";
+
+/**
+ * The answers to send: every question's key. "I don't know" stays as it is; a match or order answer is always re-encoded
+ * from what it places, so a stale or hand-edited draft sends only what the server accepts ("" when nothing is placed);
+ * any other blank answer is "".
+ */
 export function buildAnswers(questions: readonly QuestionSpec[], values: Answers): Answers {
 	const out: Answers = {};
 	for (const q of questions) {
 		const v = values[answerKey(q)] ?? "";
-		out[answerKey(q)] = isAnswered(q, v) ? v : "";
+		const n = q.items?.length ?? 0;
+		if (v === DONT_KNOW) out[answerKey(q)] = v;
+		else if (q.format === "match") out[answerKey(q)] = encodeMatch(decodeMatch(v, n, q.choices?.length));
+		else if (q.format === "order") out[answerKey(q)] = encodeOrder(decodeOrder(v, n));
+		else out[answerKey(q)] = isAnswered(q, v) ? v : "";
 	}
 	return out;
 }

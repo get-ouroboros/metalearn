@@ -65,6 +65,62 @@ fieldset.question > legend + * { clear: both; }
 .choiceText { min-width: 0; font: 400 15px/1.5 var(--serif); overflow-wrap: anywhere; }
 .choiceText > p { margin: 0; }
 
+/* match: a row per item, its categories as segmented radio chips */
+.match { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); overflow: hidden; }
+.matchRow { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 12px; }
+.matchRow + .matchRow { border-top: 1px solid var(--line); }
+.matchItem { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
+.matchNum { flex: none; min-width: 1.4em; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.matchChips { display: flex; flex-wrap: wrap; gap: 6px; margin-left: calc(1.4em + 10px); }
+.opt {
+	display: inline-flex; align-items: baseline; gap: 6px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
+	background: var(--bg); transition: border-color 0.15s, background-color 0.15s;
+}
+.opt:hover { border-color: var(--line-strong); }
+.opt:has(input:checked) { border-color: var(--clay); background: color-mix(in srgb, var(--clay) 16%, var(--bg)); }
+.opt:has(input:checked) .letter { color: var(--text); }
+.opt:has(input:focus-visible) { outline: 2px solid var(--clay); outline-offset: 2px; }
+.opt:has(input:disabled) { cursor: default; opacity: 0.6; }
+.opt .letter { width: auto; }
+.optInput { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+.opt { position: relative; }
+
+/* order: items as toggle buttons that take the next step number */
+.order { display: flex; flex-direction: column; gap: 8px; }
+.orderBar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.orderHint { font-size: 13px; color: var(--muted); }
+.reset {
+	padding: 3px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); color: var(--text-soft); font: 500 12.5px/1.4 var(--sans); cursor: pointer;
+}
+.reset:hover:not(:disabled) { color: var(--text); border-color: var(--text-soft); }
+.reset:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; }
+.reset:disabled { opacity: 0.6; cursor: default; }
+.orderList { display: flex; flex-direction: column; gap: 6px; }
+.step {
+	display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
+	background: var(--bg); color: inherit; text-align: left; font: inherit; transition: border-color 0.15s, background-color 0.15s;
+}
+.step { white-space: normal; }
+.step:hover:not(:disabled) { border-color: var(--line-strong); background: var(--sunken); }
+.step:active:not(:disabled) { transform: none; }
+.step[aria-pressed="true"], .step[aria-pressed="true"]:hover:not(:disabled) { border-color: var(--clay); background: color-mix(in srgb, var(--clay) 8%, var(--bg)); }
+.step:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; }
+.step:disabled { cursor: default; opacity: 0.6; }
+.badge {
+	flex: none; min-width: 24px; height: 24px; border-radius: 50%; display: inline-grid; place-items: center; font: 600 12.5px/1 var(--sans);
+	font-variant-numeric: tabular-nums; border: 1px dashed var(--line-strong); color: var(--muted);
+}
+.step[aria-pressed="true"] .badge, .matched > .badge { background: var(--clay); border: 1px solid var(--clay); color: var(--on-clay); }
+.matched { align-items: baseline; flex-wrap: wrap; }
+.matched > .badge { align-self: flex-start; }
+.matched > .choiceText { flex: 1 1 12em; }
+.matchAnswer { display: inline-flex; align-items: baseline; gap: 6px; flex: none; max-width: 100%; }
+.arrow { color: var(--muted); }
+.unplaced { margin-top: 6px; }
+@media (prefers-reduced-motion: reduce) {
+	.opt, .step { transition: none; }
+}
+
 /* text inputs */
 .input, .area {
 	width: 100%; max-width: 62ch; padding: 9px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--bg); color: var(--text);

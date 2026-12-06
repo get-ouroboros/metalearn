@@ -1,4 +1,4 @@
 {
   "extends": "../node_modules/@get-ouroboros/ouroboros-web/tsconfig.json",
-  "include": ["main.ts", "state.ts", "learn.ts", "parts.ts", "widgets.ts", "workspace.ts", "workspaces.ts", "../src/types.ts", "../node_modules/@get-ouroboros/ouroboros-web/src/env.d.ts"]
+  "include": ["main.ts", "state.ts", "learn.ts", "parts.ts", "widgets.ts", "workspace.ts", "workspaces.ts", "../src/types.ts", "../src/answers.ts", "../node_modules/@get-ouroboros/ouroboros-web/src/env.d.ts"]
 }

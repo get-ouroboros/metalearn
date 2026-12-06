@@ -59,6 +59,28 @@ test("\"I don't know\" reads differently from a blank, for a choice, a text ques
 	expect(formatSubmission(widget(3, ex), { answer: DONT_KNOW })).toContain("Reverse a list (code): (I don't know)");
 });
 
+const mk = (question: Partial<QuestionPayload["question"]>): QuestionPayload => ({
+	kind: "question",
+	check: "probe",
+	question: { id: "q1", prompt: "Sort these", format: "match", choices: ["Adversarial", "Accidental"], items: ["a disgruntled admin", "a software bug", "a regional outage"], subskillIds: ["s"], ...question },
+});
+
+test("match and order answers read one line per item, with partial, blank and don't-know forms", () => {
+	const match = (a: string | undefined) => formatSubmission(widget(1, mk({})), a === undefined ? {} : { q1: a });
+	expect(match("0,1,")).toContain("q1 (Sort these):\n1. a disgruntled admin → A. Adversarial\n2. a software bug → B. Accidental\n3. a regional outage → (not placed)");
+	expect(match("")).toContain("q1 (Sort these): (no answer)");
+	expect(match(undefined)).toContain("(no answer)");
+	expect(match(DONT_KNOW)).toContain("q1 (Sort these): (I don't know)");
+	expect(match(",,")).toContain("1. a disgruntled admin → (not placed)");
+	const long = "x".repeat(300);
+	expect(formatSubmission(widget(1, mk({ items: [long, "b"] })), { q1: "0," })).toContain(`1. ${"x".repeat(99)}… → A. Adversarial`);
+	const order = mk({ format: "order", choices: undefined, items: ["step c", "step a", "step b"] });
+	expect(formatSubmission(widget(2, order), { q1: "1,2,0" })).toContain("q1 (Sort these):\n1. step a\n2. step b\n3. step c");
+	expect(formatSubmission(widget(2, order), { q1: "1" })).toContain("1. step a\nNot placed: step c; step b");
+	expect(formatSubmission(widget(2, order), { q1: "" })).toContain("(no answer)");
+	expect(formatSubmission(widget(2, order), { q1: DONT_KNOW })).toContain("(I don't know)");
+});
+
 test("answers for unknown question ids are not dropped", () => {
 	expect(formatSubmission(widget(5, exam), { zzz: "stray" })).toContain("zzz (not a question of this widget): stray");
 });

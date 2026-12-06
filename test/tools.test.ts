@@ -224,3 +224,31 @@ test("set_focus and misconception tools", async () => {
 	expect((await s.call("misconception_resolve", { id: 1 })).isError).toBe(false);
 	expect((await s.call("workspace_status")).text).not.toContain("general confusion");
 });
+
+test("widget_get lays out match and order questions and the learner's answers", async () => {
+	const s = setup();
+	await toLearning(s);
+	const shown = await s.call("show_exam", exam("checkpoint", [
+		qa("m", ["eigen"], { format: "match", choices: ["Adversarial", "Accidental"], items: ["a bug", "an insider", "a typo"] }),
+		qa("o", ["vectors"], { format: "order", items: ["third", "first", "second"] }),
+	]));
+	expect(shown.isError).toBe(false);
+	const wid = s.store.listWidgets(s.id).at(-1)?.id ?? 0;
+	const before = (await s.call("widget_get", { widgetId: wid })).text;
+	expect(before).toContain("Categories:\n  A. Adversarial\n  B. Accidental\nItems:\n  1. a bug\n  2. an insider\n  3. a typo");
+	expect(before).toContain("Items (shown in this scrambled order):\n  1. third");
+	s.store.submitWidget(s.id, wid, { m: "1,0,", o: "1,2" });
+	const text = (await s.call("widget_get", { widgetId: wid })).text;
+	expect(text).toContain("Answer: 1. a bug → B. Accidental\n2. an insider → A. Adversarial\n3. a typo → (not placed)");
+	expect(text).toContain("Answer: 1. first\n2. second\nNot placed: third");
+});
+
+test("show_question takes items for match and refuses them elsewhere", async () => {
+	const s = setup();
+	await toLearning(s);
+	const ok = await s.call("show_question", { check: "probe", question: qa("m", ["eigen"], { format: "match", choices: ["A", "B"], items: ["x", "y"] }) });
+	expect(ok.isError).toBe(false);
+	const bad = await s.call("show_question", { check: "probe", question: qa("n", ["eigen"], { items: ["x", "y"] }) });
+	expect(bad.isError).toBe(true);
+	expect(bad.text).toContain("only match and order take items");
+});
