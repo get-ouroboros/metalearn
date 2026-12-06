@@ -80,6 +80,9 @@ export class SessionStores {
 export interface ResumeState {
 	/** The tutor's backend session to continue. */
 	sessionId?: string;
+	/** That session's cumulative cost in USD as of its last result: the baseline that makes the first resumed turn's cost
+	 *  known. Absent for a fork, whose cost is unknown. */
+	costUsd?: number;
 	/** The saved transcript the page shows as before. */
 	restore?: SavedHistory;
 	/** The model and effort the tutor ran with. */
@@ -101,9 +104,9 @@ export function tutorRole(config: TutorConfig, saved?: ResumeState["role"]): Rol
 	return { id: TUTOR, label: "Tutor", spec: useSaved ? saved.spec : config.spec, effort: (useSaved ? saved.effort : undefined) ?? config.effort };
 }
 
-/** The backend factory upstream's Session calls for the tutor and its side chats. `resumeSessionId` goes to the first
- *  tutor backend only. Other kinds are refused; the session declares kinds: ["claude"], so the model list never asks. */
-export function backendFactory(deps: SessionDeps, id: string, cwd: string, store: SessionStore, resumeSessionId?: string): BackendFactory {
+/** The backend factory upstream's Session calls for the tutor and its side chats. The resumed session (id and cost) goes to the first
+ *  tutor backend only; the tutor's cumulative cost is saved as it changes (a side chat's is not). Other kinds are refused; the session declares kinds: ["claude"], so the model list never asks. */
+export function backendFactory(deps: SessionDeps, id: string, cwd: string, store: SessionStore, resume?: Pick<ResumeState, "sessionId" | "costUsd">): BackendFactory {
 	const make = deps.createTutor ?? createTutorBackend;
 	// A workspace session's tutor runs in <workspace>/scratch (the sandbox makes its cwd writable), whatever the code
 	// mode, so the Claude transcript folder stays the same when flags change. The lobby keeps the session's cwd.
@@ -119,13 +122,15 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 		if (workspaceId) mkdirSync(backendCwd, { recursive: true });
 		const common = { ...o, cwd: backendCwd, workspaceId, store: deps.store, sessionId: id, onNotice: deps.onNotice };
 		if (side) return make({ ...common, side: true });
-		const resume = first ? resumeSessionId : undefined;
+		const resumed = first ? resume : undefined;
 		first = false;
 		return make({
 			...common,
 			yolo: deps.yolo,
 			code: deps.code,
-			resumeSessionId: resume,
+			resumeSessionId: resumed?.sessionId,
+			resumeCostUsd: resumed?.costUsd,
+			onSessionCost: (usd) => save(deps, () => store.setSessionCost(TUTOR, usd)),
 			onSessionId: (sid) => {
 				save(deps, () => store.setSessionId(TUTOR, sid));
 				// A workspace session that has a conversation is the one to reopen.
@@ -144,9 +149,9 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
  */
 export function buildSession(deps: SessionDeps, id: string, peers: () => string | undefined, cwd: string = deps.store.workspacesRoot, resume?: ResumeState): Session {
 	const role = tutorRole(deps.tutor, resume?.role);
-	const store = new SessionStore({ id, cwd, yolo: deps.yolo, roles: { [TUTOR]: { spec: role.spec, effort: role.effort, sessionId: resume?.sessionId } } }, deps.sessionsDir);
+	const store = new SessionStore({ id, cwd, yolo: deps.yolo, roles: { [TUTOR]: { spec: role.spec, effort: role.effort, sessionId: resume?.sessionId, costUsd: resume?.costUsd } } }, deps.sessionsDir);
 	const session = new Session({
-		create: backendFactory(deps, id, cwd, store, resume?.sessionId),
+		create: backendFactory(deps, id, cwd, store, resume),
 		parseSpec: parseModelSpec,
 		cwd,
 		roles: [role],
@@ -222,7 +227,7 @@ export function openWorkspace(deps: SessionDeps, sessions: Pick<SessionManager, 
 	if (last && !sessions.all().some((e) => e.id === last)) {
 		try {
 			const saved = savedFor(deps, last, workspaceId);
-			const resume: ResumeState = { sessionId: saved.roles[TUTOR]?.sessionId, restore: loadHistory(last, deps.sessionsDir), role: saved.roles[TUTOR] };
+			const resume: ResumeState = { sessionId: saved.roles[TUTOR]?.sessionId, costUsd: saved.roles[TUTOR]?.costUsd, restore: loadHistory(last, deps.sessionsDir), role: saved.roles[TUTOR] };
 			const entry = sessions.add(last, (sid, _peers, cwd) => buildSession(deps, sid, () => peerNote(sessions, sid), cwd, resume), dir);
 			return { sessionId: entry.id };
 		} catch (e) {

@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ClaudeBackend } from "@get-ouroboros/ouroboros-server";
+import { ClaudeBackend, loadSaved } from "@get-ouroboros/ouroboros-server";
 import { LearnStore } from "../src/db.ts";
 import { TUTOR } from "../src/defaults.ts";
 import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, createSessionManager, SessionStores, type SessionDeps, backendFactory } from "../src/session.ts";
@@ -127,6 +127,42 @@ test("openWorkspace: the saved last session is resumed with its conversation and
 	expect(tutors[0]!.opts.resumeSessionId).toBe("c-1");
 	expect(s2.history().some((e) => e.type === "user" && e.text === "teach me")).toBe(true);
 	expect(s2.title).toBe("A");
+});
+
+test("openWorkspace: the first resumed tutor backend gets the saved cost; its cost updates are saved; side chats get neither", async () => {
+	const first = setup();
+	const ws = first.store.createWorkspace({ name: "A" });
+	const { sessionId } = openWorkspace(first.deps, first.sessions, ws.id);
+	await first.sessions.get(sessionId).session.chat(TUTOR, "teach me");
+	first.tutors[0]!.opts.onSessionCost?.(1.25);
+	expect(first.tutors[0]!.opts.resumeCostUsd).toBeUndefined();
+	expect(loadSaved(sessionId, first.deps.sessionsDir, [TUTOR]).roles[TUTOR]?.costUsd).toBe(1.25);
+
+	const tutors: FakeTutor[] = [];
+	const deps: SessionDeps = { ...first.deps, stores: new SessionStores(), createTutor: (o) => (tutors.push(new FakeTutor(o)), tutors.at(-1)!) };
+	const sessions = createSessionManager(deps);
+	closers.push(() => sessions.closeAll());
+	openWorkspace(deps, sessions, ws.id);
+	expect(tutors[0]!.opts.resumeSessionId).toBe("c-1");
+	expect(tutors[0]!.opts.resumeCostUsd).toBe(1.25);
+	// The seeded cost survives the session's saves (an effort change saves the session without touching the cost), and a new cost replaces it.
+	await sessions.get(sessionId).session.setEffort(TUTOR, "high");
+	expect(loadSaved(sessionId, deps.sessionsDir, [TUTOR]).roles[TUTOR]?.effort).toBe("high");
+	expect(loadSaved(sessionId, deps.sessionsDir, [TUTOR]).roles[TUTOR]?.costUsd).toBe(1.25);
+	tutors[0]!.opts.onSessionCost?.(2);
+	expect(loadSaved(sessionId, deps.sessionsDir, [TUTOR]).roles[TUTOR]?.costUsd).toBe(2);
+
+	const ask = { askPermission: async () => true, askQuestion: async () => undefined };
+	const create = backendFactory(deps, "s9", deps.store.dirOf(ws.id), deps.stores.get(sessionId)!, { sessionId: "c-9", costUsd: 3 });
+	create("claude", { role: TUTOR, model: "m", effort: "low", side: true, ...ask });
+	expect(tutors.at(-1)!.opts.resumeCostUsd).toBeUndefined();
+	expect(tutors.at(-1)!.opts.onSessionCost).toBeUndefined();
+	expect(tutors.at(-1)!.opts.resumeSessionId).toBeUndefined();
+	create("claude", { role: TUTOR, model: "m", effort: "low", ...ask });
+	expect(tutors.at(-1)!.opts.resumeCostUsd).toBe(3);
+	create("claude", { role: TUTOR, model: "m", effort: "low", ...ask });
+	expect(tutors.at(-1)!.opts.resumeCostUsd).toBeUndefined();
+	expect(tutors.at(-1)!.opts.onSessionCost).toBeTypeOf("function");
 });
 
 test("openWorkspace: a saved session that can't be loaded falls through to a new one", () => {
