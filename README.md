@@ -134,3 +134,7 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`: it tests, sets the vers
 | `web/` | Upstream's page plus the lobby card, the Workspace panel and the inline widgets |
 
 The page finds a widget's tool call through upstream internals: the transcript's `panes[role].tools` map and a `MutationObserver` on each pane log. Upstream has no extension point for rendering tool calls yet. A `setToolRenderer`-style hook in `@get-ouroboros/ouroboros-web` would make this robust.
+
+## License
+
+[Apache License 2.0](LICENSE). The teaching method in `src/prompts.ts` is adapted from Jane Street's socratic-tutor skill, under the MIT license in [third_party/socratic-tutor/LICENSE.md](third_party/socratic-tutor/LICENSE.md).

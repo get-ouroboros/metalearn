@@ -37,6 +37,7 @@ export default defineConfig({
 		footer: {
 			message:
 				'The teaching method is adapted from Jane Street\'s <a href="https://github.com/janestreet/agent_skills/tree/master/socratic-tutor">socratic-tutor</a> skill (MIT). Built on <a href="https://get-ouroboros.github.io/">ouroboros</a>.',
+			copyright: "Released under the Apache License 2.0.",
 		},
 	},
 });

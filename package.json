@@ -18,7 +18,7 @@
     "site:dev": "bun run --cwd site dev",
     "site:build": "bun run --cwd site build"
   },
-  "license": "ISC",
+  "license": "Apache-2.0",
   "bin": {
     "metalearn": "src/index.ts"
   },
