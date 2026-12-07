@@ -1,8 +1,8 @@
 // Sets the version in package.json: `bun scripts/set-version.ts 1.2.3`.
 
 const version = Bun.argv[2];
-if (!version || !/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(version)) {
-	console.error("usage: bun scripts/set-version.ts <x.y.z>");
+if (!version || !/^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/.test(version)) {
+	console.error("usage: bun scripts/set-version.ts <x.y.z[-prerelease]>");
 	process.exit(2);
 }
 
