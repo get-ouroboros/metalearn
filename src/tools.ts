@@ -253,6 +253,14 @@ const toSpec = (q: z.infer<typeof examQuestion> & { suggestions?: string[] }): Q
 const SHOWN = (id: number) =>
 	`${widgetMarker(id)} Widget ${id} is now on the learner's screen. End your turn now: do not repeat the question, add hints or say anything more about it. The learner's answers arrive as their next message; then grade them with the grade tool.`;
 
+/** Ends a grade reply in the learning loop. The API turns prose the tutor writes before its next tool call into a
+ *  narration block, which ouroboros emits as thinking and the page hides, so explanations have to travel in the widget. */
+const GRADED_NEXT =
+	"The learner sees your feedback under their answer. Anything more you want them to read (an explanation, a worked example, a table, a hook) goes in the `intro` of the next widget: prose you write before a tool call never reaches them.";
+/** Ends the grade reply of a final exam: no next widget, the course completes or goes back to learning. */
+const GRADED_FINAL =
+	"If the learner passed, set_phase complete; if not, set_phase learning and lower the levels of what was missed. Then end the turn with your summary for the learner (their weakest areas, or what failed): text after your last tool call is shown in full.";
+
 /** The tool definitions for one workspace; createLearnServer filters them to a tool list. */
 /** `answerKeys: false` (side chats) leaves the answer key out of widget_get, so a side question cannot reveal it. */
 export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; answerKeys?: boolean } = {}): SdkMcpToolDefinition<any>[] {
@@ -381,6 +389,8 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 				const ev = evidenceNote(store, workspaceId, [...tested.values()].flat());
 				if (ev && phase !== "placement") lines.push("", "Evidence now standing toward the next level:", ev);
 				if (phase === "placement" && p.kind === "exam") lines.push("", "Now set the starting level of each subskill with set_level (at most 4), then set_phase learning.");
+				else if (p.kind === "exam" && p.purpose === "final") lines.push("", GRADED_FINAL);
+				else lines.push("", GRADED_NEXT);
 				return ok(lines.join("\n"));
 			}),
 			{ annotations: { title: "Grade a widget", ...WRITE } },

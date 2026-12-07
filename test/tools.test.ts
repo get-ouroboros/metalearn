@@ -47,6 +47,8 @@ async function toLearning(s: ReturnType<typeof setup>) {
 	s.store.submitWidget(s.id, wid, { q1: "a" });
 	const g = await s.call("grade", { widgetId: wid, grades: ["q1", "q2", "q3"].map((questionId) => ({ questionId, verdict: "partial", feedback: "close" })), summary: "ok" });
 	expect(g.isError).toBe(false);
+	expect(g.text).toContain("set_phase learning");
+	expect(g.text).not.toContain("`intro` of the next widget");
 	for (const sub of subs) expect((await s.call("set_level", { subskillId: sub.id, level: 1, reason: "placement" })).isError).toBe(false);
 	expect((await s.call("set_phase", { phase: "learning" })).isError).toBe(false);
 	return wid;
@@ -200,6 +202,8 @@ test("grade reports the recorded attempts and the evidence standing", async () =
 	expect(r.isError).toBe(false);
 	expect(r.text).toContain("1 correct");
 	expect(r.text).toContain("eigen (level 1): toward 2: 1 correct since its level last changed, 1 unprompted");
+	// In the learning loop the reply points the tutor at the next widget's intro for any explanation.
+	expect(r.text).toContain("goes in the `intro` of the next widget");
 	expect(s.store.attempts(s.id, { subskillId: "eigen", limit: 1 })[0]?.check).toBe("recall");
 	const again = await s.call("grade", { widgetId: wid, grades: [{ questionId: "r1", verdict: "correct", feedback: "yes" }] });
 	expect(again).toMatchObject({ isError: true });
@@ -225,7 +229,10 @@ test("a final exam through the tools moves the phase and completes the course", 
 	expect(s.store.workspace(s.id)?.phase).toBe("final");
 	const wid = s.store.listWidgets(s.id).at(-1)?.id ?? 0;
 	expect((await s.call("set_phase", { phase: "complete" })).text).toContain("Grade the latest final");
-	await s.call("grade", { widgetId: wid, grades: [{ questionId: "f1", verdict: "correct", feedback: "great" }], summary: "passed" });
+	const graded = await s.call("grade", { widgetId: wid, grades: [{ questionId: "f1", verdict: "correct", feedback: "great" }], summary: "passed" });
+	// A final exam has no next widget: the reply says to complete the course or go back to learning.
+	expect(graded.text).toContain("set_phase complete; if not, set_phase learning");
+	expect(graded.text).not.toContain("next widget");
 	expect((await s.call("set_phase", { phase: "complete" })).isError).toBe(false);
 	expect(s.store.workspace(s.id)?.phase).toBe("complete");
 });

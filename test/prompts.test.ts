@@ -89,6 +89,10 @@ test("the prompts carry the method", () => {
 	const p = tutorPrompt({ name: "Linear algebra", dir: "/x/y" });
 	expect(p).toContain("Linear algebra");
 	for (const w of ["show_exam", "grade", "record_attempt", "set_level", "workspace_status", "devil's advocate", "ONE widget", "never ask one in plain chat", "`match`", "`order`", "WebFetch", "edge_case", "teach_back"]) expect(p).toContain(w);
+	// Prose followed by a tool call never reaches the learner, so explanations go in a widget's intro.
+	expect(p).toContain("is hidden from them");
+	expect(p).toContain("goes in the `intro` of the widget you show next");
+	expect(PLACEMENT_REQUEST).toContain("In the exam's `instructions`");
 	expect(PLACEMENT_REQUEST).toContain("skill_map_save");
 	expect(PLACEMENT_REQUEST).toContain("show_exam");
 	expect(lobbyPrompt()).toContain("New workspace");
