@@ -6,8 +6,9 @@ import { redactEvent as r, redactHistory, redacting } from "../src/redact.ts";
 type Tool = Extract<AgentEvent, { type: "tool" }>;
 const tool = (name: string, over: Partial<Tool> = {}): Tool => ({ type: "tool", id: "c1", name, summary: "s", status: "started", ...over });
 
-test("reasoning, tool summaries, agent messages and subagent output are dropped", () => {
+test("reasoning, narration, tool summaries, agent messages and subagent output are dropped", () => {
 	expect(r({ type: "thinking", text: "it is 4" })).toBeUndefined();
+	expect(r({ type: "narration", text: "The answer is 4; showing the question" })).toBeUndefined();
 	expect(r({ type: "tool-summary", summary: "x", toolIds: [] })).toBeUndefined();
 	expect(r({ type: "agent-message", id: "a", to: "b", text: "x" })).toBeUndefined();
 	expect(r({ type: "image", mimeType: "image/png", data: "x", parentId: "p" })).toBeUndefined();
@@ -17,11 +18,6 @@ test("reasoning, tool summaries, agent messages and subagent output are dropped"
 	expect(r(img)).toEqual(img);
 	expect(r({ type: "text", text: "hi" })).toEqual({ type: "text", text: "hi" });
 	expect(r({ type: "notice", text: "n" })).toEqual({ type: "notice", text: "n" });
-});
-
-test("the tutor's own narration is shown, a subagent's is not", () => {
-	expect(r({ type: "narration", text: "Checking the answer" })).toEqual({ type: "narration", text: "Checking the answer" });
-	expect(r({ type: "narration", text: "x", parentId: "p" })).toBeUndefined();
 });
 
 test("a task keeps its state but not its command or output", () => {
@@ -98,14 +94,12 @@ test("redactHistory redacts the agent events of a saved list", () => {
 		{ type: "agent", role: "tutor", turn: 1, event: { type: "thinking", text: "secret" } },
 		{ type: "agent", role: "tutor", turn: 1, event: tool("Bash", { input: { command: "x" } }) },
 		{ type: "agent", role: "tutor", turn: 1, event: { type: "text", text: "hi" } },
-		{ type: "agent", role: "tutor", turn: 1, event: { type: "narration", text: "kept" } },
-		{ type: "agent", role: "tutor", turn: 1, event: { type: "narration", text: "dropped", parentId: "p" } },
+		{ type: "agent", role: "tutor", turn: 1, event: { type: "narration", text: "narrated" } },
 		{ type: "notice", text: "n" },
 	] as unknown as SessionEvent[];
 	const out = redactHistory(events);
-	expect(out).toHaveLength(4);
-	expect(JSON.stringify(out)).toContain("kept");
-	expect(JSON.stringify(out)).not.toContain("dropped");
+	expect(out).toHaveLength(3);
+	expect(JSON.stringify(out)).not.toContain("narrated");
 	expect(JSON.stringify(out)).not.toContain("secret");
 	expect(JSON.stringify(out)).not.toContain('"command"');
 });

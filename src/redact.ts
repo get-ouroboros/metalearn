@@ -1,9 +1,10 @@
 // What the page may see of the tutor's work. The learner reads the page, and the session history is replayed to it, so
 // anything the tutor's backend streams there is shown: its reasoning and its tool calls' inputs and outputs (answer
-// keys, computed answers) would give answers away. Only text, narration (the one-line summary of prose the tutor wrote
-// before a tool call; a subagent's is dropped, as is its text), widgets and notices get through. The learn tools' own
-// calls (grading, levels, notes, reading the workspace) are the tutor's bookkeeping, not part of the conversation, so
-// they do not show at all; the widget calls stay only as the anchors the page puts their cards after (and hides).
+// keys, computed answers) would give answers away. Only text, widgets and notices get through. Narration (the one-line
+// summary of prose the tutor wrote before a tool call) is dropped like thinking: the tutor puts what the learner should
+// read in a widget's intro, and nothing checks that such prose holds no answer. The learn tools' own calls (grading,
+// levels, notes, reading the workspace) are the tutor's bookkeeping, not part of the conversation, so they do not show
+// at all; the widget calls stay only as the anchors the page puts their cards after (and hides).
 // The messages the harness sends the tutor for the learner go hidden; saved transcripts that predate that are marked too.
 
 import type { AgentEvent, Backend, SessionEvent } from "@get-ouroboros/ouroboros-server";
@@ -56,12 +57,12 @@ function redactTool(e: ToolEvent): ToolEvent | undefined {
 export function redactEvent(e: AgentEvent): AgentEvent | undefined {
 	switch (e.type) {
 		case "thinking":
+		case "narration":
 		case "tool-summary":
 		case "agent-message":
 			return undefined;
 		case "image":
 		case "text":
-		case "narration":
 			return e.parentId ? undefined : e;
 		case "task": {
 			const { command: _c, summary: _s, output: _o, ...rest } = e;

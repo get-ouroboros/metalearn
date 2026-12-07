@@ -140,7 +140,7 @@ const introField = z
 	.string()
 	.optional()
 	.describe(
-		"Markdown shown above the question: the explanation, worked example, table or memory hook you want the learner to read before answering. Prose you write before this tool call reaches the learner only as a faint one-line summary, so put it here. On a closed-book check, do not teach what the question tests.",
+		"Markdown shown above the question: the explanation, worked example, table or memory hook you want the learner to read before answering. Prose you write before this tool call never reaches the learner, so put it here. On a closed-book check, do not teach what the question tests.",
 	);
 /** The payload part for a tutor's intro: only when it has text. */
 const introPart = (intro?: string): { intro?: string } => (intro?.trim() ? { intro: intro.trim() } : {});
@@ -266,10 +266,9 @@ const SHOWN = (id: number) =>
 	`${widgetMarker(id)} Widget ${id} is now on the learner's screen. End your turn now: do not repeat the question, add hints or say anything more about it. The learner's answers arrive as their next message; then grade them with the grade tool.`;
 
 /** Ends a grade reply in the learning loop. The API turns prose the tutor writes before its next tool call into a
- *  narration block, which the page shows only as a faint one-line summary, so explanations have to travel in the
- *  widget, and the prose must not hold anything the learner may not see. */
+ *  narration block, which redactEvent drops like thinking, so explanations have to travel in the widget. */
 const GRADED_NEXT =
-	"The learner sees your feedback under their answer. Anything more you want them to read (an explanation, a worked example, a table, a hook) goes in the `intro` of the next widget: prose you write before a tool call reaches them only as a faint one-line summary, so never put an answer or a closed-book hint in it.";
+	"The learner sees your feedback under their answer. Anything more you want them to read (an explanation, a worked example, a table, a hook) goes in the `intro` of the next widget: prose you write before a tool call never reaches them.";
 /** Ends the grade reply of a final exam: no next widget, the course completes or goes back to learning. */
 const GRADED_FINAL =
 	"If the learner passed, set_phase complete; if not, set_phase learning and lower the levels of what was missed. Then end the turn with your summary for the learner (their weakest areas, or what failed): text after your last tool call is shown in full.";
