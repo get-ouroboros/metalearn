@@ -12,10 +12,16 @@ test("reasoning, tool summaries, agent messages and subagent output are dropped"
 	expect(r({ type: "agent-message", id: "a", to: "b", text: "x" })).toBeUndefined();
 	expect(r({ type: "image", mimeType: "image/png", data: "x", parentId: "p" })).toBeUndefined();
 	expect(r({ type: "text", text: "x", parentId: "p" })).toBeUndefined();
+	expect(r({ type: "narration", text: "x", parentId: "p" })).toBeUndefined();
 	const img: AgentEvent = { type: "image", mimeType: "image/png", data: "x" };
 	expect(r(img)).toEqual(img);
 	expect(r({ type: "text", text: "hi" })).toEqual({ type: "text", text: "hi" });
 	expect(r({ type: "notice", text: "n" })).toEqual({ type: "notice", text: "n" });
+});
+
+test("the tutor's own narration is shown, a subagent's is not", () => {
+	expect(r({ type: "narration", text: "Checking the answer" })).toEqual({ type: "narration", text: "Checking the answer" });
+	expect(r({ type: "narration", text: "x", parentId: "p" })).toBeUndefined();
 });
 
 test("a task keeps its state but not its command or output", () => {
@@ -92,10 +98,14 @@ test("redactHistory redacts the agent events of a saved list", () => {
 		{ type: "agent", role: "tutor", turn: 1, event: { type: "thinking", text: "secret" } },
 		{ type: "agent", role: "tutor", turn: 1, event: tool("Bash", { input: { command: "x" } }) },
 		{ type: "agent", role: "tutor", turn: 1, event: { type: "text", text: "hi" } },
+		{ type: "agent", role: "tutor", turn: 1, event: { type: "narration", text: "kept" } },
+		{ type: "agent", role: "tutor", turn: 1, event: { type: "narration", text: "dropped", parentId: "p" } },
 		{ type: "notice", text: "n" },
 	] as unknown as SessionEvent[];
 	const out = redactHistory(events);
-	expect(out).toHaveLength(3);
+	expect(out).toHaveLength(4);
+	expect(JSON.stringify(out)).toContain("kept");
+	expect(JSON.stringify(out)).not.toContain("dropped");
 	expect(JSON.stringify(out)).not.toContain("secret");
 	expect(JSON.stringify(out)).not.toContain('"command"');
 });
