@@ -10,7 +10,7 @@ You create a **learning workspace**, upload references (files, pasted notes, lin
 curl -fsSL https://get-ouroboros.github.io/metalearn/install.sh | sh
 ```
 
-This installs the `metalearn` executable to `~/.local/bin` (macOS on Apple Silicon). Set `METALEARN_VERSION` to install a specific release, or `METALEARN_INSTALL_DIR` to install somewhere else. The executable checks for new releases and installs them from the page (Settings, Updates); set `METALEARN_NO_UPDATE_CHECK=1` to turn the automatic checks off. Running the installer again also updates. You need a Claude Code login, or `ANTHROPIC_API_KEY`. Then run `metalearn --open`.
+This installs the `metalearn` executable to `~/.local/bin` (macOS on Apple Silicon, or Linux on x86_64 with glibc). Set `METALEARN_VERSION` to install a specific release, or `METALEARN_INSTALL_DIR` to install somewhere else. The executable checks for new releases and installs them from the page (Settings, Updates); set `METALEARN_NO_UPDATE_CHECK=1` to turn the automatic checks off. Running the installer again also updates. You need a Claude Code login, or `ANTHROPIC_API_KEY`. Then run `metalearn --open`.
 
 The website is at <https://get-ouroboros.github.io/metalearn/>.
 
@@ -120,7 +120,7 @@ bun run compile:linux-x64  # the same for Linux x86_64 (glibc), into dist/linux-
 bun run site:dev    # the website (site/), with hot reload
 ```
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`: it tests, sets the version from the tag, compiles and smoke-tests the executable, and publishes `metalearn-<tag>-darwin-arm64.tar.gz` (and its `.sha256`) as a GitHub release, which the installer downloads. Pushing changes under `site/` to `main` deploys the website, including `site/public/install.sh`, to GitHub Pages (`.github/workflows/pages.yml`).
+Pushing a `v*` tag runs `.github/workflows/release.yml`: it tests, sets the version from the tag, compiles and smoke-tests the executable on macOS (arm64) and Linux (x86_64), and publishes `metalearn-<tag>-darwin-arm64.tar.gz` and `metalearn-<tag>-linux-x64.tar.gz` (each with its `.sha256`) as one GitHub release, from which the installer and the in-page updater pick the build for their platform. Pushing changes under `site/` to `main` deploys the website, including `site/public/install.sh`, to GitHub Pages (`.github/workflows/pages.yml`).
 
 | Path | What |
 | --- | --- |

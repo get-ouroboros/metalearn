@@ -100,7 +100,7 @@ const features = [
 				</button>
 				<span class="sr" role="status" aria-live="polite">{{ copied ? "Copied to clipboard" : "" }}</span>
 			</div>
-			<p class="platform">macOS · Apple Silicon · needs a Claude Code login or ANTHROPIC_API_KEY</p>
+			<p class="platform">macOS (Apple Silicon) · Linux (x86_64) · needs a Claude Code login or ANTHROPIC_API_KEY</p>
 
 			<div class="actions">
 				<a class="btn primary" :href="withBase('/guide/getting-started')">Get started</a>

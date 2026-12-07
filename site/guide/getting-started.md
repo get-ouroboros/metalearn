@@ -4,7 +4,7 @@ metalearn is a Socratic learning harness with a local web UI, built on the [ouro
 
 ## Requirements
 
-- macOS on Apple Silicon (the only platform with prebuilt binaries)
+- macOS on Apple Silicon, or Linux on x86_64 with glibc (the platforms with prebuilt binaries)
 - A Claude Code login, or `ANTHROPIC_API_KEY` set
 
 ## Install
