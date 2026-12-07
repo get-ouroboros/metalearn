@@ -6,7 +6,7 @@
 // draws it), and answers come from widgets instead of free chat.
 
 import { answerLines } from "./answers.ts";
-import { type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, type QuestionSpec, type Widget, type WidgetPayload } from "./types.ts";
+import { type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, PLACEMENT_PREFIX, type QuestionSpec, SUBMISSION_PREFIX, type Widget, type WidgetPayload } from "./types.ts";
 
 /** What the tutor prompt may say about the workspace. */
 export interface TutorPromptInfo {
@@ -104,7 +104,7 @@ Rules:
 
 /** The message sent to the tutor when the learner presses Start placement. */
 export const PLACEMENT_REQUEST =
-	"I'm ready to start. Begin the placement.\n\n" +
+	`${PLACEMENT_PREFIX}\n\n` +
 	"1. Call `workspace_status` and read my goal, target and every reference (Read for files and notes, WebFetch for links; for a large PDF skim its structure first, then read page ranges). If there are no references, build the map from my goal and general knowledge, and tell me so.\n" +
 	"2. Break the topic into 4 to 10 subskills from the references and my goal (a two-level tree with `branch` for a broad topic; fewer for a narrow one) and save them with `skill_map_save`.\n" +
 	"3. Tell me in 2 or 3 sentences what the quiz is: a placement exam to see what I already know, where blanks and \"I don't know\" are fine, and nothing is taught until it is graded.\n" +
@@ -180,7 +180,7 @@ function describe(payload: WidgetPayload): string {
 /** The learner's chat message for a submitted widget: readable in the transcript and unambiguous for the model. */
 export function formatSubmission(widget: Widget, answers: Answers): string {
 	const { payload } = widget;
-	const lines = [`Submitted answers for widget #${widget.id} (${describe(payload)}${isClosedBook(payload) ? ", closed book" : ""}):`, ""];
+	const lines = [`${SUBMISSION_PREFIX}${widget.id} (${describe(payload)}${isClosedBook(payload) ? ", closed book" : ""}):`, ""];
 	if (payload.kind === "exam") {
 		for (const q of payload.questions) lines.push(questionBlock(q, answers[q.id]), "");
 	} else if (payload.kind === "question") {

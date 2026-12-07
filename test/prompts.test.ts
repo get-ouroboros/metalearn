@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { formatSubmission, lobbyPrompt, PLACEMENT_REQUEST, SIDE_APPEND, tutorPrompt } from "../src/prompts.ts";
-import { DONT_KNOW, type ExamPayload, QuestionPayload, type ExercisePayload, type Widget, type WidgetPayload } from "../src/types.ts";
+import { DONT_KNOW, type ExamPayload, isHarnessMessage, QuestionPayload, type ExercisePayload, type Widget, type WidgetPayload } from "../src/types.ts";
 
 const widget = (id: number, payload: WidgetPayload): Widget => ({ id, workspaceId: "w", payload, status: "submitted", createdAt: "2026-01-01T00:00:00Z" });
 
@@ -120,4 +120,12 @@ test("a closed-book widget is named in the submission and the prompt explains cl
 	expect(formatSubmission(widget(2, q), { q1: "1" })).toContain("widget #2 (question, check recall, closed book)");
 	expect(formatSubmission(widget(2, { ...q, closedBook: undefined }), { q1: "1" })).not.toContain("closed book");
 	expect(tutorPrompt()).toContain("closed_book");
+});
+
+test("the harness's own chat messages are recognised, a learner's own text is not", () => {
+	expect(isHarnessMessage(PLACEMENT_REQUEST)).toBe(true);
+	expect(isHarnessMessage(formatSubmission(widget(3, exam), { q1: "2x" }))).toBe(true);
+	expect(isHarnessMessage(`\n  ${PLACEMENT_REQUEST}`)).toBe(true);
+	expect(isHarnessMessage("Submitted my homework")).toBe(false);
+	expect(isHarnessMessage("hi")).toBe(false);
 });

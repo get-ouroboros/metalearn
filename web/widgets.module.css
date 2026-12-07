@@ -4,6 +4,8 @@
 
 /* The raw tool row (or the group holding only such rows) is replaced by the card. */
 [data-metalearn-widget] { display: none; }
+/* A message the harness sent to the tutor for the learner (widgets.ts marks it): the cards show it instead. */
+[data-metalearn-harness-message] { display: none !important; }
 /* Closed book: the earlier conversation is hidden (widgets.ts sets the attribute), with a notice where it was. */
 [data-metalearn-closed-book-hidden] { display: none !important; }
 .closedNotice {
