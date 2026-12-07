@@ -1,7 +1,7 @@
 # CLI options
 
 ```sh
-metalearn [options]
+metalearn [rc|remote-control] [options]
 ```
 
 | Flag | Meaning |
@@ -13,9 +13,10 @@ metalearn [options]
 | `--no-run-code` | The tutor cannot run code (no shell, no file writes), and terminal exercises are off |
 | `--no-sandbox` | The tutor runs code without the OS sandbox; only permission prompts guard it |
 | `--open` | Open the browser at startup |
+| `--remote` | Also serve the page to your tailnet over HTTPS via Tailscale, for a phone; prints the Phone URL and a QR code. `rc` and `remote-control` as the first argument mean the same. See [Remote access](./remote-access) |
 | `-v`, `--version` | Print the version and exit |
 | `-h`, `--help` | Print the usage and exit |
 
-The server binds to `127.0.0.1` and prints a URL with an access token. In the terminal, `b` opens it in your browser, `c` copies the URL and Ctrl+C quits.
+The server binds to `127.0.0.1` and prints a URL with an access token. In the terminal, `b` opens it in your browser, `c` copies the URL and `r` turns on remote control, Ctrl+C quits.
 
 `$METALEARN_HOME` (default `~/.metalearn`) holds the data; see [Storage & privacy](./storage).

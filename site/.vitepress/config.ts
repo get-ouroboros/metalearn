@@ -23,6 +23,7 @@ export default defineConfig({
 						{ text: "How it works", link: "/guide/how-it-works" },
 						{ text: "Running code & terminal exercises", link: "/guide/running-code" },
 						{ text: "CLI options", link: "/guide/cli" },
+						{ text: "Remote access", link: "/guide/remote-access" },
 						{ text: "Storage & privacy", link: "/guide/storage" },
 					],
 				},

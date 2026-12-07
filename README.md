@@ -48,9 +48,19 @@ Type `/restart` in the chat to pick up code changes: from source it rebuilds the
 | `--no-run-code` | The tutor cannot run code (no shell, no file writes), and terminal exercises are off |
 | `--no-sandbox` | The tutor runs code without the OS sandbox; only permission prompts guard it |
 | `--open` | Open the browser at startup |
+| `--remote` | Also serve the page to your tailnet over HTTPS via Tailscale, with a Phone URL and QR code (`rc` and `remote-control` mean the same) |
 | `-v`, `--version` | Print the version and exit |
 
 `$METALEARN_HOME` (default `~/.metalearn`) holds the database, the workspaces, the saved sessions, the settings and `feedback.jsonl`.
+
+## Remote access
+
+`metalearn --remote` (or `metalearn rc`, `metalearn remote-control`) also serves the page to your tailnet over HTTPS through `tailscale serve`, so you can use it from a phone. It prints a Phone URL (`https://<machine>.<tailnet>.ts.net:<port>/?token=...`, on the same port as the local server) and a QR code. Without the flag, press `r` in the terminal or send `/rc` (or `/remote-control`) in the chat to turn it on while metalearn runs. A `/restart` or an installed update keeps it on.
+
+- Needs Tailscale on this computer and on the phone, signed in to the same tailnet, with MagicDNS and HTTPS certificates enabled for the tailnet (the admin console's DNS page). The first load may take a few seconds while Tailscale issues the certificate.
+- Anyone in your tailnet who has the URL can use metalearn, exactly as you can. The shell of a terminal exercise is not sandboxed and runs as you, so this exposes it to whoever has the URL.
+- There is no way to turn it off from the page. Quit metalearn (the proxy stops with it), or start it again without `--remote`.
+- The proxy stops when metalearn quits. If metalearn is killed with SIGKILL, `tailscale serve` may keep running: check `tailscale serve status` and remove it with `tailscale serve --https=<port> off`. metalearn never runs `tailscale funnel` or `tailscale serve reset`.
 
 ## The flow
 
