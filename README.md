@@ -116,6 +116,7 @@ bun run typecheck   # server and page
 bun run lint
 bun run build       # the page, into web/dist
 bun run compile     # the single-file executable, into dist/metalearn (macOS arm64)
+bun run compile:linux-x64  # the same for Linux x86_64 (glibc), into dist/linux-x64/metalearn
 bun run site:dev    # the website (site/), with hot reload
 ```
 
