@@ -1,0 +1,90 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: read
+
+jobs:
+  release:
+    runs-on: macos-latest # arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - run: bun install --frozen-lockfile
+        env:
+          # bunfig.toml reads $GITHUB_TOKEN for the @get-ouroboros scope on npm.pkg.github.com. Set PACKAGES_TOKEN
+          # (read:packages) if GITHUB_TOKEN has no access to those packages.
+          GITHUB_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun run test
+
+      - name: Set the version from the tag
+        if: github.ref_type == 'tag'
+        run: |
+          bun run version:set "${GITHUB_REF_NAME#v}"
+          v="$(bun -e 'console.log(require("./package.json").version)')"
+          [[ "$v" == "${GITHUB_REF_NAME#v}" ]] || { echo "package.json is $v, tag is $GITHUB_REF_NAME"; exit 1; }
+
+      - name: Build and compile
+        run: bun run compile # vite build + bun build --compile --minify --target=bun-darwin-arm64
+
+      - name: Ad-hoc codesign
+        run: codesign --sign - --force dist/metalearn
+
+      - name: Smoke test (outside the repo, so node_modules is unreachable)
+        run: |
+          tmp="$(mktemp -d)"
+          cp dist/metalearn "$tmp/"
+          cd "$tmp"
+          export METALEARN_HOME="$tmp/home"
+          ./metalearn --help
+          v="$(./metalearn --version)"
+          echo "$v"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            [[ "$v" == *"${GITHUB_REF_NAME#v}"* ]] || { echo "unexpected --version: $v"; exit 1; }
+          fi
+          ./metalearn --no-run-code --port 4391 > server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          # The page itself needs no token (only /ws and the file previews do).
+          for _ in $(seq 1 30); do curl -sf http://127.0.0.1:4391/ -o index.html && break; sleep 1; done
+          grep -q '<html' index.html || { cat server.log; exit 1; }
+          asset="$(grep -o '/assets/[^"]*\.js' index.html | head -1)"
+          curl -sf "http://127.0.0.1:4391$asset" -o /dev/null
+
+      - name: Package
+        id: pkg
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          [[ "$GITHUB_REF_TYPE" == "tag" ]] || tag="dev-${GITHUB_SHA::7}"
+          name="metalearn-${tag}-darwin-arm64.tar.gz"
+          tar -czf "$name" -C dist metalearn
+          shasum -a 256 "$name" > "$name.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: metalearn-darwin-arm64
+          path: |
+            ${{ steps.pkg.outputs.name }}
+            ${{ steps.pkg.outputs.name }}.sha256
+
+      - name: Publish GitHub release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            ${{ steps.pkg.outputs.name }}
+            ${{ steps.pkg.outputs.name }}.sha256
