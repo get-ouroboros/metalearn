@@ -20,7 +20,7 @@ import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
 import { panes } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import { storageKey } from "@get-ouroboros/ouroboros-web/src/store.ts";
 import type { ToolData } from "@get-ouroboros/ouroboros-web/src/transcript.ts";
-import { type Answers, DONT_KNOW, isClosedBook, isHarnessMessage, openClosedBook, type ExamPurpose, type Grade, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
+import { type Answers, DONT_KNOW, isClosedBook, isHarnessMessage, openClosedBook, type ExamPurpose, type Grade, type QuestionSpec, type Widget } from "../src/types.ts";
 import {
 	answerKey,
 	answerProgress,
@@ -109,13 +109,6 @@ function markdown(cls: string, text: string): HTMLElement {
 	const d = el("div", cls);
 	renderRich(d, text, { runnable: false });
 	return d;
-}
-
-function verdictChip(verdict: Verdict): HTMLElement {
-	const chip = el("span", s.chip);
-	chip.dataset.verdict = verdict;
-	chip.append(icon(verdict === "correct" ? "check" : verdict === "incorrect" ? "cross" : DASH_ICON), document.createTextNode(VERDICT_LABEL[verdict]));
-	return chip;
 }
 
 /** The question's prompt row: its number (when the widget has several) and the markdown prompt. */
@@ -585,12 +578,24 @@ function answerView(q: QuestionSpec, value: string | undefined): HTMLElement {
 	return box;
 }
 
+/** The tutor's mark under the answer: the verdict as an icon and a word (never colour alone), then the feedback. */
 function gradeView(grade: Grade): HTMLElement {
 	const g = el("div", s.grade);
-	g.dataset.verdict = grade.verdict;
-	g.append(verdictChip(grade.verdict));
-	if (grade.feedback) g.append(markdown(s.feedback, grade.feedback));
+	const stamp = g.appendChild(el("span", s.mark));
+	stamp.append(icon(grade.verdict === "correct" ? "check" : grade.verdict === "incorrect" ? "cross" : DASH_ICON));
+	const body = g.appendChild(el("div", s.gradeBody));
+	body.append(el("div", s.verdict, VERDICT_LABEL[grade.verdict]));
+	if (grade.feedback) body.append(markdown(s.feedback, grade.feedback));
 	return g;
+}
+
+/** One sheet per question: the learner's answer, and once graded the tutor's mark below it. */
+function responseView(q: QuestionSpec, value: string | undefined, grade: Grade | undefined): HTMLElement {
+	const sheet = el("div", s.response);
+	if (grade) sheet.dataset.verdict = grade.verdict;
+	sheet.append(answerView(q, value));
+	if (grade) sheet.append(gradeView(grade));
+	return sheet;
 }
 
 function renderReadOnly(w: Widget, status: Widget["status"]): HTMLElement {
@@ -611,9 +616,8 @@ function renderReadOnly(w: Widget, status: Widget["status"]): HTMLElement {
 		set.setAttribute("aria-label", p.kind === "exercise" ? "Your answer" : legendText(i, numbered));
 		if (p.kind !== "exercise") set.append(promptRow(q, i, numbered));
 		const body = set.appendChild(el("div", numbered ? s.indent : undefined));
-		if (status !== "superseded") body.append(answerView(q, w.answers?.[answerKey(q)]));
-		const grade = w.grades?.find((g) => g.questionId === answerKey(q));
-		if (grade && status === "graded") body.append(gradeView(grade));
+		const grade = status === "graded" ? w.grades?.find((g) => g.questionId === answerKey(q)) : undefined;
+		if (status !== "superseded") body.append(responseView(q, w.answers?.[answerKey(q)], grade));
 	});
 	if (status === "submitted") {
 		const wait = root.appendChild(el("div", s.waiting));
