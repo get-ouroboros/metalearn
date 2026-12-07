@@ -214,7 +214,12 @@ function renderProgress(snap: WorkspaceSnapshot) {
 	const children: HTMLElement[] = [];
 	const phase = el("div", s.card);
 	const top = phase.appendChild(el("div", s.row));
-	top.append(el("h3", s.h, "Where you are"), el("span", s.spacer), phaseBadge(w.phase));
+	top.append(el("h3", s.h, "Where you are"), el("span", s.spacer));
+	if (w.technical) {
+		const tag = top.appendChild(el("span", s.badge, "Technical preparation"));
+		tag.title = "Hands-on with a shell: the tutor may give you terminal exercises";
+	}
+	top.append(phaseBadge(w.phase));
 	phase.append(el("p", s.text, PHASE_INFO[w.phase]));
 	if (w.phase === "setup") {
 		phase.append(checklist(snap), startButton());

@@ -365,3 +365,61 @@ test("closedBookNotice names the kind and where the test is", () => {
 	expect(closedBookNotice("exercise", true)).toContain("this exercise");
 	expect(closedBookNotice("question", false)).toContain("another chat of this workspace");
 });
+
+// --- terminal exercises ---
+
+import { TERMINAL_TIMEOUT_MS, type TerminalEntry } from "../src/types.ts";
+import { caretOnEdge, commandProblem, cwdLabel, entryStatus, historyStep, isTerminalWidget, mergeEntries, stripAnsi, terminalReady } from "../web/learn.ts";
+
+const termEntry = (seq: number, over: Partial<TerminalEntry> = {}): TerminalEntry => ({ seq, command: `c${seq}`, output: "", exitCode: 0, cwd: ".", durationMs: 1, ranAt: "2026-01-01T00:00:00Z", ...over });
+
+test("cwdLabel names the scratch folder and paths under it", () => {
+	expect(cwdLabel(".")).toBe("scratch");
+	expect(cwdLabel(undefined)).toBe("scratch");
+	expect(cwdLabel("src/lib")).toBe("scratch/src/lib");
+	expect(cwdLabel("/etc")).toBe("/etc");
+});
+
+test("entryStatus: clean runs say nothing, failures and shell events do", () => {
+	expect(entryStatus(termEntry(1))).toEqual([]);
+	expect(entryStatus(termEntry(1, { exitCode: 2 }))).toEqual([{ kind: "error", text: "exit code 2" }]);
+	expect(entryStatus(termEntry(1, { exitCode: null, timedOut: true }))[0]!.text).toBe(`timed out after ${TERMINAL_TIMEOUT_MS / 1000} s; the shell was restarted`);
+	expect(entryStatus(termEntry(1, { exitCode: null, shellExited: true }))[0]!.text).toBe("the shell exited; the next command starts a new one");
+	expect(entryStatus(termEntry(1, { truncated: true }))).toEqual([{ kind: "info", text: "output truncated" }]);
+});
+
+test("mergeEntries unions by seq, later wins, oldest first", () => {
+	const merged = mergeEntries([termEntry(2), termEntry(1)], [termEntry(2, { output: "x" }), termEntry(3)]);
+	expect(merged.map((e) => e.seq)).toEqual([1, 2, 3]);
+	expect(merged[1]!.output).toBe("x");
+	expect(mergeEntries([termEntry(1)], undefined)).toHaveLength(1);
+});
+
+test("history navigation walks the commands and back to the draft", () => {
+	const cmds = ["ls", "pwd"];
+	expect(historyStep(cmds, 2, -1, "typing")).toEqual({ pos: 1, value: "pwd" });
+	expect(historyStep(cmds, 1, -1, "typing")).toEqual({ pos: 0, value: "ls" });
+	expect(historyStep(cmds, 0, -1, "typing")).toBeUndefined();
+	expect(historyStep(cmds, 1, 1, "typing")).toEqual({ pos: 2, value: "typing" });
+	expect(historyStep(cmds, 2, 1, "typing")).toBeUndefined();
+	expect(historyStep([], 0, -1, "")).toBeUndefined();
+});
+
+test("caretOnEdge only walks the history from the first or last line", () => {
+	expect(caretOnEdge("a\nb", 1, 1, -1)).toBe(true);
+	expect(caretOnEdge("a\nb", 3, 3, -1)).toBe(false);
+	expect(caretOnEdge("a\nb", 3, 3, 1)).toBe(true);
+	expect(caretOnEdge("a\nb", 0, 0, 1)).toBe(false);
+	expect(caretOnEdge("abc", 0, 2, -1)).toBe(false);
+});
+
+test("terminal helpers: problems, readiness, formats, ANSI", () => {
+	expect(commandProblem("ls")).toBeUndefined();
+	expect(commandProblem("x".repeat(5000))).toContain("too long");
+	expect(terminalReady(0, false)).toBe(false);
+	expect(terminalReady(1, false)).toBe(true);
+	expect(terminalReady(0, true)).toBe(true);
+	expect(stripAnsi("\u001b[31mred\u001b[0m ok")).toBe("red ok");
+	expect(isTerminalWidget({ payload: { kind: "exercise", format: "terminal" } } as never)).toBe(true);
+	expect(isTerminalWidget({ payload: { kind: "exercise", format: "code" } } as never)).toBe(false);
+});

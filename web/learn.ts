@@ -9,6 +9,7 @@ import {
 	type Attempt,
 	type Grade,
 	LEVEL_LABELS,
+	MAX_COMMAND_CHARS,
 	MAX_REFERENCE_BYTES,
 	MAX_REFERENCES,
 	type Level,
@@ -16,12 +17,15 @@ import {
 	type Phase,
 	type QuestionSpec,
 	type Subskill,
+	TERMINAL_TIMEOUT_MS,
+	type TerminalEntry,
 	type Verdict,
 	WIDGET_MARKER_RE,
 	type Widget,
 	type WidgetKind,
 	type WorkspaceSnapshot,
 	type WorkspaceSummary,
+	isTerminalExercise,
 } from "../src/types.ts";
 
 // --- workspaces and the session's cwd ---
@@ -259,7 +263,64 @@ export function closedBookNotice(kind: Widget["payload"]["kind"], here: boolean)
 }
 
 /** A one-line signature of what a widget shows, so an unchanged one is not re-rendered (and loses nothing typed). */
-export const widgetSignature = (w: Widget) => JSON.stringify([w.status, w.answers, w.grades, w.summary, w.payload]);
+// An open terminal exercise's log is left out: the page keeps it itself (a snapshot follows every command and must not
+// re-render the card under the learner's hands); once the card is read-only the log is part of what it shows.
+export const widgetSignature = (w: Widget) => JSON.stringify([w.status, w.answers, w.grades, w.summary, w.payload, w.status === "open" ? undefined : w.terminal]);
+
+// --- terminal exercises ---
+
+/** Whether the widget is a terminal exercise. */
+export const isTerminalWidget = (w: Pick<Widget, "payload">) => isTerminalExercise(w.payload);
+
+/** The shell's directory as the prompt shows it: "." is the scratch folder itself, other relative paths hang off it, absolute ones stand. */
+export function cwdLabel(cwd: string | undefined): string {
+	if (!cwd || cwd === "." || cwd === "./") return "scratch";
+	return cwd.startsWith("/") || cwd.startsWith("~") ? cwd : `scratch/${cwd.replace(/^\.\//, "")}`;
+}
+
+/** Terminal output without its colour and cursor escape sequences (the panel shows plain text). */
+export const stripAnsi = (text: string): string => text.replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, "g"), "");
+
+/** The log as the page holds it: the entries of both, by seq (the later wins), oldest first. */
+export function mergeEntries(current: readonly TerminalEntry[], incoming: readonly TerminalEntry[] | undefined): TerminalEntry[] {
+	const bySeq = new Map<number, TerminalEntry>();
+	for (const e of current) bySeq.set(e.seq, e);
+	for (const e of incoming ?? []) bySeq.set(e.seq, e);
+	return [...bySeq.values()].toSorted((a, b) => a.seq - b.seq);
+}
+
+/** The notes under an entry's output: a failure, a timeout, an exit of the shell, cut output. Empty for a clean run. */
+export function entryStatus(e: Pick<TerminalEntry, "exitCode" | "timedOut" | "shellExited" | "truncated">): { kind: "error" | "info"; text: string }[] {
+	const out: { kind: "error" | "info"; text: string }[] = [];
+	if (e.timedOut) out.push({ kind: "error", text: `timed out after ${Math.round(TERMINAL_TIMEOUT_MS / 1000)} s; the shell was restarted` });
+	else if (e.shellExited) out.push({ kind: "info", text: `${e.exitCode ? `exit code ${e.exitCode}; ` : ""}the shell exited; the next command starts a new one` });
+	else if (e.exitCode !== null && e.exitCode !== 0) out.push({ kind: "error", text: `exit code ${e.exitCode}` });
+	if (e.truncated) out.push({ kind: "info", text: "output truncated" });
+	return out;
+}
+
+/** What is wrong with a command before it is sent (undefined when nothing; a blank one is just not sent). */
+export const commandProblem = (command: string): string | undefined =>
+	command.length > MAX_COMMAND_CHARS ? `That command is too long (${command.length} of ${MAX_COMMAND_CHARS} characters).` : undefined;
+
+/** Whether Up (-1) or Down (1) should walk the history: the caret is a bare caret on the first (last) line. */
+export function caretOnEdge(value: string, start: number, end: number, dir: -1 | 1): boolean {
+	if (start !== end) return false;
+	return dir < 0 ? !value.slice(0, start).includes("\n") : !value.slice(end).includes("\n");
+}
+
+/**
+ * One step through the commands run so far. `pos` is where the input is (commands.length: the learner's own text,
+ * `draft`); returns the new position and text, or undefined when there is nowhere to go.
+ */
+export function historyStep(commands: readonly string[], pos: number, dir: -1 | 1, draft: string): { pos: number; value: string } | undefined {
+	const next = pos + dir;
+	if (next < 0 || next > commands.length || commands.length === 0) return undefined;
+	return { pos: next, value: next === commands.length ? draft : commands[next]! };
+}
+
+/** A terminal exercise can be submitted once the learner ran a command or wrote (or declined to write) a note. */
+export const terminalReady = (commandsRun: number, noteAnswered: boolean) => commandsRun > 0 || noteAnswered;
 
 // --- the skill map and the lists ---
 

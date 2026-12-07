@@ -113,6 +113,7 @@ export function initState() {
 	// Replies to requests: upstream settles the promise itself; these only keep the transcript from handling them.
 	onServerMessage("learn.opened", () => {});
 	onServerMessage("learn.ok", () => {});
+	onServerMessage("learn.ran", () => {});
 	onServerMessage<{ type: "sessions"; sessions: { id: string }[] }>("sessions", (m) => {
 		learn.sessions = m.sessions.map((s) => s.id);
 	});

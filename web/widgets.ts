@@ -20,13 +20,16 @@ import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
 import { panes } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import { storageKey } from "@get-ouroboros/ouroboros-web/src/store.ts";
 import type { ToolData } from "@get-ouroboros/ouroboros-web/src/transcript.ts";
-import { type Answers, DONT_KNOW, isClosedBook, openClosedBook, SUGGESTION_FORMATS, type ExamPurpose, type Grade, type QuestionSpec, type Widget } from "../src/types.ts";
+import { type Answers, DONT_KNOW, isClosedBook, openClosedBook, SUGGESTION_FORMATS, TERMINAL_TIMEOUT_MS, type ExamPurpose, type Grade, type QuestionSpec, type TerminalEntry, type Widget } from "../src/types.ts";
 import {
 	answerKey,
 	answerProgress,
 	blankMessage,
 	buildAnswers,
+	caretOnEdge,
 	choiceLetter,
+	commandProblem,
+	cwdLabel,
 	closedBookHideCount,
 	closedBookNotice,
 	decodeMatch,
@@ -36,12 +39,18 @@ import {
 	encodeMatch,
 	encodeMulti,
 	encodeOrder,
+	entryStatus,
+	historyStep,
+	isTerminalWidget,
 	matchWidget,
+	mergeEntries,
 	parseDraft,
 	planPlacement,
 	progressText,
 	pruneDraft,
 	scoreLine,
+	stripAnsi,
+	terminalReady,
 	topLevelOf,
 	VERDICT_LABEL,
 	widgetQuestions,
@@ -444,12 +453,224 @@ function questionInput(q: QuestionSpec, index: number, numbered: boolean, values
 	return set;
 }
 
+// --- terminal exercises ---
+
+/** What a terminal exercise keeps across re-renders of its card: the log, what is typed and the walk through the history. */
+interface TermState {
+	log: TerminalEntry[];
+	input: string;
+	/** Where the input is in the history: commands.length is the learner's own text (`draft`). */
+	pos: number;
+	draft: string;
+	running: boolean;
+	error: string;
+	/** Entries up to this seq are cleared from view (Ctrl+L); the log itself stays. */
+	clearedBefore: number;
+	/** Repaints the card's current terminal (replaced on each render). */
+	paint?: () => void;
+}
+const terminals = new Map<string, TermState>();
+
+function termState(w: Widget): TermState {
+	const key = `${w.workspaceId}:${w.id}`;
+	let st = terminals.get(key);
+	if (!st) terminals.set(key, (st = { log: [], input: "", pos: 0, draft: "", running: false, error: "", clearedBefore: 0 }));
+	// Not walking the history (at the learner's own text): stay there as entries arrive (a restored log, another tab's).
+	const atEnd = st.pos === st.log.length;
+	st.log = mergeEntries(st.log, w.terminal);
+	if (atEnd) st.pos = st.log.length;
+	return st;
+}
+
+const commandsOf = (st: TermState) => st.log.map((e) => e.command);
+const lastCwd = (log: readonly TerminalEntry[]) => log[log.length - 1]?.cwd ?? ".";
+
+/** One command and what it printed, as a terminal shows it; `before` is the directory it ran in. */
+function termEntryView(e: TerminalEntry, before: string): HTMLElement {
+	const box = el("div", s.termEntry);
+	const cmd = box.appendChild(el("div", s.termCmd));
+	cmd.append(el("span", s.termPrompt, `${cwdLabel(before)} $`), el("span", s.termText, e.command));
+	const output = stripAnsi(e.output).replace(/\n+$/, "");
+	if (output) box.append(el("pre", s.termOut, output));
+	for (const status of entryStatus(e)) {
+		const line = el("div", s.termStatus, status.text);
+		line.dataset.kind = status.kind;
+		box.append(line);
+	}
+	return box;
+}
+
+/** The log pane: shows `visible()` entries (each with the directory it ran in), appending new ones and rebuilding when the view was cleared. */
+function termLogPane(visible: () => TerminalEntry[], before: (e: TerminalEntry) => string, emptyText: string): { log: HTMLElement; paint: () => void } {
+	const log = el("div", s.termLog);
+	log.setAttribute("role", "log");
+	log.setAttribute("aria-live", "polite");
+	log.setAttribute("aria-label", "Terminal output");
+	log.tabIndex = 0;
+	let shown: TerminalEntry[] = [];
+	const hint = el("div", s.termHint, emptyText);
+	const paint = () => {
+		const items = visible();
+		const same = shown.length <= items.length && shown.every((e, i) => items[i]!.seq === e.seq);
+		if (!same) {
+			log.replaceChildren();
+			shown = [];
+		}
+		hint.remove();
+		const added = items.length > shown.length || !same;
+		for (let i = shown.length; i < items.length; i++) log.append(termEntryView(items[i]!, before(items[i]!)));
+		shown = items;
+		if (!items.length) log.append(hint);
+		if (added) log.scrollTop = log.scrollHeight;
+	};
+	return { log, paint };
+}
+
+/** The terminal of an open exercise: the log, the command line, and the notice and errors around them. */
+function terminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () => void): HTMLElement {
+	const root = el("div", s.termWrap);
+	const notice = root.appendChild(el("p", s.note, `Commands run for real on this computer, in this workspace's scratch folder, with your permissions. No interactive programs (editors, pagers, prompts). Each command stops after ${Math.round(TERMINAL_TIMEOUT_MS / 1000)} s.`));
+	notice.style.marginTop = "14px";
+	const panel = root.appendChild(el("div", s.term));
+	const { log, paint: paintLog } = termLogPane(
+		() => st.log.filter((e) => e.seq > st.clearedBefore),
+		(e) => st.log.find((x) => x.seq === e.seq - 1)?.cwd ?? ".",
+		"Type a command and press Enter.",
+	);
+	panel.append(log);
+	const row = panel.appendChild(el("div", s.termRow));
+	const prompt = row.appendChild(el("span", s.termPrompt));
+	prompt.setAttribute("aria-hidden", "true");
+	const area = row.appendChild(el("textarea", s.termInput));
+	area.rows = 1;
+	area.setAttribute("aria-label", "Command");
+	area.setAttribute("data-ml-term", "");
+	area.spellcheck = false;
+	area.autocapitalize = "off";
+	area.setAttribute("autocorrect", "off");
+	area.setAttribute("autocomplete", "off");
+	const running = row.appendChild(el("span", s.termRunning));
+	running.setAttribute("role", "status");
+	const error = root.appendChild(el("p", s.termError));
+	error.setAttribute("role", "alert");
+
+	const paint = () => {
+		paintLog();
+		prompt.textContent = `${cwdLabel(lastCwd(st.log))} $`;
+		if (area.value !== st.input) area.value = st.input;
+		area.toggleAttribute("data-busy", st.running);
+		area.disabled = st.running || !learn.online || entry.sending;
+		running.replaceChildren(...(st.running ? [spinner(), document.createTextNode("running…")] : []));
+		error.textContent = st.error;
+		autosize(area);
+		onChange();
+	};
+	st.paint = paint;
+
+	const run = async () => {
+		const command = st.input;
+		if (st.running || !command.trim()) return;
+		const problem = commandProblem(command);
+		if (problem) {
+			st.error = problem;
+			paint();
+			return;
+		}
+		const hadFocus = document.activeElement === area;
+		st.running = true;
+		st.error = "";
+		paint();
+		try {
+			const r = await ask<{ type: "learn.ran"; widgetId: number; entry: TerminalEntry }>(
+				{ type: "learn.run", workspaceId: w.workspaceId, widgetId: w.id, command },
+				{ timeoutMs: TERMINAL_TIMEOUT_MS + 20_000 },
+			);
+			st.log = mergeEntries(st.log, [r.entry]);
+			st.input = "";
+			st.draft = "";
+			st.pos = st.log.length;
+		} catch (e) {
+			st.error = e instanceof Error ? e.message : String(e);
+		}
+		st.running = false;
+		st.paint?.();
+		if (hadFocus) terminalInput(entry.root)?.focus({ preventScroll: true });
+	};
+
+	area.addEventListener("input", () => {
+		st.input = area.value;
+		st.pos = st.log.length;
+		st.draft = area.value;
+		if (st.error) {
+			st.error = "";
+			error.textContent = "";
+		}
+		autosize(area);
+	});
+	area.addEventListener("keydown", (e) => {
+		if (e.isComposing) return;
+		if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+			e.preventDefault();
+			void run();
+		} else if (e.key === "Enter" && e.altKey) {
+			e.preventDefault();
+			area.setRangeText("\n", area.selectionStart, area.selectionEnd, "end");
+			area.dispatchEvent(new Event("input", { bubbles: true }));
+		} else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+			const dir = e.key === "ArrowUp" ? -1 : 1;
+			if (!caretOnEdge(area.value, area.selectionStart, area.selectionEnd, dir)) return;
+			const commands = commandsOf(st);
+			const step = historyStep(commands, st.pos, dir, st.draft);
+			if (!step) return;
+			e.preventDefault();
+			if (st.pos === commands.length) st.draft = area.value;
+			st.pos = step.pos;
+			st.input = area.value = step.value;
+			area.setSelectionRange(area.value.length, area.value.length);
+			autosize(area);
+		} else if (e.key.toLowerCase() === "l" && e.ctrlKey && !e.metaKey && !e.altKey) {
+			e.preventDefault();
+			st.clearedBefore = st.log[st.log.length - 1]?.seq ?? 0;
+			paint();
+		}
+	});
+	panel.addEventListener("click", (e) => {
+		if (e.target === area || area.disabled) return;
+		// Selecting output to copy it must not steal the focus.
+		if (window.getSelection()?.toString()) return;
+		area.focus({ preventScroll: true });
+	});
+	paint();
+	queueMicrotask(() => {
+		log.scrollTop = log.scrollHeight;
+		autosize(area);
+	});
+	return root;
+}
+
+const terminalInput = (root: HTMLElement) => root.querySelector<HTMLTextAreaElement>("textarea[data-ml-term]");
+
+/** A terminal exercise's whole log, read-only. */
+function terminalReadOnly(log: readonly TerminalEntry[]): HTMLElement {
+	const wrap = el("div", s.termWrap);
+	const panel = wrap.appendChild(el("div", s.term));
+	const pane = termLogPane(
+		() => [...log],
+		(e) => log.find((x) => x.seq === e.seq - 1)?.cwd ?? ".",
+		"No commands were run.",
+	);
+	panel.append(pane.log);
+	pane.paint();
+	return wrap;
+}
+
 function renderOpen(entry: Entry, w: Widget): HTMLElement {
 	const p = w.payload;
 	const questions = widgetQuestions(w);
 	const numbered = p.kind === "exam";
 	const uid = `mlw${++counter}`;
 	const titleId = `${uid}-title`;
+	const term = isTerminalWidget(w) ? termState(w) : undefined;
 	const values: Answers = {};
 	for (const q of questions) {
 		const init = emptyValue(q);
@@ -487,6 +708,12 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 	const refresh = () => {
 		const answered = answerProgress(questions, values).answered;
 		const total = questions.length;
+		if (term) {
+			const ready = terminalReady(term.log.length, answered === total);
+			progress.textContent = ready ? `${term.log.length} ${term.log.length === 1 ? "command" : "commands"} run` : "Run a command or write a note to submit.";
+			submit.disabled = !ready || term.running || !learn.online || entry.sending;
+			return;
+		}
 		progress.textContent = progressText(p.kind, questions, values);
 		submit.dataset.blank = answered < total ? "1" : "";
 		if (p.kind !== "exam") submit.disabled = answered < total || !learn.online || entry.sending;
@@ -501,9 +728,12 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 		// The exercise's task is shown above; its answer box carries the task's own label.
 		const q = questions[0]!;
 		const box = el("div", s.questions);
+		if (term) form.append(terminalPanel(entry, w, term, refresh));
 		const set = el("fieldset", `${s.question} ${s.single}`);
-		set.append(el("legend", s.srOnly, "Your answer"));
-		set.append(textInput(q, "Your answer", values, changed));
+		// A terminal exercise's work is its log: the box is an optional note, one line that grows.
+		if (term) set.append(el("legend", s.noteLegend, "Note for the tutor (optional)"));
+		else set.append(el("legend", s.srOnly, "Your answer"));
+		set.append(textInput(term ? { ...q, format: "short_answer" } : q, term ? "Note for the tutor (optional)" : "Your answer", values, changed));
 		addDontKnow(q, set, values, changed);
 		box.append(set);
 		form.append(box);
@@ -532,11 +762,18 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 async function send(entry: Entry, w: Widget, questions: QuestionSpec[], values: Answers, error: HTMLElement) {
 	if (entry.sending) return;
 	const { blank } = answerProgress(questions, values);
-	if (blank.length && w.payload.kind !== "exam") {
+	const term = isTerminalWidget(w) ? termState(w) : undefined;
+	if (term) {
+		if (term.running) return;
+		if (!terminalReady(term.log.length, blank.length === 0)) {
+			error.textContent = "Run a command or write a note first.";
+			return;
+		}
+	} else if (blank.length && w.payload.kind !== "exam") {
 		error.textContent = blankMessage(blank[0]!);
 		return;
 	}
-	if (blank.length) {
+	if (blank.length && !term) {
 		const n = blank.length;
 		const ok = await confirmDialog({
 			title: "Submit with unfinished answers?",
@@ -574,7 +811,7 @@ async function send(entry: Entry, w: Widget, questions: QuestionSpec[], values: 
 /** Disables the inputs while offline or sending, and enables them again after. */
 function lock(entry: Entry) {
 	const locked = !learn.online || entry.sending;
-	for (const c of entry.root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>("input, textarea, button")) c.disabled = locked || c.hasAttribute("data-dk");
+	for (const c of entry.root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>("input, textarea, button")) c.disabled = locked || c.hasAttribute("data-dk") || c.hasAttribute("data-busy");
 	(entry.root.querySelector("form") as (HTMLFormElement & { refresh?: () => void }) | null)?.refresh?.();
 	const submit = entry.root.querySelector<HTMLButtonElement>("button[data-primary]");
 	if (submit) submit.textContent = entry.sending ? "Sending\u2026" : (submit.dataset.label ?? "Submit");
@@ -583,16 +820,16 @@ function lock(entry: Entry) {
 
 // --- read-only widgets: submitted, graded, superseded ---
 
-function answerView(q: QuestionSpec, value: string | undefined): HTMLElement {
+function answerView(q: QuestionSpec, value: string | undefined, note = false): HTMLElement {
 	const box = el("div", s.answer);
-	box.append(el("div", s.answerLabel, "Your answer"));
+	box.append(el("div", s.answerLabel, note ? "Your note to the tutor" : "Your answer"));
 	if (value === DONT_KNOW) {
 		box.append(el("p", `${s.answerText} ${s.blank}`, "I don't know"));
 		return box;
 	}
 	const empty = value === undefined || value.trim() === "";
 	if (empty) {
-		box.append(el("p", `${s.answerText} ${s.blank}`, "Left blank"));
+		box.append(el("p", `${s.answerText} ${s.blank}`, note ? "No note" : "Left blank"));
 		return box;
 	}
 	if (q.format === "multiple_choice" || q.format === "multi_select") {
@@ -653,10 +890,10 @@ function gradeView(grade: Grade): HTMLElement {
 }
 
 /** One sheet per question: the learner's answer, and once graded the tutor's mark below it. */
-function responseView(q: QuestionSpec, value: string | undefined, grade: Grade | undefined): HTMLElement {
+function responseView(q: QuestionSpec, value: string | undefined, grade: Grade | undefined, note = false): HTMLElement {
 	const sheet = el("div", s.response);
 	if (grade) sheet.dataset.verdict = grade.verdict;
-	sheet.append(answerView(q, value));
+	sheet.append(answerView(q, value, note));
 	if (grade) sheet.append(gradeView(grade));
 	return sheet;
 }
@@ -673,6 +910,8 @@ function renderReadOnly(w: Widget, status: Widget["status"]): HTMLElement {
 	if (p.kind === "exam" && p.instructions) root.append(markdown(s.instructions, p.instructions));
 	if ((p.kind === "question" || p.kind === "exercise") && p.intro) root.append(markdown(s.instructions, p.intro));
 	if (p.kind === "exercise") root.append(markdown(s.instructions, p.task));
+	const terminal = isTerminalWidget(w);
+	if (terminal) root.append(terminalReadOnly(mergeEntries(terminals.get(`${w.workspaceId}:${w.id}`)?.log ?? [], w.terminal)));
 	const list = root.appendChild(el("div", `${s.questions}${p.kind === "exam" ? "" : ` ${s.single}`}`));
 	questions.forEach((q, i) => {
 		const set = list.appendChild(el("div", s.question));
@@ -681,7 +920,7 @@ function renderReadOnly(w: Widget, status: Widget["status"]): HTMLElement {
 		if (p.kind !== "exercise") set.append(promptRow(q, i, numbered));
 		const body = set.appendChild(el("div", numbered ? s.indent : undefined));
 		const grade = status === "graded" ? w.grades?.find((g) => g.questionId === answerKey(q)) : undefined;
-		if (status !== "superseded") body.append(responseView(q, w.answers?.[answerKey(q)], grade));
+		if (status !== "superseded") body.append(responseView(q, w.answers?.[answerKey(q)], grade, terminal));
 	});
 	if (status === "submitted") {
 		const wait = root.appendChild(el("div", s.waiting));
@@ -727,6 +966,11 @@ function sync(entry: Entry, cause: "state" | "live", widget?: Widget, missing = 
 	const kind = widgetToolKind(entry.data.name) ?? "exam";
 	let view = widget;
 	if (view && entry.sentAnswers && view.status === "open") view = { ...view, status: "submitted", answers: entry.sentAnswers };
+	// A terminal exercise's log arrives with every snapshot: merge it into the open card in place.
+	if (view && isTerminalWidget(view)) {
+		const st = termState(view);
+		if (view.status === "open") st.paint?.();
+	}
 	const sig = view ? widgetSignature(view) : `none:${missing}`;
 	if (sig === entry.sig) return;
 	const wasInteractive = entry.root.querySelector("form") !== null;
