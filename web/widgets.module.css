@@ -193,6 +193,10 @@ fieldset.question > legend + * { clear: both; }
 .gradeBody > .feedback { margin-top: 2px; }
 .gradeBody > .feedback > :first-child { margin-top: 0; }
 .gradeBody > .feedback > :last-child { margin-bottom: 0; }
+@keyframes stamp { from { opacity: 0; transform: scale(0.45) rotate(-25deg); } }
+@media (prefers-reduced-motion: no-preference) {
+	.mark.stamped { animation: stamp 0.5s var(--ease) 0.12s both; }
+}
 .summary { margin-top: 18px; padding: 14px 16px; border-radius: 12px; background: var(--sunken); border: 1px solid var(--line); max-width: 42rem; }
 .score { font: 500 17px/1.3 var(--serif); margin-bottom: 6px; }
 .waiting { display: flex; align-items: center; gap: 8px; margin-top: 18px; color: var(--muted); font-size: 13.5px; }

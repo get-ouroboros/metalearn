@@ -650,6 +650,14 @@ function focusFirst(entry: Entry) {
 	entry.root.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button[data-ml-order='item']:not([disabled])")?.focus({ preventScroll: true });
 }
 
+/** Plays the stamp on each grade mark once; the class goes when it ends, so re-placing the card can't replay it. */
+function stampMarks(root: HTMLElement) {
+	for (const stamp of root.querySelectorAll<HTMLElement>(`.${s.mark}`)) {
+		stamp.classList.add(s.stamped!);
+		stamp.addEventListener("animationend", () => stamp.classList.remove(s.stamped!), { once: true });
+	}
+}
+
 /** Renders the entry's card from the snapshot's widget (undefined: not arrived or gone). */
 function sync(entry: Entry, cause: "state" | "live", widget?: Widget, missing = false) {
 	const kind = widgetToolKind(entry.data.name) ?? "exam";
@@ -668,6 +676,7 @@ function sync(entry: Entry, cause: "state" | "live", widget?: Widget, missing = 
 		return;
 	}
 	delete root.dataset.state;
+	const prevStatus = root.dataset.status;
 	root.dataset.status = view.status;
 	if (view.status === "open") {
 		root.replaceChildren(renderOpen(entry, view));
@@ -679,6 +688,8 @@ function sync(entry: Entry, cause: "state" | "live", widget?: Widget, missing = 
 	} else {
 		if (wasInteractive && root.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
 		root.replaceChildren(renderReadOnly(view, view.status));
+		// A grade arriving live on a card already on screen stamps its marks; graded cards from history stay still.
+		if (cause === "live" && view.status === "graded" && prevStatus !== undefined && prevStatus !== "graded") stampMarks(root);
 	}
 	if (!entry.quiet) {
 		root.classList.add(s.fresh!);
