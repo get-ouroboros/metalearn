@@ -9,6 +9,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { answerLines, choiceLetter } from "./answers.ts";
+import { terminalLogLines } from "./prompts.ts";
 import { singleQuestionProblem } from "./question-guard.ts";
 import {
 	ANSWER_FORMATS,
@@ -16,12 +17,15 @@ import {
 	CHECKS,
 	DONT_KNOW,
 	EXAM_PURPOSES,
+	EXERCISE_FORMATS,
 	LEVEL_LABELS,
 	isClosedBook,
 	type Level,
 	type LearnStoreApi,
 	type QuestionSpec,
+	SCRATCH_DIR,
 	type Subskill,
+	TERMINAL_TIMEOUT_MS,
 	type ValidationErrorLike,
 	VERDICTS,
 	type Widget,
@@ -120,7 +124,7 @@ const answerText = (w: Widget, id: string): string => {
 
 function widgetHeading(w: Widget): string {
 	const p = w.payload;
-	const what = p.kind === "exam" ? `exam (${p.purpose}) "${p.title}", ${p.questions.length} questions` : p.kind === "question" ? `question (${p.check})` : `exercise (${p.check}) "${p.title}"`;
+	const what = p.kind === "exam" ? `exam (${p.purpose}) "${p.title}", ${p.questions.length} questions` : p.kind === "question" ? `question (${p.check})` : `${p.format === "terminal" ? "terminal exercise" : "exercise"} (${p.check}) "${p.title}"`;
 	return `Widget ${w.id}: ${what}${isClosedBook(p) ? ", closed book" : ""}, ${w.status}`;
 }
 
@@ -163,14 +167,22 @@ function widgetText(w: Widget, key?: Record<string, string>): string {
 		section(p.question.id, p.question.prompt, [`Format: ${p.question.format}; tests: ${p.question.subskillIds.join(", ")}`, ...choiceLines(p.question), ...suggestionLines(p.question)]);
 	} else {
 		if (p.intro) lines.push("", `Intro: ${p.intro}`);
-		section("answer", p.task, [`Format: ${p.format}; tests: ${p.subskillIds.join(", ")}`]);
+		const log = p.format === "terminal" ? terminalLogLines(w.terminal ?? []) : [];
+		section("answer", p.task, [`Format: ${p.format}; tests: ${p.subskillIds.join(", ")}`, ...log]);
+		if (log.length && w.answers) lines.push("(The Answer above is the learner's own note; the work is the terminal log.)");
 	}
 	if (w.summary) lines.push("", `Summary: ${w.summary}`);
 	return lines.join("\n");
 }
 
-/** The markdown report workspace_status returns. */
-export function statusText(store: LearnStoreApi, workspaceId: string): string {
+/** What the tutor is told about technical preparation; `terminal` false: terminal exercises are off (--no-run-code). */
+function technicalNote(technical: boolean, terminal: boolean): string {
+	if (!technical) return "no, terminal exercises are not allowed";
+	return terminal ? "yes, terminal exercises are allowed" : "yes, but terminal exercises are off in this session (--no-run-code)";
+}
+
+/** The markdown report workspace_status returns; `opts.terminal` false: terminal exercises are off (--no-run-code). */
+export function statusText(store: LearnStoreApi, workspaceId: string, opts: { terminal?: boolean } = {}): string {
 	const snap = store.snapshot(workspaceId);
 	const ws = snap.workspace;
 	// The real path, which is what the tutor's Read allow rule names.
@@ -182,8 +194,8 @@ export function statusText(store: LearnStoreApi, workspaceId: string): string {
 		}
 	})();
 	const out: string[] = [`# ${ws.name}`, ""];
-	out.push(`Goal: ${ws.goal || "(not stated)"}`, `Target level: ${ws.target} (${LEVEL_LABELS[ws.target]})`, `Phase: ${ws.phase}`, `Progress: ${Math.round(ws.progress * 100)}%`, "", `Next in this phase: ${NEXT_BY_PHASE[ws.phase]}`, "");
-	out.push("## References", "", `Files and notes are read by absolute path; your own working directory is ${join(dir, "scratch")} (scratch work only).`, "");
+	out.push(`Goal: ${ws.goal || "(not stated)"}`, `Target level: ${ws.target} (${LEVEL_LABELS[ws.target]})`, `Phase: ${ws.phase}`, `Technical preparation: ${ws.technical || snap.skillMap ? technicalNote(ws.technical, opts.terminal !== false) : "not decided yet (set with skill_map_save)"}`, `Progress: ${Math.round(ws.progress * 100)}%`, "", `Next in this phase: ${NEXT_BY_PHASE[ws.phase]}`, "");
+	out.push("## References", "", `Files and notes are read by absolute path; your own working directory is ${join(dir, SCRATCH_DIR)} (scratch work only).`, "");
 	if (!snap.references.length) out.push("None.");
 	for (const r of snap.references) out.push(r.kind === "link" ? `- link: ${r.name} (${r.url})` : `- ${r.kind}: ${r.name}: Read \`${join(dir, r.path ?? "")}\``);
 	out.push("", "## Skill map", "");
@@ -263,7 +275,7 @@ const GRADED_FINAL =
 
 /** The tool definitions for one workspace; createLearnServer filters them to a tool list. */
 /** `answerKeys: false` (side chats) leaves the answer key out of widget_get, so a side question cannot reveal it. */
-export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; answerKeys?: boolean } = {}): SdkMcpToolDefinition<any>[] {
+export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; answerKeys?: boolean; terminal?: boolean } = {}): SdkMcpToolDefinition<any>[] {
 	const show = (payload: WidgetPayload, answerKey: Record<string, string> | undefined, extra: unknown): Result => {
 		const w = store.showWidget(workspaceId, { payload, answerKey, sessionId: opts.sessionId, toolUseId: toolUseIdOf(extra) });
 		return ok(SHOWN(w.id));
@@ -273,7 +285,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 			"workspace_status",
 			"The learning workspace as a readable report: name, goal, target level, phase and what the harness expects next, the references (with the paths to Read), the skill map with levels, focus and the evidence each subskill has toward its next level, widgets waiting for answers or grading, recent attempts and unresolved misconceptions. Read it at the start of a turn and whenever unsure where the course stands.",
 			{},
-			guarded(() => ok(statusText(store, workspaceId))),
+			guarded(() => ok(statusText(store, workspaceId, { terminal: opts.terminal }))),
 			{ annotations: { title: "Workspace status", ...READ } },
 		),
 		tool(
@@ -292,6 +304,9 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 			`Save the skill map: the topic broken into 2 to 12 subskills the learner must master, from the references and their goal. Send the whole map; a revision keeps the level and history of every subskill whose id you keep, drops the ones you leave out and starts new ones at level 0. Allowed in the placement, learning and final phases. Ids are lowercase slugs ("eigenvalues"); every subskill needs a name and a description of what mastery looks like.`,
 			{
 				topic: z.string().describe("The topic of the course, in a few words."),
+				technical: z
+					.boolean()
+					.describe("Technical preparation: true when the topic is hands-on with a shell (Linux, git, Docker, cloud CLIs, networking tools, build toolchains...), where doing beats describing; false for history, maths theory, languages and the like. true allows terminal exercises. Decide it from the topic; you may change it when you revise the map."),
 				subskills: z
 					.array(
 						z.object({
@@ -305,7 +320,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 			},
 			guarded((a) => {
 				const m = store.saveSkillMap(workspaceId, a);
-				return ok(`Saved the skill map "${m.topic}" with ${m.subskills.length} subskills: ${m.subskills.map((s) => `${s.id} (level ${s.level})`).join(", ")}.`);
+				return ok(`Saved the skill map "${m.topic}" with ${m.subskills.length} subskills: ${m.subskills.map((s) => `${s.id} (level ${s.level})`).join(", ")}. Technical preparation: ${technicalNote(a.technical, opts.terminal !== false)}.`);
 			}),
 			{ annotations: { title: "Save the skill map", ...WRITE } },
 		),
@@ -344,7 +359,11 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 				check: nonExamCheck,
 				title: z.string().describe("The exercise's title."),
 				task: z.string().describe("The task, markdown."),
-				format: z.enum(["code", "text", "math"]).describe("What the submission is: code (editor), text, or math (text with LaTeX-ish notation)."),
+				format: z
+					.enum(EXERCISE_FORMATS)
+					.describe(
+						`What the submission is: code (editor), text, math (text with LaTeX-ish notation), or terminal (technical preparation only): the learner gets a shell in your scratch folder and runs real commands; every command, its output and exit code is logged and sent to you with the submission. Prepare any files the task needs in the scratch folder first with your own tools. Non-interactive commands only (no TTY, stdin is empty), each limited to ${TERMINAL_TIMEOUT_MS / 1000} s; the shell keeps its cwd and variables between commands. A terminal exercise takes no language or starter.`,
+					),
 				language: z.string().optional().describe("For code: the language."),
 				starter: z.string().optional().describe("Text the answer box starts with."),
 				hint: z.string().optional().describe("Shown to the learner as a collapsed hint."),
@@ -354,6 +373,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 				closed_book: closedBookField,
 			},
 			guarded((a, extra) => {
+				if (a.format === "terminal" && opts.terminal === false) return fail("Terminal exercises are off in this session (the app runs with --no-run-code). Use a code, text or math exercise instead.");
 				const { answer_key, closed_book, intro, ...rest } = a;
 				return show({ kind: "exercise", ...introPart(intro), ...rest, ...(closed_book ? { closedBook: true } : {}) }, answer_key ? { answer: answer_key } : undefined, extra);
 			}),
@@ -469,7 +489,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 }
 
 /** An in-process MCP server with the given tools for one workspace. One per query(). */
-export function createLearnServer(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; tools: readonly LearnToolName[] }): McpSdkServerConfigWithInstance {
+export function createLearnServer(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; terminal?: boolean; tools: readonly LearnToolName[] }): McpSdkServerConfigWithInstance {
 	return createSdkMcpServer({
 		name: LEARN_SERVER,
 		version: "1.0.0",

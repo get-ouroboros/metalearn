@@ -40,7 +40,7 @@ const qa = (id: string, sub: string[], extra: Record<string, unknown> = {}) => (
 /** Placement phase, map saved, placement exam shown, answered, graded, starting levels set, now learning. */
 async function toLearning(s: ReturnType<typeof setup>) {
 	s.store.setPhase(s.id, "placement", "learner");
-	expect((await s.call("skill_map_save", { topic: "LA", subskills: subs })).isError).toBe(false);
+	expect((await s.call("skill_map_save", { topic: "LA", technical: false, subskills: subs })).isError).toBe(false);
 	const shown = await s.call("show_exam", exam("placement", [qa("q1", ["vectors"], { answer_key: "SECRET-A" }), qa("q2", ["eigen"]), qa("q3", ["eigen", "vectors"])]), "toolu_1");
 	expect(shown.isError).toBe(false);
 	const wid = s.store.listWidgets(s.id)[0]?.id ?? 0;
@@ -72,7 +72,7 @@ test("the tool lists and the server", () => {
 
 test("refusals come back as readable error results", async () => {
 	const s = setup();
-	let r = await s.call("skill_map_save", { topic: "LA", subskills: subs });
+	let r = await s.call("skill_map_save", { topic: "LA", technical: false, subskills: subs });
 	expect(r).toMatchObject({ isError: true });
 	expect(r.text).toContain("not in setup");
 	r = await s.call("set_phase", { phase: "learning" });
@@ -329,4 +329,42 @@ test("show_question carries suggestions through and widget_get lists them; unsui
 	const none = await s.call("show_question", { check: "recall", closed_book: true, question: qa("h2", ["eigen"], { suggestions: [] }) });
 	expect(none.isError).toBe(false);
 	expect(s.store.listWidgets(s.id).at(-1)?.payload).not.toHaveProperty("question.suggestions");
+});
+
+test("terminal exercises: technical gate, off switch, status line and the log in widget_get", async () => {
+	const s = setup();
+	expect((await s.call("workspace_status")).text).toContain("Technical preparation: not decided yet (set with skill_map_save)");
+	await toLearning(s);
+	expect((await s.call("workspace_status")).text).toContain("Technical preparation: no, terminal exercises are not allowed\n");
+	const ex = { check: "probe", title: "Shell", task: "List the files", format: "terminal", subskillIds: ["eigen"] };
+	let r = await s.call("show_exercise", ex);
+	expect(r.isError).toBe(true);
+	expect(r.text).toContain("technical preparation only");
+	r = await s.call("skill_map_save", { topic: "LA", technical: true, subskills: subs });
+	expect(r.text).toContain("terminal exercises are allowed");
+	expect((await s.call("workspace_status")).text).toContain("Technical preparation: yes, terminal exercises are allowed\n");
+	// With --no-run-code the tools say terminal exercises are off, not allowed.
+	const offTools = learnTools(s.store, s.id, { terminal: false });
+	const offStatus = await offTools.find((t) => t.name === "workspace_status")?.handler({} as never, {});
+	expect(JSON.stringify(offStatus?.content)).toContain("Technical preparation: yes, but terminal exercises are off in this session (--no-run-code)");
+	const offSave = await offTools.find((t) => t.name === "skill_map_save")?.handler({ topic: "LA", technical: true, subskills: subs } as never, {});
+	expect(JSON.stringify(offSave?.content)).toContain("terminal exercises are off in this session");
+	const off = learnTools(s.store, s.id, { terminal: false }).find((t) => t.name === "show_exercise");
+	const refused = await off?.handler(ex as never, {});
+	expect(refused?.isError).toBe(true);
+	expect(JSON.stringify(refused?.content)).toContain("--no-run-code");
+	r = await s.call("show_exercise", ex);
+	expect(r.isError).toBe(false);
+	const wid = s.store.listWidgets(s.id).at(-1)?.id ?? 0;
+	expect((await s.call("widget_get", { widgetId: wid })).text).toContain("terminal exercise (probe)");
+	expect((await s.call("widget_get", { widgetId: wid })).text).toContain("Terminal log: (no commands run)");
+	s.store.addTerminalEntry(s.id, wid, { command: "ls", output: "a\nb\n", exitCode: 0, cwd: ".", durationMs: 7 });
+	s.store.addTerminalEntry(s.id, wid, { command: "cat huge", output: "z".repeat(3000), exitCode: 2, cwd: "sub", durationMs: 9, truncated: true, shellExited: true });
+	s.store.submitWidget(s.id, wid, { answer: "done" });
+	const t = (await s.call("widget_get", { widgetId: wid })).text;
+	expect(t).toContain("$ ls\na\nb\n[exit 0, cwd ., 7ms]");
+	expect(t).toContain("[output cut: 1000 more characters");
+	expect(t).toContain("[exit 2, cwd sub, 9ms, shell exited, output truncated when logged]");
+	expect(t).toContain("Answer: done");
+	expect((await s.call("workspace_status")).text).toContain("$ cat huge");
 });

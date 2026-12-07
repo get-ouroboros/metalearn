@@ -28,6 +28,13 @@ import {
 	MAX_REFERENCE_BYTES,
 	MAX_REFERENCES,
 	DONT_KNOW,
+	EXERCISE_FORMATS,
+	isTerminalExercise,
+	SCRATCH_DIR,
+	MAX_COMMAND_CHARS,
+	MAX_TERMINAL_ENTRIES,
+	MAX_TERMINAL_OUTPUT,
+	type TerminalEntry,
 	MAX_SUBSKILLS,
 	MAX_SUGGESTIONS,
 	MIN_SUGGESTIONS,
@@ -172,6 +179,7 @@ interface WsRow {
 	goal: string;
 	target: number;
 	phase: string;
+	technical: number;
 	created_at: string;
 	updated_at: string;
 	last_session: string | null;
@@ -210,6 +218,19 @@ interface WidgetRow {
 	graded_at: string | null;
 	created_at: string;
 }
+interface TermRow {
+	widget_id: number;
+	seq: number;
+	command: string;
+	output: string;
+	exit_code: number | null;
+	cwd: string;
+	timed_out: number;
+	shell_exited: number;
+	truncated: number;
+	duration_ms: number;
+	ran_at: string;
+}
 interface AttemptRow {
 	id: number;
 	subskill_id: string;
@@ -241,6 +262,18 @@ const widgetOf = (r: WidgetRow): Widget => ({
 	...(r.summary ? { summary: r.summary } : {}),
 	...(r.graded_at ? { gradedAt: r.graded_at } : {}),
 	createdAt: r.created_at,
+});
+const termOf = (r: TermRow): TerminalEntry => ({
+	seq: r.seq,
+	command: r.command,
+	output: r.output,
+	exitCode: r.exit_code,
+	cwd: r.cwd,
+	...(r.timed_out ? { timedOut: true } : {}),
+	...(r.shell_exited ? { shellExited: true } : {}),
+	...(r.truncated ? { truncated: true } : {}),
+	durationMs: r.duration_ms,
+	ranAt: r.ran_at,
 });
 const attemptOf = (r: AttemptRow): Attempt => ({
 	id: r.id,
@@ -357,6 +390,23 @@ CREATE TABLE misconceptions (
 	created_at TEXT NOT NULL
 );
 `,
+	`
+ALTER TABLE workspaces ADD COLUMN technical INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE terminal_log (
+	widget_id INTEGER NOT NULL REFERENCES widgets(id) ON DELETE CASCADE,
+	seq INTEGER NOT NULL,
+	command TEXT NOT NULL,
+	output TEXT NOT NULL,
+	exit_code INTEGER,
+	cwd TEXT NOT NULL,
+	timed_out INTEGER NOT NULL DEFAULT 0,
+	shell_exited INTEGER NOT NULL DEFAULT 0,
+	truncated INTEGER NOT NULL DEFAULT 0,
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	ran_at TEXT NOT NULL,
+	PRIMARY KEY (widget_id, seq)
+);
+`,
 ];
 
 /** Turns a file name into a safe one for references/: no path parts, no leading dots, no control characters. */
@@ -441,6 +491,7 @@ export class LearnStore implements LearnStoreApi {
 			goal: r.goal,
 			target: r.target as Level,
 			phase: r.phase as Phase,
+			technical: !!r.technical,
 			progress,
 			referenceCount: n,
 			createdAt: r.created_at,
@@ -462,6 +513,10 @@ export class LearnStore implements LearnStoreApi {
 
 	dirOf(id: string): string {
 		return join(this.workspacesRoot, id);
+	}
+
+	scratchDir(id: string): string {
+		return join(this.dirOf(id), SCRATCH_DIR);
 	}
 
 	workspaceByDir(dir: string): WorkspaceSummary | undefined {
@@ -680,7 +735,7 @@ export class LearnStore implements LearnStoreApi {
 		return { topic: m.topic, subskills: subs.map(subskillOf), ...(m.focus ? { focus: m.focus } : {}), updatedAt: m.updated_at };
 	}
 
-	saveSkillMap(id: string, input: { topic: string; subskills: { id: string; name: string; description: string; branch?: string }[] }): SkillMap {
+	saveSkillMap(id: string, input: { topic: string; technical?: boolean; subskills: { id: string; name: string; description: string; branch?: string }[] }): SkillMap {
 		const phase = this.row(id).phase;
 		const problems: string[] = [];
 		if (!["placement", "learning", "final"].includes(phase)) problems.push(`The skill map can be saved in the placement, learning and final phases, not in ${phase}`);
@@ -711,6 +766,7 @@ export class LearnStore implements LearnStoreApi {
 			this.db
 				.query("INSERT INTO skill_maps (workspace_id, topic, focus, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET topic = excluded.topic, focus = excluded.focus, updated_at = excluded.updated_at")
 				.run(id, input.topic.trim(), focus, at);
+			if (input.technical !== undefined) this.db.query("UPDATE workspaces SET technical = ? WHERE id = ?").run(input.technical ? 1 : 0, id);
 			this.touch(id, at);
 		})();
 		this.emit(id);
@@ -828,7 +884,12 @@ export class LearnStore implements LearnStoreApi {
 			if (payload.kind === "exercise") {
 				if (!payload.title?.trim()) problems.push("The exercise needs a title");
 				if (!payload.task?.trim()) problems.push("The exercise needs a task");
-				if (!["code", "text", "math"].includes(payload.format)) problems.push("The exercise format must be code, text or math");
+				if (!EXERCISE_FORMATS.includes(payload.format)) problems.push(`The exercise format must be one of ${EXERCISE_FORMATS.join(", ")}`);
+				else if (payload.format === "terminal") {
+					if (!this.workspace(id)?.technical) problems.push("Terminal exercises are for technical preparation only: this workspace is not marked technical (set technical true with skill_map_save if the topic is hands-on with a shell)");
+					if (payload.starter?.trim()) problems.push("A terminal exercise takes no starter; prepare any files in the scratch folder instead");
+					if (payload.language?.trim()) problems.push("A terminal exercise takes no language");
+				}
 				testsOf(payload, "The exercise");
 			}
 		}
@@ -857,7 +918,10 @@ export class LearnStore implements LearnStoreApi {
 
 	widget(id: string, widgetId: number): Widget | undefined {
 		const r = this.db.query("SELECT * FROM widgets WHERE id = ? AND workspace_id = ?").get(widgetId, id) as WidgetRow | null;
-		return r ? widgetOf(r) : undefined;
+		if (!r) return undefined;
+		const w = widgetOf(r);
+		if (isTerminalExercise(w.payload)) w.terminal = this.terminalLog(id, widgetId);
+		return w;
 	}
 
 	answerKey(id: string, widgetId: number): Record<string, string> | undefined {
@@ -869,7 +933,43 @@ export class LearnStore implements LearnStoreApi {
 		const rows = opts?.status
 			? (this.db.query("SELECT * FROM widgets WHERE workspace_id = ? AND status = ? ORDER BY id").all(id, opts.status) as WidgetRow[])
 			: (this.db.query("SELECT * FROM widgets WHERE workspace_id = ? ORDER BY id").all(id) as WidgetRow[]);
-		return rows.map(widgetOf);
+		const widgets = rows.map(widgetOf);
+		const terminals = widgets.filter((w) => isTerminalExercise(w.payload));
+		if (terminals.length) {
+			const logs = new Map<number, TerminalEntry[]>(terminals.map((w) => [w.id, []]));
+			const entries = this.db.query("SELECT t.* FROM terminal_log t JOIN widgets w ON w.id = t.widget_id WHERE w.workspace_id = ? ORDER BY t.widget_id, t.seq").all(id) as TermRow[];
+			for (const e of entries) logs.get(e.widget_id)?.push(termOf(e));
+			for (const w of terminals) w.terminal = logs.get(w.id) ?? [];
+		}
+		return widgets;
+	}
+
+	terminalLog(id: string, widgetId: number): TerminalEntry[] {
+		const rows = this.db.query("SELECT t.* FROM terminal_log t JOIN widgets w ON w.id = t.widget_id WHERE w.id = ? AND w.workspace_id = ? ORDER BY t.seq").all(widgetId, id) as TermRow[];
+		return rows.map(termOf);
+	}
+
+	addTerminalEntry(id: string, widgetId: number, entry: Omit<TerminalEntry, "seq" | "ranAt">): TerminalEntry {
+		const r = this.db.query("SELECT * FROM widgets WHERE id = ? AND workspace_id = ?").get(widgetId, id) as WidgetRow | null;
+		if (!r) return refuse(`There is no widget ${widgetId} in this workspace`);
+		const w = widgetOf(r);
+		if (!isTerminalExercise(w.payload)) return refuse(`Widget ${widgetId} is not a terminal exercise`);
+		if (w.status !== "open") return refuse(`Widget ${widgetId} is ${w.status}, not open, so it takes no more commands`);
+		if (!entry.command.trim()) return refuse("The command is empty");
+		if (entry.command.length > MAX_COMMAND_CHARS) return refuse(`The command is longer than ${MAX_COMMAND_CHARS} characters`);
+		const { n } = this.db.query("SELECT COUNT(*) AS n FROM terminal_log WHERE widget_id = ?").get(widgetId) as { n: number };
+		if (n >= MAX_TERMINAL_ENTRIES) return refuse(`This terminal exercise already has ${MAX_TERMINAL_ENTRIES} commands, the most it logs`);
+		const cut = entry.output.length > MAX_TERMINAL_OUTPUT;
+		const output = cut ? entry.output.slice(0, MAX_TERMINAL_OUTPUT) : entry.output;
+		const at = this.now();
+		const { m } = this.db.query("SELECT COALESCE(MAX(seq), 0) AS m FROM terminal_log WHERE widget_id = ?").get(widgetId) as { m: number };
+		const seq = m + 1;
+		this.db
+			.query("INSERT INTO terminal_log (widget_id, seq, command, output, exit_code, cwd, timed_out, shell_exited, truncated, duration_ms, ran_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+			.run(widgetId, seq, entry.command, output, entry.exitCode, entry.cwd, entry.timedOut ? 1 : 0, entry.shellExited ? 1 : 0, cut || entry.truncated ? 1 : 0, Math.max(0, Math.round(entry.durationMs)), at);
+		this.touch(id, at);
+		this.emit(id);
+		return termOf(this.db.query("SELECT * FROM terminal_log WHERE widget_id = ? AND seq = ?").get(widgetId, seq) as TermRow);
 	}
 
 	private needWidget(id: string, widgetId: number): Widget {

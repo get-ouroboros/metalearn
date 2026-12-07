@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LearnStore, ValidationError } from "../src/db.ts";
-import { type Check, DONT_KNOW, isClosedBook, openClosedBook, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
+import { type Check, DONT_KNOW, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, isClosedBook, openClosedBook, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
 
 const homes: string[] = [];
 const stores: LearnStore[] = [];
@@ -598,4 +599,84 @@ test("suggestions are accepted only on an open-book probe short or long answer, 
 	expect(ask1("probe", { suggestions: [] }).id).toBeGreaterThan(0);
 	expect(ask1("recall", { suggestions: [] }, true).id).toBeGreaterThan(0);
 	expect(refusal(() => store.showWidget(id, exam("checkpoint", [q("a", ["eigen"], { suggestions: two }), q("b", ["eigen"])])))).toContain("not an exam");
+});
+
+// --- terminal exercises ---
+
+const termEx = (extra: Record<string, unknown> = {}) => ({
+	payload: { kind: "exercise" as const, check: "probe" as const, title: "Shell", task: "List files", format: "terminal" as const, subskillIds: ["eigen"], ...extra },
+});
+const entry = (command: string, extra: Record<string, unknown> = {}) => ({ command, output: "out\n", exitCode: 0, cwd: ".", durationMs: 12, ...extra });
+
+test("technical is stored with the skill map, shows in summaries and survives a revision without it", () => {
+	const { store } = makeStore();
+	const id = store.createWorkspace({ name: "Shell" }).id;
+	expect(store.workspace(id)?.technical).toBe(false);
+	store.setPhase(id, "placement", "learner");
+	store.saveSkillMap(id, { topic: "T", technical: true, subskills: subs });
+	expect(store.workspace(id)?.technical).toBe(true);
+	expect(store.listWorkspaces()[0]?.technical).toBe(true);
+	store.saveSkillMap(id, { topic: "T", subskills: subs });
+	expect(store.workspace(id)?.technical).toBe(true);
+	store.saveSkillMap(id, { topic: "T", technical: false, subskills: subs });
+	expect(store.workspace(id)?.technical).toBe(false);
+});
+
+test("a database from before terminal exercises migrates", () => {
+	const { home, store } = makeStore();
+	const id = store.createWorkspace({ name: "Old" }).id;
+	store.close();
+	const raw = new Database(join(home, "metalearn.db"));
+	raw.exec("DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; PRAGMA user_version = 1");
+	raw.close();
+	const again = new LearnStore(home);
+	stores.push(again);
+	expect(again.workspace(id)?.technical).toBe(false);
+	expect(again.terminalLog(id, 1)).toEqual([]);
+});
+
+test("a terminal exercise is refused outside a technical workspace, and takes no starter or language", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	expect(refusal(() => store.showWidget(id, termEx()))).toContain("technical preparation only");
+	store.saveSkillMap(id, { topic: "T", technical: true, subskills: subs });
+	expect(refusal(() => store.showWidget(id, termEx({ starter: "ls" })))).toContain("no starter");
+	expect(refusal(() => store.showWidget(id, termEx({ language: "bash" })))).toContain("no language");
+	expect(refusal(() => store.showWidget(id, termEx({ format: "pdf" })))).toContain("one of code, text, math, terminal");
+	const w = store.showWidget(id, termEx());
+	expect(w.terminal).toEqual([]);
+	expect(store.showWidget(id, mk("n")).terminal).toBeUndefined();
+});
+
+test("terminal entries: open terminal exercises only, numbered, cut, limited, in the snapshot", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	store.saveSkillMap(id, { topic: "T", technical: true, subskills: subs });
+	const plain = store.showWidget(id, mk("p"));
+	expect(refusal(() => store.addTerminalEntry(id, plain.id, entry("ls")))).toContain("not a terminal exercise");
+	expect(refusal(() => store.addTerminalEntry(id, 999, entry("ls")))).toContain("no widget 999");
+	const w = store.showWidget(id, termEx());
+	let seen = 0;
+	store.subscribe(() => seen++);
+	const a = store.addTerminalEntry(id, w.id, entry("ls"));
+	const b = store.addTerminalEntry(id, w.id, entry("sleep 99", { exitCode: null, timedOut: true, output: "x".repeat(MAX_TERMINAL_OUTPUT + 5) }));
+	expect([a.seq, b.seq]).toEqual([1, 2]);
+	expect(a.ranAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+	expect(b).toMatchObject({ exitCode: null, timedOut: true, truncated: true });
+	expect(b.output.length).toBe(MAX_TERMINAL_OUTPUT);
+	expect(seen).toBe(2);
+	expect(store.terminalLog(id, w.id).map((e) => e.command)).toEqual(["ls", "sleep 99"]);
+	expect(store.widget(id, w.id)?.terminal).toHaveLength(2);
+	const snap = store.snapshot(id).widgets;
+	expect(snap.find((x) => x.id === w.id)?.terminal).toHaveLength(2);
+	expect(snap.find((x) => x.id === plain.id)?.terminal).toBeUndefined();
+	expect(refusal(() => store.addTerminalEntry(id, w.id, entry("x".repeat(MAX_COMMAND_CHARS + 1))))).toContain("longer than");
+	expect(refusal(() => store.addTerminalEntry(id, w.id, entry("  ")))).toContain("empty");
+	for (let i = 2; i < MAX_TERMINAL_ENTRIES; i++) store.addTerminalEntry(id, w.id, entry(`echo ${i}`));
+	expect(refusal(() => store.addTerminalEntry(id, w.id, entry("one more")))).toContain(`${MAX_TERMINAL_ENTRIES} commands`);
+	// submitted with just the log: a blank note is fine, and a submitted widget takes no more commands
+	const done = store.submitWidget(id, w.id, {});
+	expect(done.answers).toEqual({ answer: "" });
+	expect(done.terminal).toHaveLength(MAX_TERMINAL_ENTRIES);
+	expect(refusal(() => store.addTerminalEntry(id, w.id, entry("late")))).toContain("not open");
 });

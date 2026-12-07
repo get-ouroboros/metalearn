@@ -9,7 +9,7 @@ import { TASK_WAIT_MS } from "./defaults.ts";
 import { FEEDBACK_NOTE, lobbyPrompt, SIDE_APPEND, tutorPrompt } from "./prompts.ts";
 import { askInWidgets } from "./question-guard.ts";
 import { createLearnServer, LEARN_SERVER, learnTool, SIDE_TOOLS, TUTOR_TOOLS } from "./tools.ts";
-import type { LearnStoreApi } from "./types.ts";
+import { type LearnStoreApi, SCRATCH_DIR } from "./types.ts";
 
 /** The tutor's built-in tools: read the references, fetch the links. No subagents, no questions; a shell and edits only
  *  through RUN_BUILTIN_TOOLS. */
@@ -120,7 +120,7 @@ const realDir = (dir: string) => {
 };
 
 /** The tutor's scratch folder inside a workspace folder: where it writes and runs code. */
-export const scratchDir = (dir: string) => join(dir, "scratch");
+export const scratchDir = (dir: string) => join(dir, SCRATCH_DIR);
 
 const MAX_LINK_HOPS = 40;
 
@@ -260,13 +260,13 @@ export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean):
 	}
 	const tools = side ? SIDE_TOOLS : TUTOR_TOOLS;
 	// One server per query: an MCP server instance serves a single connection at a time.
-	options.mcpServers = { ...up.mcpServers, [LEARN_SERVER]: createLearnServer(o.store, workspace.id, { sessionId: o.sessionId, tools }) };
+	options.mcpServers = { ...up.mcpServers, [LEARN_SERVER]: createLearnServer(o.store, workspace.id, { sessionId: o.sessionId, tools, terminal: code !== "off" }) };
 	options.tools = side ? [...SIDE_BUILTIN_TOOLS] : [...TUTOR_BUILTIN_TOOLS, ...(code === "off" ? [] : RUN_BUILTIN_TOOLS)];
 	// SDK servers' tools need an allow rule (their own permission policy is ignored) or they would prompt. As flag
 	// settings rather than allowedTools, which makes the SDK warn on every query that canUseTool is bypassed. No
 	// WebFetch(domain:) rules: the Bash sandbox merges those into its network allowlist (see linkFetchAllowed).
 	options.settings = { ...iso.settings, permissions: { allow: [...tools.map(learnTool), readRule(dir)] } };
 	if (side) options.systemPrompt = { type: "preset", preset: "claude_code", append: SIDE_APPEND, snapshot: false };
-	else options.systemPrompt = { type: "preset", preset: "claude_code", append: withFeedback(tutorPrompt({ name: workspace.name, dir, scratch, canRun: code !== "off", sandbox: code === "sandbox" })) };
+	else options.systemPrompt = { type: "preset", preset: "claude_code", append: withFeedback(tutorPrompt({ name: workspace.name, dir, scratch, canRun: code !== "off", sandbox: code === "sandbox", terminal: code !== "off" })) };
 	return options;
 }

@@ -106,6 +106,15 @@ test("links added later apply on the next query", () => {
 	expect(tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false).sandbox!.network!.deniedDomains).toEqual(["later.example.net"]);
 });
 
+test("the prompt offers terminal exercises unless code is off", () => {
+	const { store, ws, dir } = setup();
+	expect(prompt(tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false))).toContain("# Terminal exercises");
+	expect(prompt(tutorOptions({ store, workspaceId: ws.id, code: "open" }, upstream(scratchDir(dir)), false))).toContain("# Terminal exercises");
+	const off = prompt(tutorOptions({ store, workspaceId: ws.id, code: "off" }, upstream(scratchDir(dir)), false));
+	expect(off).not.toContain("# Terminal exercises");
+	expect(off).toContain("Terminal exercises are off");
+});
+
 test("upstream's hooks stay, metalearn's are appended", () => {
 	const { store, ws, dir } = setup();
 	const o = tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false);

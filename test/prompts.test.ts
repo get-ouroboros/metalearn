@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { formatSubmission, isHarnessMessage, lobbyPrompt, PLACEMENT_REQUEST, SIDE_APPEND, tutorPrompt } from "../src/prompts.ts";
-import { DONT_KNOW, type ExamPayload, QuestionPayload, type ExercisePayload, type Widget, type WidgetPayload } from "../src/types.ts";
+import { DONT_KNOW, type ExamPayload, QuestionPayload, type ExercisePayload, type TerminalEntry, type Widget, type WidgetPayload } from "../src/types.ts";
 
 const widget = (id: number, payload: WidgetPayload): Widget => ({ id, workspaceId: "w", payload, status: "submitted", createdAt: "2026-01-01T00:00:00Z" });
 
@@ -150,4 +150,40 @@ test("the tutor prompt explains suggestions", () => {
 	const p = tutorPrompt();
 	expect(p).toContain("suggestions");
 	expect(p).toContain("never give suggestions on a question that tests knowledge".replace("never", "Never"));
+});
+
+const term: ExercisePayload = { kind: "exercise", check: "probe", title: "Find the big file", task: "t", format: "terminal", subskillIds: ["a"] };
+const te = (seq: number, extra: Partial<TerminalEntry> = {}): TerminalEntry => ({ seq, command: `echo ${seq}`, output: `${seq}\n`, exitCode: 0, cwd: ".", durationMs: 5, ranAt: "2026-01-01T00:00:00Z", ...extra });
+
+test("a terminal submission carries the command log and the learner's note", () => {
+	const w = { ...widget(9, term), terminal: [te(1), te(2, { command: "sleep 99", output: "", exitCode: null, timedOut: true }), te(3, { command: "cat big", output: "y".repeat(2500), exitCode: 1 })] };
+	const text = formatSubmission(w, { answer: "I used find" });
+	expect(text).toContain("(exercise, check probe, \"Find the big file\")");
+	expect(text).toContain("Terminal log (3 commands):");
+	expect(text).toContain("$ echo 1\n1\n[exit 0, cwd ., 5ms]");
+	expect(text).toContain("$ sleep 99\n[no exit status, cwd ., 5ms, timed out]");
+	expect(text).toContain("[output cut: 500 more characters]\n[exit 1, cwd ., 5ms]");
+	expect(text).toContain("Learner's note: I used find");
+	expect(formatSubmission(w, { answer: "" })).toContain("Learner's note: (no note)");
+	expect(formatSubmission(w, { answer: DONT_KNOW })).toContain("Learner's note: (I don't know)");
+	expect(formatSubmission(widget(9, term), {})).toContain("(no commands run)");
+	const many = { ...widget(9, term), terminal: Array.from({ length: 60 }, (_, i) => te(i + 1)) };
+	const long = formatSubmission(many, {});
+	expect(long).toContain("Terminal log (60 commands; the first 10 left out, widget_get has all of them):");
+	expect(long).not.toContain("$ echo 10\n");
+	expect(long).toContain("$ echo 11\n");
+	expect(long).toContain("$ echo 60\n");
+});
+
+test("the tutor prompt decides technical and covers terminal exercises, or says they are off", () => {
+	expect(tutorPrompt()).toContain("decide `technical`");
+	expect(PLACEMENT_REQUEST).toContain("`technical`");
+	const on = tutorPrompt({ name: "W", dir: "/w", scratch: "/w/scratch", canRun: true, terminal: true });
+	expect(on).toContain("# Terminal exercises");
+	expect(on).toContain("REAL and NOT sandboxed");
+	expect(on).toContain("30 s");
+	expect(on).toContain("No TTY");
+	const off = tutorPrompt({ name: "W", canRun: false, terminal: false });
+	expect(off).not.toContain("# Terminal exercises");
+	expect(off).toContain("Terminal exercises are off in this session");
 });

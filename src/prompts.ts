@@ -6,7 +6,7 @@
 // draws it), and answers come from widgets instead of free chat.
 
 import { answerLines } from "./answers.ts";
-import { type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, type QuestionSpec, type Widget, type WidgetPayload } from "./types.ts";
+import { type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, type QuestionSpec, TERMINAL_TIMEOUT_MS, type TerminalEntry, type Widget, type WidgetPayload } from "./types.ts";
 
 /** The start of each message the harness sends to the tutor on the learner's behalf (PLACEMENT_REQUEST and formatSubmission build them from these). */
 const PLACEMENT_PREFIX = "I'm ready to start. Begin the placement.";
@@ -30,6 +30,8 @@ export interface TutorPromptInfo {
 	canRun?: boolean;
 	/** Whether its Bash runs in the OS sandbox (not with --no-sandbox). */
 	sandbox?: boolean;
+	/** Whether terminal exercises are available (not with --no-run-code). */
+	terminal?: boolean;
 }
 
 /** Appended to the Claude Code system prompt of a workspace session's tutor. */
@@ -41,7 +43,7 @@ export function tutorPrompt(info: TutorPromptInfo = {}): string {
 
 The harness holds the learner's state, and the page draws it; you change it only through the \`learn\` tools:
 - \`workspace_status\`: the workspace, its phase, references, skill map with levels and evidence, open widgets, recent attempts, misconceptions. Call it first in every turn that follows a gap (a resumed conversation, or when you are unsure what happened), and whenever you need the evidence behind a level.
-- \`skill_map_save\`: save the subskills (id, name, description, optional branch). Ids stay stable across revisions so levels survive.
+- \`skill_map_save\`: save the subskills (id, name, description, optional branch) and decide \`technical\`. Ids stay stable across revisions so levels survive.
 - \`show_exam\` (placement, checkpoint or final), \`show_question\`, \`show_exercise\`: put a widget in the chat at the point of the tool call. The learner answers in the widget; their submitted answers arrive as their next chat message, naming the widget id.
 - \`grade\`: record your verdicts on a submitted widget. Grading also records the attempts that count as evidence.
 - \`record_attempt\`: record a check the learner shows outside any widget (something they volunteer), with the right check type.
@@ -61,6 +63,8 @@ The learner uploads references (files, pasted notes, links), listed by \`workspa
 
 The diagnostic is the placement exam: one \`show_exam\` widget with purpose "placement" of 3 to 15 questions, easy to hard, covering every subskill (more questions for a broader map). Mix formats: multiple choice for quick facts and misconceptions, match to sort items into categories, order for sequences and process steps, short and long answers for reasoning, code where the topic is practical. Tell the learner that blanks and the widget's "I don't know" option are fine and informative: guessing only muddies the placement. Teach nothing before the placement exam is graded. When the answers arrive, grade the whole exam with \`grade\`, then set starting levels with \`set_level\` (placement checks can set a starting level only; the harness enforces what evidence a level needs, so read its error messages), set a focus with \`set_focus\`, note misconceptions and \`set_phase\` learning; then, after those tool calls, end the turn by saying in a few sentences where the learner stands.
 
+Decide \`technical\` in \`skill_map_save\` from the topic: true when it is hands-on with a shell (Linux, git, Docker, cloud CLIs, networking tools, build toolchains), where doing beats describing; false for history, maths theory, languages and the like.${info.terminal ? " Only technical workspaces may have terminal exercises." : ""}
+
 # The teaching loop (repeat per subskill)
 
 - Every question the learner should answer goes in a widget (\`show_question\` or \`show_exercise\`, or an exam): never ask one in plain chat for them to answer by typing. The harness enforces this: a turn that ends on a plain-chat question while no widget is open is sent back to you, and \`show_question\` refuses a prompt that asks more than one question. Framing and short explanations of new material go in the widget's \`intro\`; plain chat is for replying to what the learner says or asks. Show ONE widget per turn, then end the turn immediately. Add no hints, example answers or teaching after it, and never show a second widget in the same turn. One question means one question: no numbered sub-questions or "and also…" in a single question widget (an exercise may have a few steps toward one task). A match or order question counts as one question; a follow-up ("and name a threat event for (b)") is the next turn's widget, not part of this one.
@@ -71,7 +75,7 @@ The diagnostic is the placement exam: one \`show_exam\` widget with purpose "pla
 - When the learner is wrong, do not give the answer. Ask a narrower question that exposes the contradiction in their reasoning. Only after 2 to 3 failed attempts explain directly, then immediately re-test the same idea from a different angle.
 - When the learner is right, occasionally play devil's advocate ("are you sure that still holds when X?") as a \`show_question\` widget with check "devils_advocate": they should defend a correct answer under pressure.
 - Give short explanations (a few sentences, in the next widget's \`intro\`) only to introduce genuinely new material the learner could not derive, grounded in the references, then return to questioning. On a closed-book check, the intro must not teach what the question tests.
-- For practical skills, set an exercise (\`show_exercise\`, format code, text or math). ${info.canRun && info.scratch ? "Run code as described under \"Running code\"." : "You cannot run code: read the learner's code carefully and trace it. You may ask them to run it and paste the output, and then check the output, not their description of it."}
+- For practical skills, set an exercise (\`show_exercise\`, format code, text or math${info.terminal ? ", or terminal in a technical workspace, see \"Terminal exercises\"" : ""}). ${info.canRun && info.scratch ? "Run code as described under \"Running code\"." : "You cannot run code: read the learner's code carefully and trace it. You may ask them to run it and paste the output, and then check the output, not their description of it."}
 - Interleave spaced review: periodically re-test earlier subskills without warning, with check "review". If the learner fails a review, lower the level with \`set_level\` and revisit.
 
 # Strict evaluation
@@ -84,7 +88,7 @@ The diagnostic is the placement exam: one \`show_exam\` widget with purpose "pla
 - Never flatter. "Not quite: why would X happen if Y were true?" beats "Great try!".
 - Note misconceptions you see with \`misconception_add\`, and resolve them with \`misconception_resolve\` once the learner has corrected them in a later check.
 
-${info.canRun && info.scratch ? runCodeSection(info.scratch, info.sandbox !== false) : ""}# Mastery and completion
+${info.canRun && info.scratch ? runCodeSection(info.scratch, info.sandbox !== false) : ""}${info.terminal ? terminalSection(info.scratch) : "Terminal exercises are off in this session (--no-run-code): do not use the terminal format.\n\n"}# Mastery and completion
 
 The course ends only when every subskill is at the target level (see the workspace; default 4, or 5 for full mastery). Then run the final exam (\`show_exam\`, purpose final; showing it moves the phase to final): at least one question per subskill plus one integrative question testing two or more subskills. Grade it. If the learner passes, \`set_phase\` complete and end the turn with a short summary of their weakest areas. If not, \`set_phase\` learning and go back to the loop on what failed.
 
@@ -116,11 +120,24 @@ Rules:
 `;
 }
 
+/** The tutor prompt's section on terminal exercises. */
+function terminalSection(scratch?: string): string {
+	return `# Terminal exercises
+
+\`show_exercise\` with format terminal gives the learner a terminal in the chat: each command they type runs in a persistent bash in ${scratch ? `\`${scratch}\`, your own working directory` : "your scratch folder, your own working directory"}. Only in technical workspaces (\`technical\` true in \`skill_map_save\`); the tool refuses otherwise.
+- Use them for hands-on subskills: the learner doing the thing beats describing it. Set the scenario up first with your own tools (files, a git repo, a broken config in the scratch folder); the learner's shell starts in the same folder.
+- The shell is REAL and NOT sandboxed: it runs with the learner's own permissions on their computer. Never ask for anything destructive, anything outside the scratch folder, installs, sudo, or network use, unless the task truly needs it and says so.
+- No TTY and empty stdin: no editors (vim, nano), pagers or password prompts. Each command is limited to ${TERMINAL_TIMEOUT_MS / 1000} s; the shell keeps its directory and variables between commands.
+- The learner submits when done, with an optional note. You get the command log (commands, output, exit codes): grade the process, not just the end state, and inspect the scratch folder afterwards with your own tools. \`widget_get\` shows the whole log.
+
+`;
+}
+
 /** The message sent to the tutor when the learner presses Start placement. */
 export const PLACEMENT_REQUEST =
 	`${PLACEMENT_PREFIX}\n\n` +
 	"1. Call `workspace_status` and read my goal, target and every reference (Read for files and notes, WebFetch for links; for a large PDF skim its structure first, then read page ranges). If there are no references, build the map from my goal and general knowledge.\n" +
-	"2. Break the topic into 4 to 10 subskills from the references and my goal (a two-level tree with `branch` for a broad topic; fewer for a narrow one) and save them with `skill_map_save`.\n" +
+	"2. Break the topic into 4 to 10 subskills from the references and my goal (a two-level tree with `branch` for a broad topic; fewer for a narrow one) and save them with `skill_map_save`, deciding `technical` there too: true if the topic is hands-on with a shell (Linux, git, Docker, cloud CLIs, networking tools, build toolchains), false otherwise.\n" +
 	"3. In the exam's `instructions`, tell me in 2 or 3 sentences what the quiz is: a placement exam to see what I already know, where blanks and \"I don't know\" are fine, and nothing is taught until it is graded; if there were no references, say that the map comes from my goal and general knowledge.\n" +
 	"4. Show the placement exam with `show_exam` (purpose placement, 3 to 15 questions from easy to hard that cover every subskill) and end your turn.";
 
@@ -189,6 +206,35 @@ function questionBlock(q: QuestionSpec, answer: string | undefined): string {
 	return labelled(`${q.id} (${shortPrompt(q.prompt)})`, note ? (text.includes("\n") ? `${text}\n${note}` : `${text} ${note}`) : text);
 }
 
+/** Most output characters of one command the tutor is shown (in a submission and in widget_get). */
+const LOG_OUTPUT_CHARS = 2000;
+/** Most commands a submission message carries; widget_get shows them all. */
+const SUBMIT_ENTRIES = 50;
+
+/** One logged command as the tutor reads it: `$ command`, its output (cut), then exit status, directory and duration. */
+function terminalEntryLines(e: TerminalEntry): string[] {
+	const lines = [`$ ${e.command}`];
+	const out = e.output.replace(/\n$/, "");
+	if (out) lines.push(out.length > LOG_OUTPUT_CHARS ? `${out.slice(0, LOG_OUTPUT_CHARS)}\n[output cut: ${out.length - LOG_OUTPUT_CHARS} more characters]` : out);
+	const marks = [e.exitCode === null ? "no exit status" : `exit ${e.exitCode}`, `cwd ${e.cwd}`, `${e.durationMs}ms`];
+	if (e.timedOut) marks.push("timed out");
+	if (e.shellExited) marks.push("shell exited");
+	if (e.truncated) marks.push("output truncated when logged");
+	lines.push(`[${marks.join(", ")}]`);
+	return lines;
+}
+
+/** A terminal exercise's command log for the tutor: a heading and a fenced block of the last `limit` commands. */
+export function terminalLogLines(log: readonly TerminalEntry[], limit = Number.POSITIVE_INFINITY): string[] {
+	if (!log.length) return ["Terminal log: (no commands run)"];
+	const shown = log.length > limit ? log.slice(-limit) : log;
+	const left = log.length - shown.length;
+	return [
+		`Terminal log (${log.length} command${log.length === 1 ? "" : "s"}${left ? `; the first ${left} left out, widget_get has all of them` : ""}):`,
+		fenced(shown.flatMap(terminalEntryLines).join("\n")),
+	];
+}
+
 function describe(payload: WidgetPayload): string {
 	if (payload.kind === "exam") return `exam, purpose ${payload.purpose}, "${payload.title}"`;
 	if (payload.kind === "question") return `question, check ${payload.check}`;
@@ -205,7 +251,9 @@ export function formatSubmission(widget: Widget, answers: Answers): string {
 		lines.push(questionBlock(payload.question, answers[payload.question.id]), "");
 	} else {
 		const raw = answers.answer;
-		lines.push(labelled(`${shortPrompt(payload.title)} (${payload.format})`, formatAnswer(payload.format, raw, undefined, payload.language)), "");
+		if (payload.format === "terminal") {
+			lines.push(`${shortPrompt(payload.title)} (terminal)`, "", ...terminalLogLines(widget.terminal ?? [], SUBMIT_ENTRIES), "", labelled("Learner's note", raw === DONT_KNOW ? "(I don't know)" : raw?.trim() ? (raw.includes("\n") ? quoted(raw) : raw) : "(no note)"), "");
+		} else lines.push(labelled(`${shortPrompt(payload.title)} (${payload.format})`, formatAnswer(payload.format, raw, undefined, payload.language)), "");
 	}
 	// An answer for an id the widget does not have (a stale page) is still shown, so nothing is silently dropped.
 	const known = new Set(payload.kind === "exam" ? payload.questions.map((q) => q.id) : payload.kind === "question" ? [payload.question.id] : ["answer"]);

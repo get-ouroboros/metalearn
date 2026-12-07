@@ -2,6 +2,10 @@
 // in the chat, the messages the page and server exchange beside upstream's own, and the store API the tutor's tools and
 // the page bridge use. Type declarations and constants only (no Bun, node or DOM imports), so web/ can import it.
 
+/** The tutor's working folder inside a workspace folder, where it writes and runs code and the learner's terminal
+ *  exercises run. */
+export const SCRATCH_DIR = "scratch";
+
 /** The executable's name: page title, storage keys, ~/.metalearn. */
 export const APP_NAME = "metalearn";
 
@@ -46,6 +50,9 @@ export interface WorkspaceSummary {
 	goal: string;
 	target: Level;
 	phase: Phase;
+	/** Technical preparation: the tutor decided (with skill_map_save) that the topic is hands-on with a shell (Linux, git,
+	 *  Docker, cloud CLIs, toolchains...). Only then may it show terminal exercises. false until the tutor decides. */
+	technical: boolean;
 	/** Overall progress 0..1: mean of min(level, target) / target over the subskills; 0 without a skill map. */
 	progress: number;
 	referenceCount: number;
@@ -224,6 +231,12 @@ export interface QuestionPayload {
 	closedBook?: boolean;
 }
 
+/** What an exercise's submission is: code (editor), text, math (text with LaTeX-ish notation), or terminal (the learner
+ *  runs shell commands in the workspace's scratch folder; every command is logged and goes to the tutor). terminal is
+ *  for technical-preparation workspaces only (WorkspaceSummary.technical). */
+export const EXERCISE_FORMATS = ["code", "text", "math", "terminal"] as const;
+export type ExerciseFormat = (typeof EXERCISE_FORMATS)[number];
+
 export interface ExercisePayload {
 	kind: "exercise";
 	check: Check;
@@ -232,8 +245,9 @@ export interface ExercisePayload {
 	intro?: string;
 	/** The task, markdown. */
 	task: string;
-	/** What the submission is: code (editor), text, or math (text with LaTeX-ish notation). */
-	format: "code" | "text" | "math";
+	/** What the submission is: see EXERCISE_FORMATS. For terminal, the answer ("answer") is the learner's optional note
+	 *  to the tutor; the work itself is the widget's terminal log. */
+	format: ExerciseFormat;
 	language?: string;
 	starter?: string;
 	/** Shown as a collapsed hint, only if the tutor gave one. */
@@ -251,6 +265,9 @@ export type WidgetPayload = ExamPayload | QuestionPayload | ExercisePayload;
  * side questions are refused, until the learner submits it. The tutor asks for it with `closed_book`; a final exam
  * always is one.
  */
+/** Whether a widget is a terminal exercise (the learner runs commands; the server logs them). */
+export const isTerminalExercise = (payload: WidgetPayload) => payload.kind === "exercise" && payload.format === "terminal";
+
 export const isClosedBook = (payload: WidgetPayload) => payload.closedBook === true || (payload.kind === "exam" && payload.purpose === "final");
 
 /** The open closed-book widget among a workspace's widgets, if any (a workspace has at most one open widget). */
@@ -297,7 +314,42 @@ export interface Widget {
 	summary?: string;
 	gradedAt?: string;
 	createdAt: string;
+	/** A terminal exercise's command log, oldest first (absent for other widgets). */
+	terminal?: TerminalEntry[];
 }
+
+// --- terminal exercises ---
+
+/** One command the learner ran in a terminal exercise, as the server logged it. */
+export interface TerminalEntry {
+	/** 1, 2, ... within the widget. */
+	seq: number;
+	command: string;
+	/** stdout and stderr interleaved, cut to MAX_TERMINAL_OUTPUT characters. */
+	output: string;
+	/** The exit status; null when the command did not finish (timed out, or the shell exited). */
+	exitCode: number | null;
+	/** The shell's working directory after the command, relative to the scratch folder ("." for scratch itself); an
+	 *  absolute path when it left the scratch folder. */
+	cwd: string;
+	/** The command hit TERMINAL_TIMEOUT_MS and the shell was killed; the next command starts a fresh shell in scratch. */
+	timedOut?: boolean;
+	/** The shell exited (an `exit`, or killed); the next command starts a fresh shell in scratch. */
+	shellExited?: boolean;
+	/** The output was longer than MAX_TERMINAL_OUTPUT and was cut. */
+	truncated?: boolean;
+	durationMs: number;
+	ranAt: string;
+}
+
+/** Longest command the page may send. */
+export const MAX_COMMAND_CHARS = 4000;
+/** Most output kept per command. */
+export const MAX_TERMINAL_OUTPUT = 20_000;
+/** Most commands per terminal exercise. */
+export const MAX_TERMINAL_ENTRIES = 200;
+/** A command running longer is killed, with its shell. */
+export const TERMINAL_TIMEOUT_MS = 30_000;
 
 /** The marker every widget tool's result text contains, so the page can find a widget from the tool row's output when
  *  the tool call carried no tool_use id. */
@@ -337,7 +389,9 @@ export type LearnClientMessage =
 	/** Sets the phase to placement and sends the tutor the placement request (setup phase only). */
 	| { type: "learn.startPlacement"; id?: string; workspaceId: string; sessionId: string }
 	/** The learner's answers to an open widget: stored, then sent to the tutor as their message. */
-	| { type: "learn.submit"; id?: string; workspaceId: string; widgetId: number; sessionId: string; answers: Answers };
+	| { type: "learn.submit"; id?: string; workspaceId: string; widgetId: number; sessionId: string; answers: Answers }
+	/** Runs one command in an open terminal exercise's shell; replies learn.ran (or upstream's `rejected`). */
+	| { type: "learn.run"; id?: string; workspaceId: string; widgetId: number; command: string };
 
 /** Server -> client. */
 export type LearnServerMessage =
@@ -347,6 +401,8 @@ export type LearnServerMessage =
 	| { type: "learn.workspace"; id?: string; snapshot: WorkspaceSnapshot }
 	/** Reply to learn.create / learn.open: the session to switch to. */
 	| { type: "learn.opened"; id?: string; workspaceId: string; sessionId: string }
+	/** Reply to learn.run: the logged entry (the workspace snapshot that follows carries it too). */
+	| { type: "learn.ran"; id?: string; widgetId: number; entry: TerminalEntry }
 	/** Reply to the other requests. */
 	| { type: "learn.ok"; id?: string };
 
@@ -381,6 +437,8 @@ export interface LearnStoreApi {
 	/** The workspace whose folder is `dir` (a session's cwd), if any. */
 	workspaceByDir(dir: string): WorkspaceSummary | undefined;
 	dirOf(id: string): string;
+	/** <dirOf(id)>/scratch: where the tutor runs code and terminal exercises run. */
+	scratchDir(id: string): string;
 	createWorkspace(input: { name: string; goal?: string; target?: Level }): WorkspaceSummary;
 	updateWorkspace(id: string, patch: { name?: string; goal?: string; target?: Level }): WorkspaceSummary;
 	snapshot(id: string): WorkspaceSnapshot;
@@ -398,7 +456,8 @@ export interface LearnStoreApi {
 
 	skillMap(id: string): SkillMap | undefined;
 	/** Replaces the map; subskills whose id is kept keep their level and history. */
-	saveSkillMap(id: string, input: { topic: string; subskills: { id: string; name: string; description: string; branch?: string }[] }): SkillMap;
+	/** `technical`, when given, sets WorkspaceSummary.technical. */
+	saveSkillMap(id: string, input: { topic: string; technical?: boolean; subskills: { id: string; name: string; description: string; branch?: string }[] }): SkillMap;
 	setFocus(id: string, subskillId: string | undefined): void;
 	/** The evidence the subskill has toward its next level; undefined when it is not in the map. */
 	evidenceFor(id: string, subskillId: string): LevelEvidenceReport | undefined;
@@ -414,6 +473,12 @@ export interface LearnStoreApi {
 	submitWidget(id: string, widgetId: number, answers: Answers): Widget;
 	/** Records the grades (and one attempt per graded question per subskill it tests), marks the widget graded. */
 	gradeWidget(id: string, widgetId: number, input: { grades: Grade[]; summary?: string }): Widget;
+
+	/** Logs a command of an open terminal exercise (refused for any other widget, or past MAX_TERMINAL_ENTRIES);
+	 *  assigns seq and ranAt. */
+	addTerminalEntry(id: string, widgetId: number, entry: Omit<TerminalEntry, "seq" | "ranAt">): TerminalEntry;
+	/** A widget's command log, oldest first ([] for none). */
+	terminalLog(id: string, widgetId: number): TerminalEntry[];
 
 	recordAttempt(id: string, input: { subskillId: string; check: Check; verdict: Verdict; note?: string }): Attempt;
 	attempts(id: string, opts?: { subskillId?: string; limit?: number }): Attempt[];
