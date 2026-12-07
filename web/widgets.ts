@@ -20,7 +20,7 @@ import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
 import { panes } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import { storageKey } from "@get-ouroboros/ouroboros-web/src/store.ts";
 import type { ToolData } from "@get-ouroboros/ouroboros-web/src/transcript.ts";
-import { type Answers, DONT_KNOW, isClosedBook, isHarnessMessage, openClosedBook, type ExamPurpose, type Grade, type QuestionSpec, type Widget } from "../src/types.ts";
+import { type Answers, DONT_KNOW, isClosedBook, isHarnessMessage, openClosedBook, SUGGESTION_FORMATS, type ExamPurpose, type Grade, type QuestionSpec, type Widget } from "../src/types.ts";
 import {
 	answerKey,
 	answerProgress,
@@ -269,7 +269,68 @@ function autosize(area: HTMLTextAreaElement) {
 /** What a text question holds when nothing is typed: the starter of code and long answers, else "". */
 const emptyValue = (q: QuestionSpec) => (q.starter && (q.format === "code" || q.format === "long_answer") ? q.starter : "");
 
-function textInput(q: QuestionSpec, label: string, values: Answers, onChange: () => void, onEnter?: () => void): HTMLElement {
+const BULB_ICON = { d: "M6 12h4M6.5 14h3M8 2a4 4 0 0 0-2 7.5V11h4V9.5A4 4 0 0 0 8 2z" };
+/** The questions ("<widget id>:<question id>") whose suggestions were revealed, kept across re-renders of the card. */
+const revealedSuggestions = new Set<string>();
+
+/** A text answer; when the tutor gave suggestions, a "Suggest options" reveal and the list sit under the box. */
+function textInput(q: QuestionSpec, label: string, values: Answers, onChange: () => void, onEnter?: () => void, revealKey = ""): HTMLElement {
+	const field = plainTextInput(q, label, values, onChange, onEnter);
+	const options = q.suggestions;
+	if (!options?.length || !SUGGESTION_FORMATS.includes(q.format)) return field;
+	const key = answerKey(q);
+	// short_answer and long_answer: plainTextInput returns the input or textarea itself.
+	const box = field as HTMLInputElement | HTMLTextAreaElement;
+	const id = `ml-suggest-${++counter}`;
+	const wrap = el("div");
+	wrap.append(field);
+	const reveal = el("button", s.suggestBtn);
+	reveal.type = "button";
+	reveal.setAttribute("data-ml-suggest", "");
+	reveal.setAttribute("aria-controls", id);
+	reveal.append(icon(BULB_ICON), el("span", undefined, "Suggest options"));
+	const panel = el("div", s.suggestPanel);
+	panel.id = id;
+	panel.append(el("p", s.suggestLabel, "Pick one to start from. You can edit it."));
+	const list = panel.appendChild(el("div", s.suggestList));
+	const buttons = options.map((text) => {
+		const b = el("button", s.suggestOpt);
+		b.type = "button";
+		b.setAttribute("data-ml-suggest", "");
+		b.setAttribute("aria-pressed", String(box.value === text));
+		// Plain text, as it fills the box and shows once submitted.
+		b.append(icon("check"), el("span", s.suggestText, text));
+		b.addEventListener("click", () => {
+			box.value = text;
+			values[key] = box.value;
+			onChange();
+			if (box instanceof HTMLTextAreaElement) autosize(box);
+			syncPressed();
+			box.focus();
+		});
+		list.append(b);
+		return { b, text };
+	});
+	const syncPressed = () => {
+		for (const { b, text } of buttons) b.setAttribute("aria-pressed", String(box.value === text));
+	};
+	box.addEventListener("input", syncPressed);
+	const setOpen = (open: boolean) => {
+		panel.hidden = !open;
+		reveal.hidden = open;
+		reveal.setAttribute("aria-expanded", String(open));
+		if (open && revealKey) revealedSuggestions.add(revealKey);
+	};
+	reveal.addEventListener("click", () => {
+		setOpen(true);
+		buttons[0]?.b.focus();
+	});
+	setOpen(revealedSuggestions.has(revealKey));
+	wrap.append(reveal, panel);
+	return wrap;
+}
+
+function plainTextInput(q: QuestionSpec, label: string, values: Answers, onChange: () => void, onEnter?: () => void): HTMLElement {
 	const key = answerKey(q);
 	// The "I don't know" sentinel is never shown in the box; the box keeps what it had.
 	const shown = values[key] === DONT_KNOW ? emptyValue(q) : (values[key] ?? "");
@@ -335,7 +396,7 @@ function textInput(q: QuestionSpec, label: string, values: Answers, onChange: ()
 function addDontKnow(q: QuestionSpec, body: HTMLElement, values: Answers, onChange: () => void) {
 	const key = answerKey(q);
 	// The answer's own controls, taken before the checkbox joins them.
-	const controls = [...body.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>("input, textarea, button[data-ml-order]")];
+	const controls = [...body.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>("input, textarea, button[data-ml-order], button[data-ml-suggest]")];
 	// What the question held before "I don't know" was checked, restored on uncheck.
 	let previous = values[key] === DONT_KNOW ? emptyValue(q) : (values[key] ?? "");
 	const apply = (on: boolean) => {
@@ -362,7 +423,7 @@ function addDontKnow(q: QuestionSpec, body: HTMLElement, values: Answers, onChan
 }
 
 /** One question as an input: a fieldset whose legend is the prompt. */
-function questionInput(q: QuestionSpec, index: number, numbered: boolean, values: Answers, uid: string, onChange: () => void, onEnter?: () => void): HTMLElement {
+function questionInput(q: QuestionSpec, index: number, numbered: boolean, values: Answers, uid: string, widgetId: number, onChange: () => void, onEnter?: () => void): HTMLElement {
 	const set = el("fieldset", s.question);
 	const legend = set.appendChild(el("legend"));
 	legend.append(promptRow(q, index, numbered));
@@ -376,7 +437,7 @@ function questionInput(q: QuestionSpec, index: number, numbered: boolean, values
 		}
 	} else if (q.format === "match") body.append(matchInputs(q, `${uid}-q${index}`, values, onChange));
 	else if (q.format === "order") body.append(orderInputs(q, values, onChange));
-	else body.append(textInput(q, `${legendText(index, numbered)}: your answer`, values, onChange, onEnter));
+	else body.append(textInput(q, `${legendText(index, numbered)}: your answer`, values, onChange, onEnter, `${widgetId}:${answerKey(q)}`));
 	addDontKnow(q, body, values, onChange);
 	set.append(body);
 	return set;
@@ -446,7 +507,7 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 		form.append(box);
 	} else {
 		const list = el("div", `${s.questions}${p.kind === "question" ? ` ${s.single}` : ""}`);
-		questions.forEach((q, i) => list.append(questionInput(q, i, numbered, values, uid, changed, p.kind === "question" ? () => form.requestSubmit() : undefined)));
+		questions.forEach((q, i) => list.append(questionInput(q, i, numbered, values, uid, w.id, changed, p.kind === "question" ? () => form.requestSubmit() : undefined)));
 		form.append(list);
 	}
 

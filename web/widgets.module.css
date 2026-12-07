@@ -208,3 +208,29 @@ fieldset.question > legend + * { clear: both; }
 	.indent { margin-left: 0; }
 	.submit { width: 100%; margin-left: 0; }
 }
+
+/* Suggested answers: hidden until asked for. */
+.suggestBtn {
+	display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; padding: 3px 12px; border: 1px solid var(--line-strong); border-radius: 8px;
+	background: var(--bg); color: var(--text-soft); font: 500 12.5px/1.4 var(--sans); cursor: pointer;
+}
+.suggestBtn svg { width: 14px; height: 14px; }
+.suggestBtn:hover:not(:disabled) { color: var(--text); border-color: var(--text-soft); }
+.suggestBtn:focus-visible, .suggestOpt:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; }
+.suggestBtn:disabled, .suggestOpt:disabled { opacity: 0.6; cursor: default; }
+.suggestPanel { margin-top: 10px; }
+.suggestPanel[hidden], .suggestBtn[hidden] { display: none; }
+.suggestLabel { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
+.suggestList { display: flex; flex-direction: column; gap: 6px; }
+.suggestOpt {
+	display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
+	background: var(--bg); color: inherit; text-align: left; font: inherit; white-space: normal; transition: border-color 0.15s, background-color 0.15s;
+}
+.suggestOpt:active:not(:disabled) { transform: none; }
+.suggestText { min-width: 0; font: 400 15px/1.5 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; }
+.suggestOpt:hover:not(:disabled) { border-color: var(--line-strong); background: var(--sunken); }
+.suggestOpt svg { flex: none; width: 15px; height: 15px; margin-top: 4px; visibility: hidden; }
+.suggestOpt[aria-pressed="true"], .suggestOpt[aria-pressed="true"]:hover:not(:disabled) {
+	border-color: var(--clay); box-shadow: inset 0 0 0 1px var(--clay); background: color-mix(in srgb, var(--clay) 8%, var(--bg));
+}
+.suggestOpt[aria-pressed="true"] svg { visibility: visible; }
