@@ -14,7 +14,9 @@
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
     "compile": "bun run build && bun scripts/compile-entry.ts && bun build --compile --minify --target=bun-darwin-arm64 build/entry.ts --outfile dist/metalearn",
-    "version:set": "bun scripts/set-version.ts"
+    "version:set": "bun scripts/set-version.ts",
+    "site:dev": "bun run --cwd site dev",
+    "site:build": "bun run --cwd site build"
   },
   "license": "ISC",
   "bin": {

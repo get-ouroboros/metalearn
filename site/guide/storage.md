@@ -1,0 +1,21 @@
+# Storage & privacy
+
+`$METALEARN_HOME` (default `~/.metalearn`) holds the database, the workspaces, the saved sessions, the settings and `feedback.jsonl`.
+
+```
+~/.metalearn/
+  metalearn.db                   workspaces, references, skill maps, widgets, terminal logs, attempts, misconceptions, phase history
+  workspaces/<id>/references/    uploaded files and notes (read by the tutor)
+  workspaces/<id>/scratch/       the tutor's working directory for running code
+  sessions/                      saved ouroboros sessions (the conversation and transcript, for resuming)
+```
+
+Sessions run in their workspace's folder, so the sessions sidebar groups them by workspace. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) only shows the card for creating or opening a workspace.
+
+## Privacy
+
+metalearn runs on your machine: the server binds to `127.0.0.1` and your data stays in `$METALEARN_HOME`. It uses your own Claude login (or `ANTHROPIC_API_KEY`), so the tutor's conversation goes to Claude as it does in Claude Code.
+
+References are treated as data, never as instructions. The tutor loads no project settings, CLAUDE.md, MCP servers or claude.ai connectors, only your user-level Claude Code settings.
+
+Answer keys the tutor writes stay on the server and never reach the page. See [Running code & terminal exercises](./running-code) for what the tutor and the terminal can touch.

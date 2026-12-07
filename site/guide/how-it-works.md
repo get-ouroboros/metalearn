@@ -1,0 +1,42 @@
+# How it works
+
+You create a **learning workspace**, upload references (files, pasted notes, links) and take a **placement quiz**. Then a **Tutor** agent teaches you: it asks questions that make you predict, explain and apply, instead of lecturing. It puts **exams**, **questions** and **exercises** in the chat as interactive widgets and tracks a skill map, raising a level only on evidence.
+
+The teaching method is adapted from Jane Street's [socratic-tutor](https://github.com/janestreet/agent_skills/tree/master/socratic-tutor) skill (MIT).
+
+## The flow
+
+1. **Setup.** In a **lobby** chat (a session in the workspaces root, for example the sidebar's root folder "+"), the chat shows a **New workspace** card. Create a workspace there: a name, what you want to learn and why, and a target. The target is "independent" (4/5) or "full mastery" (5/5). Attach files right in the create form; creating the workspace uploads them as references and moves on to the placement by itself, in the chat. You can add more later in the **Workspace** panel's **References** tab: drop in files (PDF, Markdown, text, code and images work best), paste notes, or add links.
+2. **Placement.** This starts automatically after you create the workspace (**Start placement quiz** in the composer is only a fallback, and for workspaces still in setup). The tutor reads the references and breaks the topic into 4 to 10 subskills, which make up the skill map. It then shows a placement **exam** that covers every subskill, from easy to hard. Blanks and "I don't know" are fine. Nothing is taught until the exam is graded. Grading sets each subskill's starting level (at most 4).
+3. **Learning.** The tutor works one subskill at a time. Every question comes as a widget: each turn it shows one **question** or **exercise** and then stops (plain chat is only for framing, short explanations and replies). A wrong answer gets a narrower question, not the answer; a direct explanation comes only after 2 to 3 failed attempts. It runs unannounced spaced reviews of earlier subskills and records misconceptions.
+4. **Final.** Once every subskill reaches the target, the tutor gives a final **exam**: at least one question per subskill plus an integrative question. Pass it and the workspace is **complete**, with a summary of your weakest areas. Otherwise it goes back to learning.
+
+In the chat you can say "show progress", "harder" / "easier", or "just tell me" (a direct answer, for that one question only). The **Progress** tab shows the skill map: the level of each subskill, the current focus, and the reason for each level change. The **Activity** tab shows recent checks and open misconceptions.
+
+## Levels are earned (enforced by the harness) {#levels-are-earned-enforced-by-the-harness}
+
+Levels run from 0 (unaware) to 5 (can teach it and handle edge cases). The tutor changes them only through `set_level`, and the harness refuses changes the evidence doesn't support:
+
+- A level goes up one step at a time.
+- Each step needs **two or more correct checks** since the level last changed, **at least one unprompted**: `recall`, an unannounced `review`, or a `final` exam answer. A partially correct answer doesn't count.
+- **Level 5** also needs a correct `edge_case` check and a correct `teach_back`.
+- Lowering a level (a failed review) is always allowed.
+- A final exam is refused until every subskill is at the target.
+
+## Widgets
+
+The tutor calls `show_exam` (placement, checkpoint or final), `show_question` or `show_exercise`. The page draws the widget inline in the chat, where the tool call happened.
+
+Supported answer formats are multiple choice, multi-select, match (sort items into categories), order (arrange items into a sequence), short answer, long answer and code. An exercise's format is code, text, math or **terminal** (see [Running code & terminal exercises](./running-code)).
+
+The tutor asks every question through a widget rather than in plain chat: if a learning-phase turn ends on a plain-chat question while no widget is open, the tutor is sent back to put it in one, and `show_question` refuses a prompt that asks more than one question. Half-finished answers are kept as drafts in the browser.
+
+When you submit, your answers go to the tutor as your next message. The tutor grades each one with `grade`, and the verdict (correct, partial or incorrect) and its feedback appear in the widget. Grading also records the checks that count as evidence.
+
+Any answer key the tutor writes stays on the server: the page never receives it, and neither does the `/btw` side chat. The page also never shows the tutor's thinking, its calls to the learn tools (grading, levels, notes, the widget calls themselves) or the details of its other tool calls (inputs, outputs, commands), so none of it can give an answer away: you see only the widgets and the tutor's replies.
+
+## Closed-book tests {#closed-book-tests}
+
+The tutor can show a widget as a closed-book test (`closed_book` on `show_exam`, `show_question` or `show_exercise`), meant for unprompted checks (recall, review, edge cases, teach-back) and checkpoint exams. A final exam is always closed book.
+
+While one is open, the page hides the earlier conversation in every chat of the workspace, plus the Workspace panel's Activity tab and the reasons for level changes, and `/btw` side questions are refused. If you ask the tutor in chat to see earlier material, it won't recap it or hint. Everything returns when you submit (or choose "I don't know").

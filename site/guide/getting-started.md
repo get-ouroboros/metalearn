@@ -1,0 +1,67 @@
+# Getting started
+
+metalearn is a Socratic learning harness with a local web UI, built on the [ouroboros](https://get-ouroboros.github.io/) packages and the Claude Agent SDK (Claude models only).
+
+## Requirements
+
+- macOS on Apple Silicon (the only platform with prebuilt binaries)
+- A Claude Code login, or `ANTHROPIC_API_KEY` set
+
+## Install
+
+Install the prebuilt executable with the installer:
+
+```sh
+curl -fsSL https://get-ouroboros.github.io/metalearn/install.sh | sh
+```
+
+It installs `metalearn` to `~/.local/bin`, after verifying the download's SHA-256 checksum. The prebuilt binaries are attached to the [GitHub Releases](https://github.com/get-ouroboros/metalearn/releases).
+
+| Variable | Meaning |
+| --- | --- |
+| `METALEARN_VERSION` | Pin a version, such as `0.1.0` or `v0.1.0`. Default: the latest release |
+| `METALEARN_INSTALL_DIR` | Where to install. Default: `~/.local/bin` |
+
+```sh
+curl -fsSL https://get-ouroboros.github.io/metalearn/install.sh | METALEARN_VERSION=0.1.0 sh
+```
+
+If the install directory is not on your `PATH`, the installer prints the line to add to your shell profile.
+
+To update, run the installer again: it installs the latest release over the current one. metalearn doesn't check for updates by itself yet.
+
+## First run
+
+Sign in to Claude Code (or set `ANTHROPIC_API_KEY`), then run:
+
+```sh
+metalearn --open
+```
+
+The server starts on `127.0.0.1` and prints a URL with an access token. `--open` opens it in your browser at startup. Without it, open the URL yourself, or press `b` in the terminal (`c` copies the URL, Ctrl+C quits).
+
+The page opens in a **lobby** chat with a **New workspace** card. Create a workspace there: a name, what you want to learn and why, and a target. You can attach files right in the form. See [How it works](./how-it-works) for what happens next.
+
+Type `/restart` in the chat to restart the server on the same URL (open pages reconnect); it resumes every chat that had a conversation. When running from source it rebuilds the page first, which picks up code changes.
+
+## Build from source {#build-from-source}
+
+You need:
+
+- [Bun](https://bun.sh) 1.3 or later
+- A Claude Code login, or `ANTHROPIC_API_KEY`
+- A GitHub token with `read:packages`. The ouroboros packages are public, but GitHub Packages asks for a token even to install public npm packages.
+
+```sh
+GITHUB_TOKEN=$(gh auth token) bun install
+```
+
+If your token lacks the scope, `gh auth refresh -s read:packages` adds it. `bunfig.toml` reads the token from the environment and never writes it to a file.
+
+Then:
+
+```sh
+bun run start
+```
+
+This builds the page (`web/dist`) and starts the server on `127.0.0.1`. After one `bun run build`, `bun src/index.ts` starts it without rebuilding. The flags are in [CLI options](./cli).
