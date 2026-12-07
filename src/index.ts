@@ -16,6 +16,7 @@ import {
 	startServer,
 	WakeLock,
 } from "@get-ouroboros/ouroboros-server";
+import { compiled } from "@get-ouroboros/ouroboros-server/compiled";
 import pkg from "../package.json" with { type: "json" };
 import { banner, fitSize, formatHelp, formatRunning, printError, printStatus, printWarning } from "./banner.ts";
 import { CliError, HELP, parseCli, relaunchArgs } from "./cli.ts";
@@ -57,11 +58,15 @@ const restartInfo = (() => {
 const home = appHome(APP_NAME);
 const sessionsDir = appSessionsDir(APP_NAME);
 
-let cfg: Extract<ReturnType<typeof parseCli>, { help: false }>;
+let cfg: Extract<ReturnType<typeof parseCli>, { version: false }>;
 try {
 	const parsed = parseCli(Bun.argv.slice(2));
 	if (parsed.help) {
 		console.log(formatHelp(HELP));
+		process.exit(0);
+	}
+	if (parsed.version) {
+		console.log(`metalearn ${pkg.version}`);
 		process.exit(0);
 	}
 	cfg = parsed;
@@ -255,9 +260,11 @@ function onKey(data: string) {
 }
 
 /** /restart: rebuilds the web UI, which the server serves from disk. Throws why the restart can't go ahead. The
- *  server lets only one /restart run at a time. */
+ *  server lets only one /restart run at a time. The compiled executable has no source tree to build and embeds its web
+ *  files, so there it only checks that a restart can go ahead. */
 async function rebuild() {
 	if (quitting) throw new Error("metalearn is shutting down.");
+	if (compiled) return;
 	printStatus("Rebuilding the web UI…");
 	let out: string, err: string, code: number;
 	try {
@@ -285,7 +292,7 @@ async function restart() {
 	await teardown();
 	let child: Bun.Subprocess;
 	try {
-		child = Bun.spawn([process.execPath, Bun.main, ...relaunchArgs(Bun.argv.slice(2))], {
+		child = Bun.spawn([process.execPath, ...(compiled ? [] : [Bun.main]), ...relaunchArgs(Bun.argv.slice(2))], {
 			stdio: ["inherit", "inherit", "inherit"],
 			env: { ...process.env, METALEARN_RESTART: JSON.stringify({ address: { host: server.host, port: server.port, token: server.token }, sessions: ids }) },
 		});

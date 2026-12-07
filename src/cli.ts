@@ -23,6 +23,7 @@ Options:
   --no-sandbox        let the tutor run code without the OS sandbox (only for platforms where
                       the sandbox cannot run; commands are then limited by permission prompts only)
   --open              open the browser at startup
+  -v, --version       print the version and exit
   -h, --help          show this help
 
 Model specs: claude:<id> or a bare id.
@@ -43,20 +44,21 @@ export interface CliConfig {
 	open: boolean;
 }
 
-/** The configuration, or `help` when --help was given. */
-export function parseCli(argv: string[]): { help: true } | ({ help: false } & CliConfig) {
+/** The configuration, or `help` / `version` when --help / --version was given (--help wins). */
+export function parseCli(argv: string[]): { help: true } | { help: false; version: true } | ({ help: false; version: false } & CliConfig) {
 	let parsed: { values: Record<string, string | boolean | undefined>; positionals: string[] };
 	try {
 		parsed = parseArgs({
 			args: argv,
 			allowPositionals: true,
-			options: { model: { type: "string" }, effort: { type: "string" }, port: { type: "string" }, yolo: { type: "boolean" }, open: { type: "boolean" }, "no-run-code": { type: "boolean" }, "no-sandbox": { type: "boolean" }, help: { type: "boolean", short: "h" } },
+			options: { model: { type: "string" }, effort: { type: "string" }, port: { type: "string" }, yolo: { type: "boolean" }, open: { type: "boolean" }, "no-run-code": { type: "boolean" }, "no-sandbox": { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } },
 		});
 	} catch (e) {
 		throw new CliError(`${(e as Error).message}\n\n${HELP}`);
 	}
 	const v = parsed.values;
 	if (v.help) return { help: true };
+	if (v.version) return { help: false, version: true };
 	if (parsed.positionals.length) throw new CliError(`unexpected argument "${parsed.positionals[0]}"; metalearn takes only options\n\n${HELP}`);
 	const { kind, model } = parseModelSpec(((v.model as string | undefined) ?? DEFAULTS.tutor.model).trim());
 	if (kind !== "claude" || !model) throw new CliError(`--model: "${v.model}" is not a Claude model; use claude:<model id> or a bare Claude model id`);
@@ -64,7 +66,7 @@ export function parseCli(argv: string[]): { help: true } | ({ help: false } & Cl
 	if (!EFFORTS.includes(effort as Effort)) throw new CliError(`--effort must be one of ${EFFORTS.join(", ")}`);
 	const port = Number((v.port as string | undefined) ?? DEFAULT_PORT);
 	if (!Number.isInteger(port) || port < 0 || port > 65535) throw new CliError("--port must be a port number");
-	return { help: false, model: `claude:${model}`, effort: effort as Effort, port, portExplicit: v.port !== undefined, yolo: !!v.yolo, code: v["no-run-code"] ? "off" : v["no-sandbox"] ? "open" : "sandbox", open: !!v.open };
+	return { help: false, version: false, model: `claude:${model}`, effort: effort as Effort, port, portExplicit: v.port !== undefined, yolo: !!v.yolo, code: v["no-run-code"] ? "off" : v["no-sandbox"] ? "open" : "sandbox", open: !!v.open };
 }
 
 /** The arguments for the relaunched server after /restart: the same ones minus --open (the page is already open). */
