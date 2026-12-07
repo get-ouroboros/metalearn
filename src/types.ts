@@ -182,6 +182,10 @@ export const MAX_CHOICES = 8;
 /** Items per match or order question. */
 export const MIN_ITEMS = 2;
 export const MAX_ITEMS = 10;
+/** Formats that may take `suggestions`, and how many. */
+export const SUGGESTION_FORMATS: readonly AnswerFormat[] = ["short_answer", "long_answer"];
+export const MIN_SUGGESTIONS = 2;
+export const MAX_SUGGESTIONS = 5;
 
 /** One question, as the page shows it (the answer key never reaches the page). Markdown in prompt, choices and items. */
 export interface QuestionSpec {
@@ -197,6 +201,10 @@ export interface QuestionSpec {
 	language?: string;
 	/** code / long_answer: text the answer box starts with. */
 	starter?: string;
+	/** short_answer / long_answer in a probe question widget that asks the learner to make something of their own (a
+	 *  memory hook, a mnemonic, an analogy, an example): 2..5 ready-made answers the page offers behind a "Suggest
+	 *  options" button, for a learner who cannot come up with one. Picking one fills the answer box, still editable. */
+	suggestions?: string[];
 	/** The subskills it tests (exam questions may test several; an integrative question at least two). */
 	subskillIds: string[];
 	/** 1 easy .. 5 hard. */

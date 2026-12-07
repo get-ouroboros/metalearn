@@ -576,3 +576,26 @@ test("closedBook survives the round trip; a final exam is closed book without it
 	expect(isClosedBook(exam("final", []).payload)).toBe(true);
 	expect(isClosedBook(exam("checkpoint", []).payload)).toBe(false);
 });
+
+test("suggestions are accepted only on an open-book probe short or long answer, 2 to 5, distinct", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	const ask1 = (check: Check, extra: Partial<QuestionSpec>, closedBook = false) =>
+		store.showWidget(id, { payload: { kind: "question", check, question: q("h", ["vectors"], extra), ...(closedBook ? { closedBook: true } : {}) } });
+	const two = ["a rhyme", "an image"];
+	expect(ask1("probe", { suggestions: two }).payload).toMatchObject({ question: { suggestions: two } });
+	expect(ask1("probe", { format: "long_answer", suggestions: ["a", "b", "c", "d", "e"] }).id).toBeGreaterThan(0);
+	expect(refusal(() => ask1("recall", { suggestions: two }))).toContain("unprompted");
+	expect(refusal(() => ask1("probe", { suggestions: two }, true))).toContain("closed-book");
+	expect(refusal(() => ask1("probe", { format: "multiple_choice", choices: ["x", "y"], suggestions: two }))).toContain("only short_answer and long_answer");
+	expect(refusal(() => ask1("probe", { suggestions: ["only one"] }))).toContain("2 to 5");
+	expect(refusal(() => ask1("probe", { suggestions: ["a", "b", "c", "d", "e", "f"] }))).toContain("2 to 5");
+	expect(refusal(() => ask1("probe", { suggestions: ["a", " "] }))).toContain("non-empty");
+	expect(refusal(() => ask1("probe", { suggestions: ["a", " a "] }))).toContain("identical");
+	expect(refusal(() => ask1("probe", { suggestions: ["a", "two\nlines"] }))).toContain("use long_answer");
+	expect(ask1("probe", { format: "long_answer", suggestions: ["a", "two\nlines"] }).id).toBeGreaterThan(0);
+	// An empty list means none, even where suggestions are not allowed.
+	expect(ask1("probe", { suggestions: [] }).id).toBeGreaterThan(0);
+	expect(ask1("recall", { suggestions: [] }, true).id).toBeGreaterThan(0);
+	expect(refusal(() => store.showWidget(id, exam("checkpoint", [q("a", ["eigen"], { suggestions: two }), q("b", ["eigen"])])))).toContain("not an exam");
+});

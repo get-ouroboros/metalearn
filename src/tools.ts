@@ -132,6 +132,9 @@ const choiceLines = (q: QuestionSpec): string[] =>
 			? ["Items (shown in this scrambled order):", ...(q.items ?? []).map((c, i) => `  ${i + 1}. ${c}`)]
 			: (q.choices ?? []).map((c, i) => `  ${choiceLetter(i)}. ${c}`);
 
+/** The suggestions of a question, numbered, for the tutor (the learner sees them only on asking). */
+const suggestionLines = (q: QuestionSpec): string[] => (q.suggestions?.length ? ["Suggestions (hidden until the learner asks):", ...q.suggestions.map((c, i) => `  ${i + 1}. ${c}`)] : []);
+
 /** A widget as readable text: its questions, the learner's answers, the grades; the answer key only if given. */
 function widgetText(w: Widget, key?: Record<string, string>): string {
 	const p = w.payload;
@@ -147,7 +150,7 @@ function widgetText(w: Widget, key?: Record<string, string>): string {
 		if (p.instructions) lines.push(`Instructions: ${p.instructions}`);
 		for (const q of p.questions) section(q.id, q.prompt, [`Format: ${q.format}; tests: ${q.subskillIds.join(", ")}${q.difficulty ? `; difficulty ${q.difficulty}` : ""}`, ...choiceLines(q)]);
 	} else if (p.kind === "question") {
-		section(p.question.id, p.question.prompt, [`Format: ${p.question.format}; tests: ${p.question.subskillIds.join(", ")}`, ...choiceLines(p.question)]);
+		section(p.question.id, p.question.prompt, [`Format: ${p.question.format}; tests: ${p.question.subskillIds.join(", ")}`, ...choiceLines(p.question), ...suggestionLines(p.question)]);
 	} else {
 		section("answer", p.task, [`Format: ${p.format}; tests: ${p.subskillIds.join(", ")}`]);
 	}
@@ -219,7 +222,11 @@ const answerKeyField = z.string().optional().describe("Your private model answer
 const examQuestion = z.object({ ...questionShape, answer_key: answerKeyField });
 const nonExamCheck = z.enum(CHECKS).describe("What kind of check this is (probe, recall, review, edge_case, teach_back or devils_advocate; placement and final come only from exams).");
 
-const toSpec = (q: z.infer<typeof examQuestion>): QuestionSpec => ({
+const suggestionsField = z
+	.array(z.string())
+	.optional()
+	.describe("2 to 5 ready-made answers, for a short_answer or long_answer in a probe question that asks the learner to create something personal with no single right answer (a memory hook, mnemonic, analogy or example of their own). The learner may pick one if they cannot come up with their own, and can edit it. Hidden until the learner asks. Plain text, no markdown; one line each for short_answer. Never for a question that tests knowledge: suggestions would give the answer away. Not for exams, closed-book checks or other check kinds.");
+const toSpec = (q: z.infer<typeof examQuestion> & { suggestions?: string[] }): QuestionSpec => ({
 	id: q.id,
 	prompt: q.prompt,
 	format: q.format,
@@ -227,6 +234,7 @@ const toSpec = (q: z.infer<typeof examQuestion>): QuestionSpec => ({
 	...(q.items ? { items: q.items } : {}),
 	...(q.language ? { language: q.language } : {}),
 	...(q.starter ? { starter: q.starter } : {}),
+	...(q.suggestions?.length ? { suggestions: q.suggestions } : {}),
 	subskillIds: q.subskillIds,
 	...(q.difficulty ? { difficulty: q.difficulty } : {}),
 });
@@ -301,8 +309,8 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 		),
 		tool(
 			"show_question",
-			"Show one question widget in the chat (learning phase; also the final phase, for a follow-up). Use it for a Socratic check: one question at a time, then end your turn. Every question for the learner goes in a widget. Pick the format that fits: match to classify items into categories, order for a sequence, multiple_choice or multi_select sparingly, short_answer, long_answer or code. Name the subskills it tests and what kind of check it is: probe (prompted, right after teaching), recall (unprompted), review (spaced re-test of an earlier subskill), edge_case, teach_back or devils_advocate. Only unprompted checks (recall, review) count toward raising a level the way the rules require. Set closed_book for an unprompted check: the learner then cannot look back at the conversation while it is open. A prompt that asks two or more questions is refused. The learner's answer comes back as the next message.",
-			{ check: nonExamCheck, question: z.object({ ...questionShape, answer_key: answerKeyField }).describe("The question."), closed_book: closedBookField },
+			"Show one question widget in the chat (learning phase; also the final phase, for a follow-up). Use it for a Socratic check: one question at a time, then end your turn. Every question for the learner goes in a widget. Pick the format that fits: match to classify items into categories, order for a sequence, multiple_choice or multi_select sparingly, short_answer, long_answer or code. Name the subskills it tests and what kind of check it is: probe (prompted, right after teaching), recall (unprompted), review (spaced re-test of an earlier subskill), edge_case, teach_back or devils_advocate. Only unprompted checks (recall, review) count toward raising a level the way the rules require. Set closed_book for an unprompted check: the learner then cannot look back at the conversation while it is open. A prompt that asks two or more questions is refused. For a probe that asks the learner to make something of their own (a memory hook, mnemonic, analogy, example), give 2 to 5 suggestions they can pick from if stuck; never on a question that tests knowledge. The learner's answer comes back as the next message.",
+			{ check: nonExamCheck, question: z.object({ ...questionShape, suggestions: suggestionsField, answer_key: answerKeyField }).describe("The question."), closed_book: closedBookField },
 			guarded((a, extra) => {
 				const problem = singleQuestionProblem(a.question.prompt);
 				if (problem) return fail(problem);

@@ -129,3 +129,21 @@ test("the harness's own chat messages are recognised, a learner's own text is no
 	expect(isHarnessMessage("Submitted my homework")).toBe(false);
 	expect(isHarnessMessage("hi")).toBe(false);
 });
+
+test("a picked suggestion is marked in the submission, an edited one is not", () => {
+	const sug = ["A rhyme", "A story"];
+	const q: QuestionPayload = { kind: "question", check: "probe", question: { id: "q1", prompt: "Make a hook", format: "short_answer", suggestions: sug, subskillIds: ["s"] } };
+	expect(formatSubmission(widget(3, q), { q1: "A rhyme" })).toContain("q1 (Make a hook): A rhyme (picked suggestion 1 unedited)");
+	expect(formatSubmission(widget(3, q), { q1: "A rhyme, edited" })).not.toContain("picked");
+	expect(formatSubmission(widget(3, q), { q1: "" })).not.toContain("picked");
+	const long: QuestionPayload = { ...q, question: { ...q.question, format: "long_answer", suggestions: ["A rhyme", "Line one\nline two"] } };
+	expect(formatSubmission(widget(3, long), { q1: "Line one\nline two" })).toContain("q1 (Make a hook):\n> Line one\n> line two\n(picked suggestion 2 unedited)");
+	const plain: QuestionPayload = { ...q, question: { ...q.question, suggestions: undefined } };
+	expect(formatSubmission(widget(3, plain), { q1: "A rhyme" })).not.toContain("picked");
+});
+
+test("the tutor prompt explains suggestions", () => {
+	const p = tutorPrompt();
+	expect(p).toContain("suggestions");
+	expect(p).toContain("never give suggestions on a question that tests knowledge".replace("never", "Never"));
+});

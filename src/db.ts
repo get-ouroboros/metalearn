@@ -20,6 +20,7 @@ import {
 	LEVELS,
 	type Level,
 	type LearnStoreApi,
+	isClosedBook,
 	ITEM_FORMATS,
 	MAX_CHOICES,
 	MAX_ITEMS,
@@ -28,6 +29,9 @@ import {
 	MAX_REFERENCES,
 	DONT_KNOW,
 	MAX_SUBSKILLS,
+	MAX_SUGGESTIONS,
+	MIN_SUGGESTIONS,
+	SUGGESTION_FORMATS,
 	MIN_CHOICES,
 	MIN_ITEMS,
 	MIN_SUBSKILLS,
@@ -131,6 +135,19 @@ export function missingForRaise(sub: Pick<Subskill, "id" | "level" | "levelChang
 		if (!e.teachBack) missing.push("a correct teach_back check");
 	}
 	return missing;
+}
+
+/** Why `q` may not carry suggestions in `payload` (empty when it may). */
+function suggestionsProblem(q: QuestionSpec, payload: WidgetPayload): string {
+	const s = q.suggestions ?? [];
+	if (payload.kind !== "question") return "has suggestions, but only a question widget (show_question) takes them, not an exam";
+	if (!SUGGESTION_FORMATS.includes(q.format)) return `has suggestions but its format is ${q.format}; only ${SUGGESTION_FORMATS.join(" and ")} take them`;
+	if (payload.check !== "probe") return `has suggestions on a ${payload.check} check, which would give away the answer of an unprompted check; suggestions are for a probe where the learner makes something of their own`;
+	if (isClosedBook(payload)) return "has suggestions on a closed-book check, which would give away the answer; suggestions are for an open-book probe";
+	if (!Array.isArray(s) || s.length < MIN_SUGGESTIONS || s.length > MAX_SUGGESTIONS || s.some((x) => typeof x !== "string" || !x.trim())) return `needs ${MIN_SUGGESTIONS} to ${MAX_SUGGESTIONS} non-empty suggestions`;
+	if (q.format === "short_answer" && s.some((x) => /[\r\n]/.test(x))) return "has a suggestion of several lines, which a short_answer box cannot hold; use long_answer";
+	if (new Set(s.map((x) => x.trim())).size !== s.length) return "has two identical suggestions";
+	return "";
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -772,6 +789,11 @@ export class LearnStore implements LearnStoreApi {
 				else if (q.format === "order" && new Set(q.items.map((c) => c.trim())).size !== q.items.length) problems.push(`${label} has two identical items, which the learner could not tell apart when ordering them`);
 			} else if (q.items?.length) problems.push(`${label} has items but its format is ${q.format}; only ${ITEM_FORMATS.join(" and ")} take items`);
 			if (q.difficulty !== undefined && !(Number.isInteger(q.difficulty) && q.difficulty >= 1 && q.difficulty <= 5)) problems.push(`${label} has a difficulty outside 1 to 5`);
+			// An empty list means none (models often send [] for an optional array).
+			if (q.suggestions !== undefined && (!Array.isArray(q.suggestions) || q.suggestions.length > 0)) {
+				const why = suggestionsProblem(q, payload);
+				if (why) problems.push(`${label} ${why}`);
+			}
 			testsOf(q, label);
 		}
 		if (payload.kind === "exam") {

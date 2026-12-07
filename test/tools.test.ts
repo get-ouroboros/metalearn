@@ -281,3 +281,28 @@ test("show_question refuses a prompt that asks two questions and shows no widget
 	expect(good.isError).toBe(false);
 	expect(s.store.listWidgets(s.id)).toHaveLength(before + 1);
 });
+
+test("show_question carries suggestions through and widget_get lists them; unsuitable ones are refused", async () => {
+	const s = setup();
+	await toLearning(s);
+	const sug = ["Eigen = own: a vector that keeps its own direction", "A dog that only stretches, never turns"];
+	const ok = await s.call("show_question", { check: "probe", question: qa("h", ["eigen"], { prompt: "Write your own memory hook for eigenvectors.", suggestions: sug }) });
+	expect(ok.isError).toBe(false);
+	const wid = s.store.listWidgets(s.id).at(-1)?.id ?? 0;
+	expect(s.store.widget(s.id, wid)?.payload).toMatchObject({ question: { suggestions: sug } });
+	const text = (await s.call("widget_get", { widgetId: wid })).text;
+	expect(text).toContain(`Suggestions (hidden until the learner asks):\n  1. ${sug[0]}\n  2. ${sug[1]}`);
+	const recall = await s.call("show_question", { check: "recall", question: qa("h", ["eigen"], { suggestions: sug }) });
+	expect(recall.isError).toBe(true);
+	expect(recall.text).toContain("unprompted");
+	const closed = await s.call("show_question", { check: "probe", closed_book: true, question: qa("h", ["eigen"], { suggestions: sug }) });
+	expect(closed.isError).toBe(true);
+	const mc = await s.call("show_question", { check: "probe", question: qa("h", ["eigen"], { format: "multiple_choice", choices: ["a", "b"], suggestions: sug }) });
+	expect(mc.isError).toBe(true);
+	const one = await s.call("show_question", { check: "probe", question: qa("h", ["eigen"], { suggestions: ["x"] }) });
+	expect(one.isError).toBe(true);
+	// An empty list means none: accepted on any check, and not stored.
+	const none = await s.call("show_question", { check: "recall", closed_book: true, question: qa("h2", ["eigen"], { suggestions: [] }) });
+	expect(none.isError).toBe(false);
+	expect(s.store.listWidgets(s.id).at(-1)?.payload).not.toHaveProperty("question.suggestions");
+});
