@@ -262,6 +262,8 @@ function orderInputs(q: QuestionSpec, values: Answers, onChange: () => void): HT
 
 /** Grows a textarea to its content (up to a limit), so a long answer needs no inner scrolling. */
 function autosize(area: HTMLTextAreaElement) {
+	// Not laid out (detached or hidden): measuring now would collapse the box.
+	if (!area.isConnected || !area.scrollHeight) return;
 	area.style.height = "auto";
 	area.style.height = `${Math.min(area.scrollHeight + 2, 480)}px`;
 }
@@ -367,6 +369,8 @@ function plainTextInput(q: QuestionSpec, label: string, values: Answers, onChang
 		onChange();
 		autosize(area);
 	});
+	// A restored draft or starter opens at its full height, once the card is on the page (scan places it synchronously).
+	if (shown) queueMicrotask(() => autosize(area));
 	if (!isCode) return area;
 	// Tab types a tab in the editor; Escape first lets the next Tab move on, so the keyboard is never trapped.
 	let release = false;
