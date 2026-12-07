@@ -12,6 +12,14 @@ metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouro
 
 **Upstream change.** Have `Updater` give the "restarting" status time to go out before it calls `restart` (or have `startServer`'s `stop()` let pending frames flush). Expose whether an install has begun (an `installing` getter that covers the wait for a running check), and have `startServer` refuse `/restart` while it does, since it already holds the updater.
 
+### Export the Tailscale remote-control helper from ouroboros-server
+
+**What metalearn needs.** Remote control over Tailscale (`--remote`, the `r` key, `/rc`). The 3.3.0 server already takes `remote`, `onEnableRemote`, `enableRemote()`, `setRemoteLive()` and shows the Phone URL, but the part that finds the Tailscale CLI, checks the tailnet can serve HTTPS, and runs and supervises `tailscale serve` lives only in the upstream app, not in a package. The QR code of the Phone URL is also app code. Also, `/rc off` (`onDisableRemote`) exists only in 4.x, so on 3.3.0 metalearn cannot turn remote control off from the page; upgrading resolves that.
+
+**What it does in the meantime.** `src/tailscale.ts` is copied from the app's `src/tailscale.ts` (`findTailnet`, `startServe`, `RemoteControl`, with tests in `test/tailscale.test.ts`), and `src/banner.ts` renders the QR code with the `uqr` dependency (`qrCode`). `src/index.ts` wires them to `startServer`'s `onEnableRemote` and `server.enableRemote` / `setRemoteLive`.
+
+**Upstream change.** Move `findTailnet`, `RemoteControl` (and its types) and `qrCode` into `@get-ouroboros/ouroboros-server` and export them, so apps don't copy them.
+
 ## Resolved in 3.3.0
 
 - Narration told apart from thinking: the Claude backend now emits prose the tutor wrote before a tool call as a `narration` event (its one-line summary), not as `thinking`. metalearn chooses to keep hiding it: `redactEvent` (`src/redact.ts`) drops narration as it drops thinking, now by name rather than as thinking, since nothing checks that such prose holds no answer. The tutor's prompt (`src/prompts.ts`) still tells it that prose before a tool call never reaches the learner, and to put explanations in the next widget's `intro`. The backend's default `narration: "separate"` holds each thinking block until it ends; that costs metalearn nothing, since it shows neither.
