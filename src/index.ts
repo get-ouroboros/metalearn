@@ -22,6 +22,7 @@ import { CliError, HELP, parseCli, relaunchArgs } from "./cli.ts";
 import { APP_NAME } from "./defaults.ts";
 import { LearnStore } from "./db.ts";
 import { learnPage } from "./page.ts";
+import { createTerminalRunner } from "./terminal.ts";
 import { createSessionManager, openWorkspace, resumeSession, SessionStores, type SessionDeps } from "./session.ts";
 
 /** The built page (`bun run build`). Without it the server answers that the web UI is not built. */
@@ -154,7 +155,10 @@ const crash = (e: unknown) => {
 process.on("uncaughtException", crash);
 process.on("unhandledRejection", crash);
 
-const page = learnPage(store, { sessions, openWorkspace: (id) => openWorkspace(deps, sessions, id), onError: (e) => printWarning(e.message) });
+// The learner's shells for terminal exercises; --no-run-code turns them off.
+const terminal = cfg.code === "off" ? undefined : createTerminalRunner();
+process.on("exit", () => terminal?.closeAll());
+const page = learnPage(store, { sessions, terminal, openWorkspace: (id) => openWorkspace(deps, sessions, id), onError: (e) => printWarning(e.message) });
 const isPortTaken = (e: unknown) => (e as { code?: string }).code === "EADDRINUSE";
 // Set when a /restart or a quit begins; the key handler, rebuild and restart check it.
 let quitting = false;
@@ -303,6 +307,7 @@ async function restart() {
 async function teardown() {
 	releaseKeys();
 	server.stop();
+	terminal?.closeAll();
 	await sessions.closeAll();
 	flushHistory();
 	wakeLock.dispose();

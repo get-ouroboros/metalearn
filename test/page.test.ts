@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LearnStore } from "../src/db.ts";
 import { learnPage } from "../src/page.ts";
+import { createTerminalRunner, type TerminalRunner } from "../src/terminal.ts";
 import { formatSubmission, PLACEMENT_REQUEST } from "../src/prompts.ts";
-import { MAX_REFERENCE_BYTES, TUTOR, type LearnServerMessage } from "../src/types.ts";
+import { MAX_COMMAND_CHARS, MAX_REFERENCE_BYTES, MAX_TERMINAL_ENTRIES, TUTOR, type LearnServerMessage } from "../src/types.ts";
 
 const dirs: string[] = [];
 const stores: LearnStore[] = [];
@@ -14,7 +15,7 @@ afterEach(() => {
 	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function setup() {
+function setup(terminal?: TerminalRunner) {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-page-")));
 	dirs.push(base);
 	const store = new LearnStore(join(base, "home"));
@@ -32,6 +33,7 @@ function setup() {
 		sessions: sessions as never,
 		openWorkspace: (id) => (opened.push(id), { sessionId: `session-${id}` }),
 		onError: (e) => errors.push(e),
+		terminal,
 	});
 	const replies: unknown[] = [];
 	const send = (msg: Record<string, unknown>) => page.onMessage(msg as never, { reply: (m) => void replies.push(m) });
@@ -231,4 +233,106 @@ test("publishTo: the list after every change, and the snapshot of a changed work
 	out.length = 0;
 	store.addNote(ws.id, { title: "n2", text: "t" });
 	expect(out).toEqual([]);
+});
+
+// --- terminal exercises ---
+
+const runners: TerminalRunner[] = [];
+afterEach(() => {
+	for (const r of runners.splice(0)) r.closeAll();
+});
+
+function terminalSetup() {
+	const runner = createTerminalRunner();
+	runners.push(runner);
+	const t = setup(runner);
+	showQuestion(t.store, t.ws.id); // gets the workspace into the learning phase, with a skill map
+	t.store.saveSkillMap(t.ws.id, { topic: "t", technical: true, subskills: [{ id: "a", name: "A", description: "d" }, { id: "b", name: "B", description: "d" }] });
+	const exercise = (format: "terminal" | "text") =>
+		t.store.showWidget(t.ws.id, { payload: { kind: "exercise", check: "probe", title: "Shell", task: "Do it", format, subskillIds: ["a"] } });
+	const waitReply = async () => {
+		for (let i = 0; i < 200 && !t.replies.length; i++) await Bun.sleep(25);
+		return t.replies.shift() as Record<string, unknown>;
+	};
+	return { ...t, exercise, waitReply };
+}
+
+test("run: runs the command in scratch, logs it, and replies with the entry", async () => {
+	const { send, ws, store, exercise, waitReply } = terminalSetup();
+	const w = exercise("terminal");
+	expect(send({ type: "learn.run", workspaceId: ws.id, widgetId: w.id, command: "echo hi; pwd" })).toBe(true);
+	const reply = await waitReply();
+	expect(reply.type).toBe("learn.ran");
+	expect(reply.widgetId).toBe(w.id);
+	const entry = reply.entry as { command: string; output: string; exitCode: number; cwd: string; seq: number };
+	expect(entry).toMatchObject({ command: "echo hi; pwd", exitCode: 0, cwd: ".", seq: 1 });
+	expect(entry.output).toStartWith("hi\n");
+	expect(entry.output).toContain("scratch");
+	expect(store.terminalLog(ws.id, w.id)).toHaveLength(1);
+});
+
+test("run: refusals", async () => {
+	const { send, ws, store, exercise } = terminalSetup();
+	const text = exercise("text");
+	const w = exercise("terminal"); // showing a widget supersedes the one before
+	const run = (msg: Record<string, unknown>) => refused(send, { type: "learn.run", workspaceId: ws.id, widgetId: w.id, command: "echo", ...msg });
+	expect(run({ command: "" })).toContain("empty");
+	expect(run({ command: "  \n " })).toContain("empty");
+	expect(run({ command: 5 })).toContain("text");
+	expect(run({ command: "x".repeat(MAX_COMMAND_CHARS + 1) })).toContain("at most");
+	expect(run({ widgetId: "1" })).toContain("widget id");
+	expect(run({ widgetId: 99 })).toContain("no widget #99");
+	expect(run({ widgetId: text.id })).toContain("not a terminal exercise");
+	store.submitWidget(ws.id, w.id, {});
+	expect(run({})).toContain("not open");
+	// no runner: terminal exercises are off
+	const off = setup();
+	expect(refused(off.send, { type: "learn.run", workspaceId: off.ws.id, widgetId: 1, command: "ls" })).toContain("--no-run-code");
+});
+
+test("run: a terminal exercise's shell is closed once the widget is no longer open, however it closes", async () => {
+	const { send, ws, store, exercise, waitReply, replies } = terminalSetup();
+	const runner = runners.at(-1)!;
+	const opened = async () => {
+		const w = exercise("terminal");
+		send({ type: "learn.run", workspaceId: ws.id, widgetId: w.id, command: "V=1" });
+		expect((await waitReply()).type).toBe("learn.ran");
+		expect(runner.live(ws.id)).toEqual([w.id]);
+		return w;
+	};
+	// Submitted from the page.
+	const a = await opened();
+	send({ type: "learn.submit", workspaceId: ws.id, widgetId: a.id, sessionId: "s1", answers: {} });
+	expect(runner.live(ws.id)).toEqual([]);
+	replies.splice(0);
+	// Superseded by the tutor's next widget.
+	await opened();
+	exercise("text");
+	expect(runner.live(ws.id)).toEqual([]);
+	// Graded from plain chat while still open.
+	const c = await opened();
+	store.gradeWidget(ws.id, c.id, { grades: [{ questionId: "answer", verdict: "correct", feedback: "ok" }] });
+	expect(runner.live(ws.id)).toEqual([]);
+});
+
+test("run: at MAX_TERMINAL_ENTRIES the command is refused before it runs", () => {
+	const { send, ws, store, exercise } = terminalSetup();
+	const runner = runners.at(-1)!;
+	const w = exercise("terminal");
+	for (let i = 0; i < MAX_TERMINAL_ENTRIES; i++) store.addTerminalEntry(ws.id, w.id, { command: `echo ${i}`, output: "", exitCode: 0, cwd: ".", durationMs: 1 });
+	let ran = 0;
+	const run = runner.run;
+	runner.run = (...args) => (ran++, run(...args));
+	expect(refused(send, { type: "learn.run", workspaceId: ws.id, widgetId: w.id, command: "echo one more" })).toContain(`${MAX_TERMINAL_ENTRIES} commands`);
+	expect(ran).toBe(0);
+});
+
+test("run: a widget submitted while the command ran is rejected, not logged", async () => {
+	const { send, ws, store, exercise, waitReply } = terminalSetup();
+	const w = exercise("terminal");
+	send({ type: "learn.run", workspaceId: ws.id, widgetId: w.id, command: "sleep 0.3" });
+	store.submitWidget(ws.id, w.id, {});
+	const reply = await waitReply();
+	expect(reply.type).toBe("rejected");
+	expect(store.terminalLog(ws.id, w.id)).toHaveLength(0);
 });

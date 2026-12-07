@@ -5,14 +5,18 @@
 
 import type { CustomMessage, MessageContext, Session } from "@get-ouroboros/ouroboros-server";
 import { PLACEMENT_REQUEST, formatSubmission } from "./prompts.ts";
+import type { TerminalRunner } from "./terminal.ts";
 import {
 	type LearnClientMessage,
 	type LearnServerMessage,
 	type LearnStoreApi,
+	isTerminalExercise,
 	LEVELS,
 	type Level,
+	MAX_COMMAND_CHARS,
 	MAX_NOTE_CHARS,
 	MAX_REFERENCE_BYTES,
+	MAX_TERMINAL_ENTRIES,
 	TUTOR,
 	type WorkspaceSnapshot,
 } from "./types.ts";
@@ -34,6 +38,8 @@ export interface LearnPageOptions {
 	openWorkspace: (workspaceId: string) => { sessionId: string };
 	/** Where a failed background turn is reported. Default: console.error. */
 	onError?: (e: Error) => void;
+	/** The learner's shells for terminal exercises; undefined turns them off (--no-run-code). */
+	terminal?: TerminalRunner;
 }
 
 export interface LearnPage {
@@ -144,6 +150,15 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 		return entry.session;
 	};
 
+	// A terminal exercise's shell lives only while the widget is open: once it is submitted, graded from plain chat or
+	// superseded by a newer widget, its shell (and anything still running in it) is killed.
+	const terminal = opts.terminal;
+	if (terminal)
+		store.subscribe((id) => {
+			if (id === undefined) return;
+			for (const widgetId of terminal.live(id)) if (store.widget(id, widgetId)?.status !== "open") terminal.close(id, widgetId);
+		});
+
 	return {
 		onConnect: (send, ctx) => {
 			send(workspacesMessage());
@@ -242,6 +257,26 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					const widget = store.submitWidget(id, widgetId, given);
 					session.after(TUTOR, formatSubmission(widget, widget.answers ?? given), undefined, undefined, { hidden: true }).catch(onError);
 					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.run": {
+					const id = existing(workspaceId(msg));
+					const widgetId = whole(msg, "widgetId", "widget id");
+					const command = text(msg, "command", { max: MAX_COMMAND_CHARS, required: true })!;
+					if (!terminal) throw new Error("Terminal exercises are off in this session (--no-run-code).");
+					const widget = store.widget(id, widgetId);
+					if (!widget) throw new Error(`There is no widget #${widgetId} in this workspace.`);
+					if (!isTerminalExercise(widget.payload)) throw new Error(`Widget #${widgetId} is not a terminal exercise.`);
+					if (widget.status !== "open") throw new Error(`Widget #${widgetId} is ${widget.status}, not open for commands.`);
+					// Checked before running, so no command runs that the log would then refuse.
+					if ((widget.terminal?.length ?? 0) >= MAX_TERMINAL_ENTRIES) throw new Error(`This terminal exercise already has ${MAX_TERMINAL_ENTRIES} commands, the most it logs; submit it.`);
+					terminal
+						.run(id, widgetId, store.scratchDir(id), command)
+						.then((result) => {
+							const entry = store.addTerminalEntry(id, widgetId, result);
+							ctx.reply({ type: "learn.ran", widgetId, entry } satisfies LearnServerMessage);
+						})
+						.catch((e) => ctx.reply({ type: "rejected", message: (e as Error).message } as never));
 					return true;
 				}
 				default:
