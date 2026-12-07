@@ -32,7 +32,7 @@ Type `/restart` in the chat to pick up code changes: it rebuilds the page, resta
 | `--effort <level>` | `low`, `medium`, `high`, `xhigh` or `max`; default `medium` |
 | `--port <n>` | Port; default 4318 (a free port if taken, unless given explicitly) |
 | `--yolo` | Skip permission prompts |
-| `--no-run-code` | The tutor cannot run code (no shell, no file writes) |
+| `--no-run-code` | The tutor cannot run code (no shell, no file writes), and terminal exercises are off |
 | `--no-sandbox` | The tutor runs code without the OS sandbox; only permission prompts guard it |
 | `--open` | Open the browser at startup |
 
@@ -59,7 +59,7 @@ Levels run from 0 (unaware) to 5 (can teach it and handle edge cases). The tutor
 
 ### Widgets
 
-The tutor calls `show_exam` (placement, checkpoint or final), `show_question` or `show_exercise`. The page draws the widget inline in the chat, where the tool call happened. Supported answer formats are multiple choice, multi-select, match (sort items into categories), order (arrange items into a sequence), short answer, long answer and code. The tutor asks every question through a widget rather than in plain chat: if a learning-phase turn ends on a plain-chat question while no widget is open, the tutor is sent back to put it in one, and `show_question` refuses a prompt that asks more than one question. Half-finished answers are kept as drafts in the browser.
+The tutor calls `show_exam` (placement, checkpoint or final), `show_question` or `show_exercise`. The page draws the widget inline in the chat, where the tool call happened. Supported answer formats are multiple choice, multi-select, match (sort items into categories), order (arrange items into a sequence), short answer, long answer and code. An exercise's format is code, text, math or **terminal** (see below). The tutor asks every question through a widget rather than in plain chat: if a learning-phase turn ends on a plain-chat question while no widget is open, the tutor is sent back to put it in one, and `show_question` refuses a prompt that asks more than one question. Half-finished answers are kept as drafts in the browser.
 
 When you submit, your answers go to the tutor as your next message. The tutor grades each one with `grade`, and the verdict (correct, partial or incorrect) and its feedback appear in the widget. Grading also records the checks that count as evidence. Any answer key the tutor writes stays on the server: the page never receives it, and neither does the `/btw` side chat. The page also never shows the tutor's thinking, its calls to the learn tools (grading, levels, notes, the widget calls themselves) or the details of its other tool calls (inputs, outputs, commands), so none of it can give an answer away: you see only the widgets and the tutor's replies.
 
@@ -76,13 +76,15 @@ By default the tutor has **Bash, Write and Edit** for exercises. It can run your
 - Common credential stores are unreadable: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.netrc`, `~/.docker`, `~/.kube` and `~/Library/Keychains`.
 - Commands can't escape the sandbox, because `allowUnsandboxedCommands` is off.
 
+**Terminal exercises.** At placement the tutor decides from the topic whether the workspace is *technical preparation* (hands-on with a shell: Linux, git, Docker, cloud CLIs, networking tools, build toolchains; not history, maths theory or languages) and records it with `skill_map_save`. Only then may it set an exercise in the `terminal` format: you get a terminal in the chat and each command you type runs in a persistent bash in the workspace's `scratch/` folder, the tutor's own working directory, where it prepares the task's files. This shell is **real and not sandboxed**: it runs with your own permissions on your computer, with a minimal environment (no API keys or tokens are passed to it). Each command is limited to 30 s, there is no TTY (no editors, pagers or password prompts) and stdin is empty; the shell keeps its directory and variables between commands. The server logs every command with its output, exit code and directory in `metalearn.db`, and sends the log to the tutor with your submission, so it grades what you did, not only the end state. `--no-run-code` turns terminal exercises off.
+
 A hook also confines Write and Edit to `scratch/`, resolving symlinks. Commands still go through the permission mode: auto mode by default, where Claude Code's classifier approves safe calls and asks you about the rest (none under `--yolo`). Use `--no-sandbox` where the sandbox can't run, or `--no-run-code` to turn code running off.
 
 ## Storage
 
 ```
 ~/.metalearn/
-  metalearn.db                   workspaces, references, skill maps, widgets, attempts, misconceptions, phase history
+  metalearn.db                   workspaces, references, skill maps, widgets, terminal logs, attempts, misconceptions, phase history
   workspaces/<id>/references/    uploaded files and notes (read by the tutor)
   workspaces/<id>/scratch/       the tutor's working directory for running code
   sessions/                      saved ouroboros sessions (the conversation and transcript, for resuming)
@@ -107,6 +109,7 @@ bun run build       # the page, into web/dist
 | `src/db.ts` | The SQLite store and its validation (phase rules, evidence rules, widget checks) |
 | `src/tools.ts` | The tutor's `learn` MCP tools |
 | `src/prompts.ts` | The tutor prompt (adapted socratic-tutor), the placement request, the answer-message format |
+| `src/terminal.ts` | The learner's shell for terminal exercises |
 | `src/tutor-backend.ts` | Upstream's `ClaudeBackend` configured for the tutor: tools, isolation, sandbox, hooks |
 | `src/session.ts` | Sessions per workspace, saving and resuming |
 | `src/page.ts` | The `learn.*` message bridge between the page and the store |
