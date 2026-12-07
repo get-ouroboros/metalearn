@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
-import { ClaudeBackend, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, FEEDBACK_TOOL, SUGGEST_SERVER, SUGGEST_TOOL } from "@get-ouroboros/ouroboros-server";
+import { ClaudeBackend, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, FEEDBACK_TOOL, SUGGEST_TOOL } from "@get-ouroboros/ouroboros-server";
 import { LearnStore } from "../src/db.ts";
 import { FEEDBACK_NOTE, lobbyPrompt, SIDE_APPEND } from "../src/prompts.ts";
 import { createTutorBackend, linkHosts, SANDBOX_DENY_READ, scratchDir, tutorBackendOptions, tutorOptions } from "../src/tutor-backend.ts";
@@ -164,12 +164,12 @@ test("the lobby: a cwd that is no workspace gets no tools, no learn server and t
 
 test("configure: an idle query gets the isolation only; the backend is upstream's", () => {
 	const { store, ws, dir } = setup();
-	const opts = tutorBackendOptions({ role: "tutor", cwd: scratchDir(dir), model: "m", store, workspaceId: ws.id, onOutstandingQuestion: () => {}, suggestSessions: true, research: true });
+	const opts = tutorBackendOptions({ role: "tutor", cwd: scratchDir(dir), model: "m", store, workspaceId: ws.id, outstandingQuestions: { submit: () => "", cancel: () => false }, suggestSessions: true, research: true });
 	expect(opts.readOnly).toBe(true);
 	expect(opts.research).toBeUndefined();
 	expect(opts.readOnlySandbox).toBe(false);
 	expect(opts.taskNote).toBe(false);
-	expect(opts.onOutstandingQuestion).toBeUndefined();
+	expect(opts.outstandingQuestions).toBeUndefined();
 	expect(opts.suggestSessions).toBeUndefined();
 	const idle = opts.configure!({ cwd: dir }, { idle: true, side: false });
 	expect(idle.settingSources).toEqual(["user"]);
@@ -194,7 +194,7 @@ class Probe extends ClaudeBackend {
 	}
 }
 
-test("end to end: upstream's buildOptions brings no suggest tool, no Bash or reviewer agent, no gates for them", () => {
+test("end to end: upstream's buildOptions brings no suggest or questions tool, no Bash or reviewer agent, no gates for them", () => {
 	const { store, ws, dir } = setup();
 	const probe = (side: boolean) =>
 		new Probe(
@@ -206,14 +206,17 @@ test("end to end: upstream's buildOptions brings no suggest tool, no Bash or rev
 				workspaceId: ws.id,
 				side,
 				suggestSessions: true,
-				onOutstandingQuestion: () => {},
+				outstandingQuestions: { submit: () => "", cancel: () => false },
 				onFeedback: async () => ({ id: "f" }) as never,
 			}),
 		).options();
 	for (const side of [false, true]) {
 		const o = probe(side);
-		expect(Object.keys(o.mcpServers ?? {})).not.toContain(SUGGEST_SERVER);
+		// Exactly metalearn's servers: no "questions" (outstandingQuestions), "chat" (suggestSessions) or any other
+		// server a future upstream adds.
+		expect(Object.keys(o.mcpServers ?? {}).toSorted()).toEqual([FEEDBACK_SERVER, LEARN_SERVER].toSorted());
 		const matchers = (o.hooks?.PreToolUse ?? []).map((m) => m.matcher);
+		expect(matchers.filter((m) => m?.startsWith("mcp__") && !m.startsWith(`mcp__${FEEDBACK_SERVER}__`) && !m.startsWith(`mcp__${LEARN_SERVER}__`))).toEqual([]);
 		expect(matchers).not.toContain(SUGGEST_TOOL);
 		// upstream's Bash gate and reviewer gate are never there; metalearn's own hooks are fine
 		expect(matchers).not.toContain("Bash");

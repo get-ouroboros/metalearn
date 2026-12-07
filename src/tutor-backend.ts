@@ -66,7 +66,7 @@ export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnl
  *  backend would otherwise carry (the tutor has no subagents; its Bash comes from tutorOptions, with the sandbox).
  *  readOnlySandbox: false, since there is no read-only Bash to sandbox (upstream ignores it without readOnlyBash).
  *  taskNote: false keeps the note upstream puts in front of prompts, written for coding tasks, off.
- *  onOutstandingQuestion, which upstream's Session always passes, is dropped: it would give the tutor upstream's
+ *  outstandingQuestions, which upstream's Session always passes, is dropped: it would give the tutor upstream's
  *  submit_question tool, which the replaced system prompt does not mention.
  *  suggestSessions, which upstream's Session passes to every backend, is dropped for the same reason: it would add the
  *  suggest_new_session tool ("chat" server), its hook and a coding-oriented prompt note, none of which the replaced prompt
@@ -75,7 +75,7 @@ export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnl
  *  is a coding agent's read-only investigation prompt, and readOnly already leaves setResearch off, so the page never
  *  offers /research. */
 export function tutorBackendOptions(opts: TutorBackendOptions): ClaudeBackendOptions {
-	const { store, sessionId, workspaceId, code, onOutstandingQuestion: _questions, suggestSessions: _suggest, research: _research, ...upstream } = opts;
+	const { store, sessionId, workspaceId, code, outstandingQuestions: _questions, suggestSessions: _suggest, research: _research, ...upstream } = opts;
 	const config: TutorBackendConfig = { store, sessionId, workspaceId, code };
 	return {
 		...upstream,
