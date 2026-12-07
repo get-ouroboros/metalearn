@@ -57,5 +57,7 @@ test("remote: --remote, or a leading rc / remote-control; other positionals stil
 	expect(HELP).toContain("--remote");
 	expect(HELP).toContain("Tailscale");
 	expect(HELP).toContain("/rc");
-	expect(relaunchArgs(["--remote", "--open"])).toEqual(["--remote"]);
+	// The restart info carries whether remote control was on, so /rc off before a restart sticks.
+	expect(relaunchArgs(["--remote", "--open", "--yolo"])).toEqual(["--yolo"]);
+	expect(relaunchArgs(["rc", "--port", "4318"])).toEqual(["--port", "4318"]);
 });
