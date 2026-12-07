@@ -465,6 +465,7 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 		if (p.instructions) form.append(markdown(s.instructions, p.instructions));
 		if (p.purpose === "placement") form.append(el("p", s.note, "It's fine to choose “I don't know” or leave a question blank. This only shows the tutor where to start."));
 	}
+	if ((p.kind === "question" || p.kind === "exercise") && p.intro) form.append(markdown(s.instructions, p.intro));
 	if (p.kind === "exercise") {
 		form.append(markdown(s.instructions, p.task));
 		if (p.hint) {
@@ -670,6 +671,7 @@ function renderReadOnly(w: Widget, status: Widget["status"]): HTMLElement {
 	const root = el("div");
 	root.append(header(w, status, title, titleId));
 	if (p.kind === "exam" && p.instructions) root.append(markdown(s.instructions, p.instructions));
+	if ((p.kind === "question" || p.kind === "exercise") && p.intro) root.append(markdown(s.instructions, p.intro));
 	if (p.kind === "exercise") root.append(markdown(s.instructions, p.task));
 	const list = root.appendChild(el("div", `${s.questions}${p.kind === "exam" ? "" : ` ${s.single}`}`));
 	questions.forEach((q, i) => {

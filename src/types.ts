@@ -218,6 +218,8 @@ export interface QuestionPayload {
 	kind: "question";
 	check: Check;
 	question: QuestionSpec;
+	/** Markdown shown above the question/task: what the tutor wants the learner to read first (an explanation, worked example, table or memory hook). */
+	intro?: string;
 	/** Closed book: see `isClosedBook`. */
 	closedBook?: boolean;
 }
@@ -226,6 +228,8 @@ export interface ExercisePayload {
 	kind: "exercise";
 	check: Check;
 	title: string;
+	/** Markdown shown above the question/task: what the tutor wants the learner to read first (an explanation, worked example, table or memory hook). */
+	intro?: string;
 	/** The task, markdown. */
 	task: string;
 	/** What the submission is: code (editor), text, or math (text with LaTeX-ish notation). */

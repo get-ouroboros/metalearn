@@ -151,6 +151,23 @@ test("show tools return the marker and the end-your-turn instruction, and keep t
 	expect(bad.text).toContain("at least one subskill");
 });
 
+test("an intro is stored on question and exercise widgets and shown by widget_get; an empty one is dropped", async () => {
+	const s = setup();
+	await toLearning(s);
+	await s.call("show_question", { check: "probe", intro: "  **Eigenvectors** keep their direction.  ", question: qa("i1", ["eigen"]) });
+	const w = s.store.listWidgets(s.id).at(-1);
+	expect(w?.payload).toMatchObject({ kind: "question", intro: "**Eigenvectors** keep their direction." });
+	const got = await s.call("widget_get", { widgetId: w?.id ?? 0 });
+	expect(got.text).toContain("Intro: **Eigenvectors** keep their direction.");
+	await s.call("show_exercise", { check: "teach_back", intro: "Worked example: Av = 2v", title: "Explain", task: "Explain it", format: "text", subskillIds: ["eigen"] });
+	const ex = s.store.listWidgets(s.id).at(-1);
+	expect(ex?.payload).toMatchObject({ kind: "exercise", intro: "Worked example: Av = 2v" });
+	expect((await s.call("widget_get", { widgetId: ex?.id ?? 0 })).text).toContain("Intro: Worked example: Av = 2v");
+	await s.call("show_question", { check: "probe", intro: "   ", question: qa("i2", ["eigen"]) });
+	const empty = s.store.listWidgets(s.id).at(-1);
+	expect(empty?.payload).not.toHaveProperty("intro");
+});
+
 test("answer keys are visible through widget_get only, never in status", async () => {
 	const s = setup();
 	await toLearning(s);
