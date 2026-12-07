@@ -132,6 +132,7 @@ fieldset.question > legend + * { clear: both; }
 	width: 100%; max-width: 62ch; padding: 9px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--bg); color: var(--text);
 	font: 400 15px/1.5 var(--sans);
 }
+.input { display: block; resize: none; overflow-y: auto; }
 .area { display: block; resize: vertical; min-height: 6.5em; max-width: 100%; }
 .code { font: 400 13px/1.55 var(--mono); tab-size: 4; white-space: pre; overflow-x: auto; background: var(--sunken); }
 .input:focus-visible, .area:focus-visible { outline: 2px solid var(--clay); outline-offset: 1px; border-color: var(--clay); }

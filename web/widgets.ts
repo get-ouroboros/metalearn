@@ -281,8 +281,8 @@ function textInput(q: QuestionSpec, label: string, values: Answers, onChange: ()
 	const options = q.suggestions;
 	if (!options?.length || !SUGGESTION_FORMATS.includes(q.format)) return field;
 	const key = answerKey(q);
-	// short_answer and long_answer: plainTextInput returns the input or textarea itself.
-	const box = field as HTMLInputElement | HTMLTextAreaElement;
+	// short_answer and long_answer: plainTextInput returns the textarea itself.
+	const box = field as HTMLTextAreaElement;
 	const id = `ml-suggest-${++counter}`;
 	const wrap = el("div");
 	wrap.append(field);
@@ -306,7 +306,7 @@ function textInput(q: QuestionSpec, label: string, values: Answers, onChange: ()
 			box.value = text;
 			values[key] = box.value;
 			onChange();
-			if (box instanceof HTMLTextAreaElement) autosize(box);
+			autosize(box);
 			syncPressed();
 			box.focus();
 		});
@@ -336,34 +336,14 @@ function plainTextInput(q: QuestionSpec, label: string, values: Answers, onChang
 	const key = answerKey(q);
 	// The "I don't know" sentinel is never shown in the box; the box keeps what it had.
 	const shown = values[key] === DONT_KNOW ? emptyValue(q) : (values[key] ?? "");
-	if (q.format === "short_answer") {
-		const input = el("input", s.input);
-		input.type = "text";
-		input.autocomplete = "off";
-		input.setAttribute("aria-label", label);
-		input.value = shown;
-		input.addEventListener("input", () => {
-			values[key] = input.value;
-			onChange();
-		});
-		input.addEventListener("keydown", (e) => {
-			// An exam has several answers: Enter in one must not send them all; a single question sends.
-			if (e.key !== "Enter" || e.isComposing) return;
-			e.preventDefault();
-			onEnter?.();
-		});
-		return input;
-	}
+	const isShort = q.format === "short_answer";
 	const isCode = q.format === "code";
-	const area = el("textarea", `${s.area}${isCode ? ` ${s.code}` : ""}`);
+	// A short answer is a one-line box that grows with its text; long answers and code start taller.
+	const area = el("textarea", isShort ? s.input : `${s.area}${isCode ? ` ${s.code}` : ""}`);
 	area.setAttribute("aria-label", label);
-	area.rows = isCode ? 8 : 5;
+	area.rows = isShort ? 1 : isCode ? 8 : 5;
 	area.value = shown;
 	area.spellcheck = !isCode;
-	if (isCode) {
-		area.autocapitalize = "off";
-		area.setAttribute("autocorrect", "off");
-	}
 	area.addEventListener("input", () => {
 		values[key] = area.value;
 		onChange();
@@ -371,7 +351,24 @@ function plainTextInput(q: QuestionSpec, label: string, values: Answers, onChang
 	});
 	// A restored draft or starter opens at its full height, once the card is on the page (scan places it synchronously).
 	if (shown) queueMicrotask(() => autosize(area));
+	if (isShort && onEnter) {
+		// A single question sends on Enter, like the chat composer: Shift+Enter or Option+Enter starts a new line. In an
+		// exam, Enter is a plain new line, so one keypress never sends all the answers.
+		area.placeholder = "Shift+Enter for a new line";
+		area.enterKeyHint = "send";
+		area.addEventListener("keydown", (e) => {
+			if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+			e.preventDefault();
+			if (e.altKey) {
+				// Browsers don't insert a new line for Option/Alt+Enter themselves.
+				area.setRangeText("\n", area.selectionStart, area.selectionEnd, "end");
+				area.dispatchEvent(new Event("input", { bubbles: true }));
+			} else onEnter();
+		});
+	}
 	if (!isCode) return area;
+	area.autocapitalize = "off";
+	area.setAttribute("autocorrect", "off");
 	// Tab types a tab in the editor; Escape first lets the next Tab move on, so the keyboard is never trapped.
 	let release = false;
 	area.addEventListener("keydown", (e) => {
