@@ -17,6 +17,6 @@ metalearn [rc|remote-control] [options]
 | `-v`, `--version` | Print the version and exit |
 | `-h`, `--help` | Print the usage and exit |
 
-The server binds to `127.0.0.1` and prints a URL with an access token. In the terminal, `b` opens it in your browser, `c` copies the URL and `r` turns on remote control, Ctrl+C quits.
+The server binds to `127.0.0.1` and prints a URL with an access token. In the terminal, `b` opens it in your browser, `c` copies the URL and `r` turns on remote control (`/rc off` in the page turns it off), Ctrl+C quits.
 
 `$METALEARN_HOME` (default `~/.metalearn`) holds the data; see [Storage & privacy](./storage).

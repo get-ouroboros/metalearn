@@ -13,7 +13,10 @@ import {
 	sessionsDir as appSessionsDir,
 	SettingsStore,
 	settingsPath,
+	findTailnet,
+	RemoteControl,
 	startServer,
+	type Tailnet,
 	Updater,
 	WakeLock,
 } from "@get-ouroboros/ouroboros-server";
@@ -24,7 +27,6 @@ import { type CliConfig, CliError, HELP, parseCli, relaunchArgs } from "./cli.ts
 import { APP_NAME } from "./defaults.ts";
 import { LearnStore } from "./db.ts";
 import { learnPage } from "./page.ts";
-import { findTailnet, RemoteControl, type Tailnet } from "./tailscale.ts";
 import { createTerminalRunner } from "./terminal.ts";
 import { createSessionManager, openWorkspace, resumeSession, SessionStores, type SessionDeps } from "./session.ts";
 
@@ -186,18 +188,9 @@ const restartAddress = restartInfo.address;
 const keys = process.stdin.isTTY === true;
 // While --remote brings remote control up before the "running" lines are out.
 let starting = wantRemote;
-const remote = new RemoteControl({
-	port: () => server.port,
-	onStart: (hostname) => server.enableRemote(hostname),
-	onLive: (live) => {
-		server.setRemoteLive(live);
-		// At startup the "running" lines print it instead.
-		if (live && !starting) console.log(`\n${formatRemote(server.remoteUrl!, keys)}`);
-	},
-	onUnexpectedExit: () => {
-		if (!quitting) printWarning("tailscale serve exited; the Phone URL no longer works.");
-	},
-});
+const remote = new RemoteControl();
+// An enable (the r key or startup) that hasn't settled yet.
+let enabling = false;
 process.on("exit", () => remote.kill());
 // Binary: the page can install a new release. Source checkout: it only reports new upstream commits.
 const updater = new Updater({
@@ -222,7 +215,7 @@ const serve = (p: number) =>
 		updater,
 		webDir,
 		appName: APP_NAME,
-		onEnableRemote: () => enableRemote(),
+		remoteControl: remote,
 		onConnect: page.onConnect,
 		onMessage: page.onMessage,
 		// The page offers /restart when this is set: rebuild the web UI, then relaunch on the same URL.
@@ -257,16 +250,20 @@ const size = process.stdout.isTTY ? fitSize(process.stdout.columns ?? 80) : unde
 if (size !== undefined) console.log(`${banner({ size })}\n`);
 const printRunning = (phone?: string) => console.log(formatRunning({ workspacesRoot: store.workspacesRoot, url: server.url, version: pkg.version, keys, remote: phone }));
 
-/** r / /rc: serve the page on the tailnet (onLive prints the Phone URL). Resolves to that URL; rejects with why it
- *  can't. Concurrent calls share one attempt. */
-async function enableRemote(): Promise<string> {
-	await remote.enable();
-	return server.remoteUrl!;
-}
+// The terminal follows remote control however it changed (r, /rc, /rc off, or the proxy dying). The server subscribed
+// first, so server.remoteUrl is already current. At startup the "running" lines print the Phone URL instead.
+remote.subscribe((e) => {
+	if (e.type !== "live") return;
+	if (e.live) {
+		if (!starting) console.log(`\n${formatRemote(server.remoteUrl!, keys)}`);
+	} else if (e.unexpected) {
+		if (!quitting) printWarning("tailscale serve exited; the Phone URL no longer works.");
+	} else printStatus("Remote control off.");
+});
 
 if (tailscale) {
 	try {
-		await remote.enable(tailscale);
+		await remote.enable(server.port, tailscale);
 		starting = false;
 		printRunning(server.remoteUrl!);
 	} catch (e) {
@@ -339,13 +336,19 @@ function onKey(data: string) {
 		if (key === "\x03" || key === "\x04") void quit();
 		else if (quitting) continue;
 		else if (key === "r") {
-			if (remote.active) printStatus("Remote control is already on.");
-			else if (remote.starting) printStatus("Already turning on remote control…");
+			if (remote.active) printStatus("Remote control is already on; send /rc off in the page to turn it off.");
+			else if (enabling) printStatus("Already turning on remote control…");
 			else {
 				printStatus("Turning on remote control…");
-				enableRemote().catch((e) => {
-					if (!quitting) printWarning(`remote control: ${(e as Error).message}`);
-				});
+				enabling = true;
+				remote
+					.enable(server.port)
+					.catch((e) => {
+						if (!quitting) printWarning(`remote control: ${(e as Error).message}`);
+					})
+					.finally(() => {
+						enabling = false;
+					});
 			}
 		} else if (key === "b") openBrowser();
 		else if (key === "c") void copyUrl();

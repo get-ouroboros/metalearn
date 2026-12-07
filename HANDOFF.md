@@ -1,6 +1,6 @@
 # Handoff: what the ouroboros packages still need for clean reuse
 
-metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouroboros-web` **3.3.0**. This lists only what needs a change in the upstream ouroboros packages.
+metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouroboros-web` **4.1.0**. This lists only what needs a change in the upstream ouroboros packages.
 
 ## Still open
 
@@ -12,13 +12,17 @@ metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouro
 
 **Upstream change.** Have `Updater` give the "restarting" status time to go out before it calls `restart` (or have `startServer`'s `stop()` let pending frames flush). Expose whether an install has begun (an `installing` getter that covers the wait for a running check), and have `startServer` refuse `/restart` while it does, since it already holds the updater.
 
-### Export the Tailscale remote-control helper from ouroboros-server
+### Export the QR code of the Phone URL from ouroboros-server
 
-**What metalearn needs.** Remote control over Tailscale (`--remote`, the `r` key, `/rc`). The 3.3.0 server already takes `remote`, `onEnableRemote`, `enableRemote()`, `setRemoteLive()` and shows the Phone URL, but the part that finds the Tailscale CLI, checks the tailnet can serve HTTPS, and runs and supervises `tailscale serve` lives only in the upstream app, not in a package. The QR code of the Phone URL is also app code. Also, `/rc off` (`onDisableRemote`) exists only in 4.x, so on 3.3.0 metalearn cannot turn remote control off from the page; upgrading resolves that.
+**What metalearn needs.** A QR code of the Phone URL for the terminal, so a phone can scan it.
 
-**What it does in the meantime.** `src/tailscale.ts` is copied from the app's `src/tailscale.ts` (`findTailnet`, `startServe`, `RemoteControl`, with tests in `test/tailscale.test.ts`), and `src/banner.ts` renders the QR code with the `uqr` dependency (`qrCode`). `src/index.ts` wires them to `startServer`'s `onEnableRemote` and `server.enableRemote` / `setRemoteLive`.
+**What it does in the meantime.** `src/banner.ts` renders it with the `uqr` dependency (`qrCode`), copied from the upstream app.
 
-**Upstream change.** Move `findTailnet`, `RemoteControl` (and its types) and `qrCode` into `@get-ouroboros/ouroboros-server` and export them, so apps don't copy them.
+**Upstream change.** Export `qrCode` from `@get-ouroboros/ouroboros-server`, so apps don't copy it.
+
+## Resolved in 4.1.0
+
+- Remote control over Tailscale: `src/index.ts` imports `findTailnet`, `RemoteControl` and `Tailnet` from the server package and passes `startServer({ remoteControl })`, which answers the page's `/rc` and `/rc off` and publishes the Phone URL. The terminal follows `remote.subscribe(...)` for its output; startup and the `r` key call `remote.enable(server.port)`. The copied `src/tailscale.ts` and its tests are gone, and the page can now turn remote control off.
 
 ## Resolved in 3.3.0
 

@@ -10,6 +10,6 @@ Remote control can also be turned on while metalearn runs: press `r` in the term
 
 - Anyone in your tailnet who has the URL can use metalearn, exactly as you can.
 - The shell of a terminal exercise is not sandboxed and runs as you, so remote access exposes it to whoever has the URL. Start with `--no-run-code` if that is not what you want.
-- The page cannot turn remote control off. Quit metalearn (the proxy stops with it), or start it again without `--remote`.
+- Send `/rc off` (or `/remote-control off`) in the page to turn remote control off; sent from the phone, it asks first. Quitting metalearn also stops the proxy.
 - The computer must stay awake while you use it from the phone.
 - If metalearn is killed with SIGKILL, the `tailscale serve` child may outlive it: check `tailscale serve status` and remove it with `tailscale serve --https=<port> off`. metalearn never runs `tailscale funnel` or `tailscale serve reset`.

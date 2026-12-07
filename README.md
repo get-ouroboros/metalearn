@@ -59,7 +59,7 @@ Type `/restart` in the chat to pick up code changes: from source it rebuilds the
 
 - Needs Tailscale on this computer and on the phone, signed in to the same tailnet, with MagicDNS and HTTPS certificates enabled for the tailnet (the admin console's DNS page). The first load may take a few seconds while Tailscale issues the certificate.
 - Anyone in your tailnet who has the URL can use metalearn, exactly as you can. The shell of a terminal exercise is not sandboxed and runs as you, so this exposes it to whoever has the URL.
-- There is no way to turn it off from the page. Quit metalearn (the proxy stops with it), or start it again without `--remote`.
+- Send `/rc off` (or `/remote-control off`) in the page to turn it off; sent from the phone, it asks first. Quitting metalearn also stops the proxy.
 - The proxy stops when metalearn quits. If metalearn is killed with SIGKILL, `tailscale serve` may keep running: check `tailscale serve status` and remove it with `tailscale serve --https=<port> off`. metalearn never runs `tailscale funnel` or `tailscale serve reset`.
 
 ## The flow

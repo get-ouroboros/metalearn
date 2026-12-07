@@ -26,7 +26,7 @@ Options:
   --open              open the browser at startup
   --remote            also serve the page to your tailnet over HTTPS via Tailscale, to use it from a
                       phone; prints the Phone URL and a QR code. Press r or send /rc in the page to turn it
-                      on later. rc and remote-control are the same as --remote. Needs Tailscale on both devices
+                      on later; /rc off (or /remote-control off) turns it off. rc and remote-control are the same as --remote. Needs Tailscale on both devices
                       (same tailnet, MagicDNS and HTTPS certificates); anyone in the tailnet with the URL can use it
   -v, --version       print the version and exit
   -h, --help          show this help
