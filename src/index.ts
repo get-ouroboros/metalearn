@@ -14,6 +14,7 @@ import {
 	SettingsStore,
 	settingsPath,
 	startServer,
+	Updater,
 	WakeLock,
 } from "@get-ouroboros/ouroboros-server";
 import { compiled } from "@get-ouroboros/ouroboros-server/compiled";
@@ -168,6 +169,17 @@ const isPortTaken = (e: unknown) => (e as { code?: string }).code === "EADDRINUS
 // Set when a /restart or a quit begins; the key handler, rebuild and restart check it.
 let quitting = false;
 const restartAddress = restartInfo.address;
+// Binary: the page can install a new release. Source checkout: it only reports new upstream commits.
+const updater = new Updater({
+	repo: pkg.repository.replace(/^github:/, ""),
+	asset: "metalearn",
+	sourceHint: "git pull && bun install && bun start",
+	root: join(import.meta.dir, ".."),
+	mode: compiled ? "binary" : "source",
+	current: pkg.version,
+	// The page has just been sent the "restarting" status: give it time to go out before the server closes the sockets.
+	restart: (version) => restart(`Restarting into v${version}…`, 100),
+});
 const serve = (p: number) =>
 	startServer({
 		sessions,
@@ -177,6 +189,7 @@ const serve = (p: number) =>
 		settings,
 		wakeLock,
 		feedback,
+		updater,
 		webDir,
 		appName: APP_NAME,
 		onConnect: page.onConnect,
@@ -184,7 +197,7 @@ const serve = (p: number) =>
 		// The page offers /restart when this is set: rebuild the web UI, then relaunch on the same URL.
 		onRestart: async () => {
 			await rebuild();
-			return () => restart().catch((e) => printError((e as Error).message));
+			return () => restart("Restarting…").catch((e) => printError((e as Error).message));
 		},
 	});
 
@@ -230,6 +243,22 @@ async function copyUrl() {
 }
 if (cfg.open) openBrowser();
 
+// The terminal gets one line when a new version is first found (the server tells every page).
+let announced: string | undefined;
+updater.subscribe((status) => {
+	const a = status.available;
+	if (!a || a.version === announced) return;
+	announced = a.version;
+	if (a.installable) printStatus(`Update available: v${a.version}. Open Settings in the page to install it.`);
+	else printStatus(status.mode === "source" ? `${a.version} has new commits: ${a.hint}` : `Update available: v${a.version}. ${a.hint ?? ""}`.trim());
+});
+// Automatic checks follow the Settings toggle; "Check now" in the page works either way.
+const syncAutoCheck = (s: { checkUpdates: boolean }) => (s.checkUpdates ? updater.start() : updater.stop());
+syncAutoCheck(settings.get());
+settings.subscribe((s) => {
+	if (!quitting) syncAutoCheck(s);
+});
+
 // Key presses: b opens the browser, c copies the URL. Raw mode swallows Ctrl+C, so it quits here.
 if (keys) {
 	process.stdin.setRawMode(true);
@@ -264,6 +293,8 @@ function onKey(data: string) {
  *  files, so there it only checks that a restart can go ahead. */
 async function rebuild() {
 	if (quitting) throw new Error("metalearn is shutting down.");
+	// The install restarts into the new version itself; a restart now would relaunch the old one while it downloads.
+	if (updater.get().installing) throw new Error("An update is being installed; metalearn restarts when it is done.");
 	if (compiled) return;
 	printStatus("Rebuilding the web UI…");
 	let out: string, err: string, code: number;
@@ -280,13 +311,16 @@ async function rebuild() {
 	throw new Error(`the build failed (exit ${code}):\n${tail}`);
 }
 
-/** Replaces this process with a fresh run on the same URL, resuming every chat: like quit(), but then starts the new
- *  process and stays as a thin wrapper until it exits (Bun has no exec), passing its exit code on. */
-async function restart() {
+/** Replaces this process with a fresh run on the same URL (the installed new version, or a fresh run of the source),
+ *  resuming every chat: like quit(), but then starts the new process and stays as a thin wrapper until it exits (Bun
+ *  has no exec), passing its exit code on. `status` is the line printed first; `delayMs` waits before closing anything
+ *  (quitting is already set, so meanwhile a /restart is refused and Ctrl+C exits at once). */
+async function restart(status: string, delayMs = 0) {
 	if (quitting) throw new Error("metalearn is shutting down.");
 	quitting = true;
 	console.log();
-	printStatus("Restarting…");
+	printStatus(status);
+	if (delayMs) await Bun.sleep(delayMs);
 	// The chats to resume, in order, decided before closing: only those with a conversation.
 	const ids = sessions.all().map((e) => e.id).filter((id) => stores.get(id)?.started);
 	await teardown();
@@ -309,9 +343,11 @@ async function restart() {
 	void child.exited.then((code) => process.exit(code));
 }
 
-/** What quit() and restart() share: the terminal back, the server and sessions closed, the transcripts saved, and the
- *  wake lock and the store released, so a restart's wrapper process holds neither while the new process runs. */
+/** What quit() and restart() share: the update checks stopped, the terminal back, the server and sessions closed, the
+ *  transcripts saved, and the wake lock and the store released, so a restart's wrapper process holds neither while the
+ *  new process runs. */
 async function teardown() {
+	updater.stop();
 	releaseKeys();
 	server.stop();
 	terminal?.closeAll();

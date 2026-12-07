@@ -28,7 +28,7 @@ curl -fsSL https://get-ouroboros.github.io/metalearn/install.sh | METALEARN_VERS
 
 If the install directory is not on your `PATH`, the installer prints the line to add to your shell profile.
 
-To update, run the installer again: it installs the latest release over the current one. metalearn doesn't check for updates by itself yet.
+metalearn checks for new releases every 6 hours and installs them from the page: open Settings, then Updates. Turn the automatic checks off with the toggle there, or with `METALEARN_NO_UPDATE_CHECK=1`. You can also run the installer again: it installs the latest release over the current one (`METALEARN_VERSION` picks a specific release). A source checkout only reports new commits.
 
 ## First run
 

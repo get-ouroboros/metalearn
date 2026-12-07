@@ -12,7 +12,8 @@ Starts a local web UI for Socratic learning. Create a learning workspace in the
 lobby chat, upload references (files, notes, links), take a placement quiz,
 then learn with the Tutor, which shows exams, questions and exercises in the chat
 and tracks your skill levels. Workspaces and sessions are kept under
-$METALEARN_HOME (default ~/.metalearn).
+$METALEARN_HOME (default ~/.metalearn). New releases are checked for every 6 hours;
+set METALEARN_NO_UPDATE_CHECK=1 to turn that off.
 
 Options:
   --model <spec>      tutor model (default claude:${DEFAULTS.tutor.model})
