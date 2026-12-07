@@ -10,8 +10,20 @@ permissions:
   packages: read
 
 jobs:
-  release:
-    runs-on: macos-latest # arm64
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: darwin-arm64
+            os: macos-latest # arm64
+            compile: compile
+            out: dist/metalearn
+          - target: linux-x64
+            os: ubuntu-latest # x86_64, glibc
+            compile: compile:linux-x64
+            out: dist/linux-x64/metalearn
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -35,15 +47,16 @@ jobs:
           [[ "$v" == "${GITHUB_REF_NAME#v}" ]] || { echo "package.json is $v, tag is $GITHUB_REF_NAME"; exit 1; }
 
       - name: Build and compile
-        run: bun run compile # vite build + bun build --compile --minify --target=bun-darwin-arm64
+        run: bun run ${{ matrix.compile }} # vite build + bun build --compile --minify --target=bun-${{ matrix.target }}
 
       - name: Ad-hoc codesign
-        run: codesign --sign - --force dist/metalearn
+        if: runner.os == 'macOS'
+        run: codesign --sign - --force ${{ matrix.out }}
 
       - name: Smoke test (outside the repo, so node_modules is unreachable)
         run: |
           tmp="$(mktemp -d)"
-          cp dist/metalearn "$tmp/"
+          cp ${{ matrix.out }} "$tmp/metalearn"
           cd "$tmp"
           export METALEARN_HOME="$tmp/home"
           ./metalearn --help
@@ -66,25 +79,35 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME}"
           [[ "$GITHUB_REF_TYPE" == "tag" ]] || tag="dev-${GITHUB_SHA::7}"
-          name="metalearn-${tag}-darwin-arm64.tar.gz"
-          tar -czf "$name" -C dist metalearn
+          name="metalearn-${tag}-${{ matrix.target }}.tar.gz"
+          tar -czf "$name" -C "$(dirname ${{ matrix.out }})" metalearn
           shasum -a 256 "$name" > "$name.sha256"
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: metalearn-darwin-arm64
+          name: metalearn-${{ matrix.target }}
           path: |
             ${{ steps.pkg.outputs.name }}
             ${{ steps.pkg.outputs.name }}.sha256
 
+  # One job publishes every target's build, so the release appears once, complete.
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: metalearn-*
+          merge-multiple: true
+
       - name: Publish GitHub release
-        if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
-            ${{ steps.pkg.outputs.name }}
-            ${{ steps.pkg.outputs.name }}.sha256
+            metalearn-*.tar.gz
+            metalearn-*.tar.gz.sha256
