@@ -19,11 +19,12 @@ import {
 } from "@get-ouroboros/ouroboros-server";
 import { compiled } from "@get-ouroboros/ouroboros-server/compiled";
 import pkg from "../package.json" with { type: "json" };
-import { banner, fitSize, formatHelp, formatRunning, printError, printStatus, printWarning } from "./banner.ts";
+import { banner, fitSize, formatHelp, formatRemote, formatRunning, printError, printStatus, printWarning } from "./banner.ts";
 import { type CliConfig, CliError, HELP, parseCli, relaunchArgs } from "./cli.ts";
 import { APP_NAME } from "./defaults.ts";
 import { LearnStore } from "./db.ts";
 import { learnPage } from "./page.ts";
+import { findTailnet, RemoteControl, type Tailnet } from "./tailscale.ts";
 import { createTerminalRunner } from "./terminal.ts";
 import { createSessionManager, openWorkspace, resumeSession, SessionStores, type SessionDeps } from "./session.ts";
 
@@ -43,10 +44,11 @@ const restartInfo = (() => {
 	try {
 		const r: unknown = raw ? JSON.parse(raw) : undefined;
 		if (!r || typeof r !== "object") return {};
-		const { address, sessions } = r as { address?: unknown; sessions?: unknown };
+		const { address, sessions, remote } = r as { address?: unknown; sessions?: unknown; remote?: unknown };
 		return {
 			address: isServerAddress(address) ? address : undefined,
 			sessions: Array.isArray(sessions) ? sessions.filter((x): x is string => typeof x === "string") : undefined,
+			remote: remote === true,
 		};
 	} catch {
 		return {};
@@ -73,6 +75,17 @@ try {
 	cfg = parsed;
 } catch (e) {
 	fail(e instanceof CliError ? e.message : (e as Error).message);
+}
+
+// --remote (or after a /restart that had it on): check Tailscale can serve HTTPS before starting anything.
+const wantRemote = cfg.remote || restartInfo.remote === true;
+let tailscale: Tailnet | undefined;
+if (wantRemote) {
+	try {
+		tailscale = await findTailnet();
+	} catch (e) {
+		fail(`remote control: ${(e as Error).message}`);
+	}
 }
 
 let store: LearnStore;
@@ -169,6 +182,23 @@ const isPortTaken = (e: unknown) => (e as { code?: string }).code === "EADDRINUS
 // Set when a /restart or a quit begins; the key handler, rebuild and restart check it.
 let quitting = false;
 const restartAddress = restartInfo.address;
+// Whether the keys are handled (stdin is a terminal); the "running" lines list them only then.
+const keys = process.stdin.isTTY === true;
+// While --remote brings remote control up before the "running" lines are out.
+let starting = wantRemote;
+const remote = new RemoteControl({
+	port: () => server.port,
+	onStart: (hostname) => server.enableRemote(hostname),
+	onLive: (live) => {
+		server.setRemoteLive(live);
+		// At startup the "running" lines print it instead.
+		if (live && !starting) console.log(`\n${formatRemote(server.remoteUrl!, keys)}`);
+	},
+	onUnexpectedExit: () => {
+		if (!quitting) printWarning("tailscale serve exited; the Phone URL no longer works.");
+	},
+});
+process.on("exit", () => remote.kill());
 // Binary: the page can install a new release. Source checkout: it only reports new upstream commits.
 const updater = new Updater({
 	repo: pkg.repository.replace(/^github:/, ""),
@@ -192,6 +222,7 @@ const serve = (p: number) =>
 		updater,
 		webDir,
 		appName: APP_NAME,
+		onEnableRemote: () => enableRemote(),
 		onConnect: page.onConnect,
 		onMessage: page.onMessage,
 		// The page offers /restart when this is set: rebuild the web UI, then relaunch on the same URL.
@@ -215,13 +246,37 @@ try {
 	fail(isPortTaken(e) ? `port ${cfg.port} is already in use; pick another with --port` : (e as Error).message);
 }
 
+// Ctrl+C or a kill while remote control is still starting must stop the `tailscale serve` child too.
+process.on("SIGINT", quit);
+process.on("SIGTERM", quit);
+
 // Every change to the store goes to every client.
 page.publishTo((msg) => server.publish(msg));
 
-const keys = process.stdin.isTTY === true;
 const size = process.stdout.isTTY ? fitSize(process.stdout.columns ?? 80) : undefined;
 if (size !== undefined) console.log(`${banner({ size })}\n`);
-console.log(formatRunning({ workspacesRoot: store.workspacesRoot, url: server.url, version: pkg.version, keys }));
+const printRunning = (phone?: string) => console.log(formatRunning({ workspacesRoot: store.workspacesRoot, url: server.url, version: pkg.version, keys, remote: phone }));
+
+/** r / /rc: serve the page on the tailnet (onLive prints the Phone URL). Resolves to that URL; rejects with why it
+ *  can't. Concurrent calls share one attempt. */
+async function enableRemote(): Promise<string> {
+	await remote.enable();
+	return server.remoteUrl!;
+}
+
+if (tailscale) {
+	try {
+		await remote.enable(tailscale);
+		starting = false;
+		printRunning(server.remoteUrl!);
+	} catch (e) {
+		// The user quit during startup: quit() is shutting down and exits; the failure it caused isn't worth reporting.
+		if (quitting) await new Promise(() => {});
+		await teardown();
+		printResumeHint();
+		fail(`remote control: ${(e as Error).message}`);
+	}
+} else printRunning();
 
 const openBrowser = () => {
 	const cmd = process.platform === "darwin" ? "open" : "xdg-open";
@@ -259,7 +314,7 @@ settings.subscribe((s) => {
 	if (!quitting) syncAutoCheck(s);
 });
 
-// Key presses: b opens the browser, c copies the URL. Raw mode swallows Ctrl+C, so it quits here.
+// Key presses: r turns on remote control, b opens the browser, c copies the URL. Raw mode swallows Ctrl+C, so it quits here.
 if (keys) {
 	process.stdin.setRawMode(true);
 	process.stdin.setEncoding("utf8");
@@ -283,7 +338,16 @@ function onKey(data: string) {
 	for (const key of data.toLowerCase()) {
 		if (key === "\x03" || key === "\x04") void quit();
 		else if (quitting) continue;
-		else if (key === "b") openBrowser();
+		else if (key === "r") {
+			if (remote.active) printStatus("Remote control is already on.");
+			else if (remote.starting) printStatus("Already turning on remote control…");
+			else {
+				printStatus("Turning on remote control…");
+				enableRemote().catch((e) => {
+					if (!quitting) printWarning(`remote control: ${(e as Error).message}`);
+				});
+			}
+		} else if (key === "b") openBrowser();
 		else if (key === "c") void copyUrl();
 	}
 }
@@ -322,13 +386,14 @@ async function restart(status: string, delayMs = 0) {
 	printStatus(status);
 	if (delayMs) await Bun.sleep(delayMs);
 	// The chats to resume, in order, decided before closing: only those with a conversation.
+	const hadRemote = remote.active;
 	const ids = sessions.all().map((e) => e.id).filter((id) => stores.get(id)?.started);
 	await teardown();
 	let child: Bun.Subprocess;
 	try {
 		child = Bun.spawn([process.execPath, ...(compiled ? [] : [Bun.main]), ...relaunchArgs(Bun.argv.slice(2))], {
 			stdio: ["inherit", "inherit", "inherit"],
-			env: { ...process.env, METALEARN_RESTART: JSON.stringify({ address: { host: server.host, port: server.port, token: server.token }, sessions: ids }) },
+			env: { ...process.env, METALEARN_RESTART: JSON.stringify({ address: { host: server.host, port: server.port, token: server.token }, sessions: ids, ...(hadRemote && { remote: true }) }) },
 		});
 	} catch (e) {
 		printError(`couldn't start the new process: ${(e as Error).message}`);
@@ -351,7 +416,7 @@ async function teardown() {
 	releaseKeys();
 	server.stop();
 	terminal?.closeAll();
-	await sessions.closeAll();
+	await Promise.all([sessions.closeAll(), remote.stop()]);
 	flushHistory();
 	wakeLock.dispose();
 	closeStore();
@@ -370,5 +435,3 @@ async function quit() {
 	printResumeHint();
 	process.exit(0);
 }
-process.on("SIGINT", quit);
-process.on("SIGTERM", quit);

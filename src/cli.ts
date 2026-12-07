@@ -6,7 +6,7 @@ import { DEFAULT_PORT, DEFAULTS } from "./defaults.ts";
 
 export { DEFAULT_PORT };
 
-export const HELP = `Usage: metalearn [options]
+export const HELP = `Usage: metalearn [rc|remote-control] [options]
 
 Starts a local web UI for Socratic learning. Create a learning workspace in the
 lobby chat, upload references (files, notes, links), take a placement quiz,
@@ -24,6 +24,10 @@ Options:
   --no-sandbox        let the tutor run code without the OS sandbox (only for platforms where
                       the sandbox cannot run; commands are then limited by permission prompts only)
   --open              open the browser at startup
+  --remote            also serve the page to your tailnet over HTTPS via Tailscale, to use it from a
+                      phone; prints the Phone URL and a QR code. Press r or send /rc in the page to turn it
+                      on later. rc and remote-control are the same as --remote. Needs Tailscale on both devices
+                      (same tailnet, MagicDNS and HTTPS certificates); anyone in the tailnet with the URL can use it
   -v, --version       print the version and exit
   -h, --help          show this help
 
@@ -43,6 +47,8 @@ export interface CliConfig {
 	/** The tutor's code running: sandboxed (default), unsandboxed (--no-sandbox) or off (--no-run-code). */
 	code: "sandbox" | "open" | "off";
 	open: boolean;
+	/** --remote (or a leading `rc` / `remote-control`): also serve the page to the tailnet through `tailscale serve`. */
+	remote: boolean;
 }
 
 /** The configuration, or `help` / `version` when --help / --version was given (--help wins). */
@@ -52,7 +58,7 @@ export function parseCli(argv: string[]): { help: true } | { help: false; versio
 		parsed = parseArgs({
 			args: argv,
 			allowPositionals: true,
-			options: { model: { type: "string" }, effort: { type: "string" }, port: { type: "string" }, yolo: { type: "boolean" }, open: { type: "boolean" }, "no-run-code": { type: "boolean" }, "no-sandbox": { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } },
+			options: { model: { type: "string" }, effort: { type: "string" }, port: { type: "string" }, yolo: { type: "boolean" }, open: { type: "boolean" }, remote: { type: "boolean" }, "no-run-code": { type: "boolean" }, "no-sandbox": { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } },
 		});
 	} catch (e) {
 		throw new CliError(`${(e as Error).message}\n\n${HELP}`);
@@ -60,14 +66,17 @@ export function parseCli(argv: string[]): { help: true } | { help: false; versio
 	const v = parsed.values;
 	if (v.help) return { help: true };
 	if (v.version) return { help: false, version: true };
-	if (parsed.positionals.length) throw new CliError(`unexpected argument "${parsed.positionals[0]}"; metalearn takes only options\n\n${HELP}`);
+	// `metalearn rc` / `remote-control` (upstream's spelling) is --remote; it must come first.
+	const command = argv[0] === "rc" || argv[0] === "remote-control";
+	const positionals = command ? parsed.positionals.slice(1) : parsed.positionals;
+	if (positionals.length) throw new CliError(`unexpected argument "${positionals[0]}"; metalearn takes only options (and rc or remote-control first)\n\n${HELP}`);
 	const { kind, model } = parseModelSpec(((v.model as string | undefined) ?? DEFAULTS.tutor.model).trim());
 	if (kind !== "claude" || !model) throw new CliError(`--model: "${v.model}" is not a Claude model; use claude:<model id> or a bare Claude model id`);
 	const effort = (v.effort as string | undefined) ?? DEFAULTS.tutor.effort;
 	if (!EFFORTS.includes(effort as Effort)) throw new CliError(`--effort must be one of ${EFFORTS.join(", ")}`);
 	const port = Number((v.port as string | undefined) ?? DEFAULT_PORT);
 	if (!Number.isInteger(port) || port < 0 || port > 65535) throw new CliError("--port must be a port number");
-	return { help: false, version: false, model: `claude:${model}`, effort: effort as Effort, port, portExplicit: v.port !== undefined, yolo: !!v.yolo, code: v["no-run-code"] ? "off" : v["no-sandbox"] ? "open" : "sandbox", open: !!v.open };
+	return { help: false, version: false, model: `claude:${model}`, effort: effort as Effort, port, portExplicit: v.port !== undefined, yolo: !!v.yolo, code: v["no-run-code"] ? "off" : v["no-sandbox"] ? "open" : "sandbox", open: !!v.open, remote: !!v.remote || command };
 }
 
 /** The arguments for the relaunched server after /restart: the same ones minus --open (the page is already open). */

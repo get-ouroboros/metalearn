@@ -38,3 +38,24 @@ test("-v / --version: asks to print the version; --help wins; the help lists it"
 	expect(parseCli([])).toMatchObject({ help: false, version: false });
 	expect(HELP).toContain("--version");
 });
+
+const remote = (...argv: string[]) => {
+	const c = parseCli(argv);
+	if (c.help || c.version) throw new Error("help");
+	return c.remote;
+};
+
+test("remote: --remote, or a leading rc / remote-control; other positionals still fail", () => {
+	expect(remote()).toBe(false);
+	expect(remote("--remote")).toBe(true);
+	expect(remote("rc")).toBe(true);
+	expect(remote("remote-control", "--yolo")).toBe(true);
+	expect(remote("rc", "--port", "4318")).toBe(true);
+	expect(() => parseCli(["rc", "extra"])).toThrow(/unexpected argument "extra"/);
+	expect(() => parseCli(["--yolo", "rc"])).toThrow(/unexpected argument/);
+	expect(() => parseCli(["task"])).toThrow(/unexpected argument "task"/);
+	expect(HELP).toContain("--remote");
+	expect(HELP).toContain("Tailscale");
+	expect(HELP).toContain("/rc");
+	expect(relaunchArgs(["--remote", "--open"])).toEqual(["--remote"]);
+});
