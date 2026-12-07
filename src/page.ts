@@ -227,7 +227,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					if (ws.phase !== "setup") throw new Error(`The placement can only start from setup; this workspace is in the ${ws.phase} phase.`);
 					store.setPhase(id, "placement", "learner");
 					// The turn is the tutor's to run; nothing here waits on it. Errors show in the session's own chat too.
-					session.after(TUTOR, PLACEMENT_REQUEST).catch(onError);
+					session.after(TUTOR, PLACEMENT_REQUEST, undefined, undefined, { hidden: true }).catch(onError);
 					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
 					return true;
 				}
@@ -240,7 +240,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					if (!before) throw new Error(`There is no widget #${widgetId} in this workspace.`);
 					if (before.status !== "open") throw new Error(`Widget #${widgetId} is ${before.status}, not open for answers.`);
 					const widget = store.submitWidget(id, widgetId, given);
-					session.after(TUTOR, formatSubmission(widget, widget.answers ?? given)).catch(onError);
+					session.after(TUTOR, formatSubmission(widget, widget.answers ?? given), undefined, undefined, { hidden: true }).catch(onError);
 					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
 					return true;
 				}

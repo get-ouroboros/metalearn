@@ -8,16 +8,6 @@ export const APP_NAME = "metalearn";
 /** The id of metalearn's only role, shown as "Tutor". */
 export const TUTOR = "tutor";
 
-/** The start of each message the harness sends to the tutor on the learner's behalf (src/prompts.ts builds them from these). */
-export const PLACEMENT_PREFIX = "I'm ready to start. Begin the placement.";
-export const SUBMISSION_PREFIX = "Submitted answers for widget #";
-
-/** Whether a chat message's text is one the harness sent for the learner (the page hides those; the cards show the content). */
-export function isHarnessMessage(text: string): boolean {
-	const t = text.trimStart();
-	return [PLACEMENT_PREFIX, SUBMISSION_PREFIX].some((p) => t.startsWith(p));
-}
-
 // --- levels and phases ---
 
 /** Skill levels, from the socratic-tutor method. */

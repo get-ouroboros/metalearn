@@ -19,11 +19,11 @@ function setup() {
 	dirs.push(base);
 	const store = new LearnStore(join(base, "home"));
 	stores.push(store);
-	const calls: { id: string; role: string; text: string }[] = [];
+	const calls: { id: string; role: string; text: string; options?: unknown }[] = [];
 	const live = new Map<string, { cwd: string }>();
 	const fakeSession = (id: string, cwd: string) => ({
 		cwd,
-		after: async (role: string, text: string) => void calls.push({ id, role, text }),
+		after: async (role: string, text: string, _images?: unknown, _files?: unknown, options?: unknown) => void calls.push({ id, role, text, options }),
 	});
 	const sessions = { all: () => [...live].map(([id, s]) => ({ id, session: fakeSession(id, s.cwd) })) };
 	const errors: Error[] = [];
@@ -155,7 +155,7 @@ test("startPlacement: phase to placement, then the request goes to that session 
 	send({ type: "learn.startPlacement", workspaceId: ws.id, sessionId: "s1" });
 	expect(replies.at(-1)).toEqual({ type: "learn.ok" });
 	expect(store.workspace(ws.id)!.phase).toBe("placement");
-	expect(calls).toEqual([{ id: "s1", role: TUTOR, text: PLACEMENT_REQUEST }]);
+	expect(calls).toEqual([{ id: "s1", role: TUTOR, text: PLACEMENT_REQUEST, options: { hidden: true } }]);
 	expect(refused(send, { type: "learn.startPlacement", workspaceId: ws.id, sessionId: "s1" })).toContain("from setup");
 	expect(calls).toHaveLength(1);
 });
@@ -203,7 +203,7 @@ test("submit: stores the answers, then the tutor gets them as the learner's mess
 	expect(replies.at(-1)).toEqual({ type: "learn.ok" });
 	const stored = store.widget(ws.id, w.id)!;
 	expect(stored.status).toBe("submitted");
-	expect(calls).toEqual([{ id: "s1", role: TUTOR, text: formatSubmission(stored, { q1: "because" }) }]);
+	expect(calls).toEqual([{ id: "s1", role: TUTOR, text: formatSubmission(stored, { q1: "because" }), options: { hidden: true } }]);
 	// a second submission of the same widget is refused and sends nothing
 	expect(refused(send, { type: "learn.submit", workspaceId: ws.id, widgetId: w.id, sessionId: "s1", answers: { q1: "again" } })).toContain("submitted");
 	expect(calls).toHaveLength(1);

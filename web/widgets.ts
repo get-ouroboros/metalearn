@@ -20,7 +20,7 @@ import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
 import { panes } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import { storageKey } from "@get-ouroboros/ouroboros-web/src/store.ts";
 import type { ToolData } from "@get-ouroboros/ouroboros-web/src/transcript.ts";
-import { type Answers, DONT_KNOW, isClosedBook, isHarnessMessage, openClosedBook, SUGGESTION_FORMATS, type ExamPurpose, type Grade, type QuestionSpec, type Widget } from "../src/types.ts";
+import { type Answers, DONT_KNOW, isClosedBook, openClosedBook, SUGGESTION_FORMATS, type ExamPurpose, type Grade, type QuestionSpec, type Widget } from "../src/types.ts";
 import {
 	answerKey,
 	answerProgress,
@@ -806,31 +806,6 @@ function applyClosedBook(log: HTMLElement, open: Widget | undefined, anchor: HTM
 	if (first ? notice.nextElementSibling !== first : log.lastElementChild !== notice) log.insertBefore(notice, first ?? null);
 }
 
-// --- harness messages ---
-
-const HARNESS = "data-metalearn-harness-message";
-
-function mark(node: Element) {
-	const hide = isHarnessMessage(node.textContent ?? "");
-	if (node.hasAttribute(HARNESS) !== hide) node.toggleAttribute(HARNESS, hide);
-}
-
-/**
- * Hides the chat bubbles for the messages the harness sends the tutor for the learner (the placement request, a widget's
- * submission): the cards already show them. Workaround until upstream can send a message to the agent without showing it
- * in the transcript (see HANDOFF.md). Candidates are the log's own children that are not a turn, a card or the notice,
- * and queued steers (placed inside their turn). Attribute-based and idempotent; run on every scan, since a replayed
- * history re-renders the log.
- */
-function hideHarnessMessages({ log, turns }: { log: HTMLElement; turns: Map<unknown, { box: HTMLElement }> }) {
-	const boxes = new Set<HTMLElement>([...turns.values()].map((t) => t.box));
-	for (const child of log.children) {
-		if (boxes.has(child as HTMLElement) || child.hasAttribute("data-metalearn-widget-card") || child.hasAttribute(NOTICE)) continue;
-		mark(child);
-	}
-	for (const steer of log.querySelectorAll('[id^="steer-"]')) mark(steer);
-}
-
 let scanning = false;
 /** Mounts, updates, re-places and removes the cards; idempotent, cheap when nothing changed. */
 export function scan(cause: "state" | "live" = "live") {
@@ -855,7 +830,7 @@ function watch(log: HTMLElement) {
 	if (watched.has(log)) return;
 	watched.add(log);
 	new MutationObserver((records) => {
-		// Outside a workspace with no cards to tidy (the lobby), a scan has nothing to do: the harness sends no messages there.
+		// Outside a workspace with no cards to tidy (the lobby), a scan has nothing to do.
 		if (!learn.currentId && entries.size === 0) return;
 		// Our own cards moving or changing are not events.
 		if (scanning || queued || records.every((r) => [...r.addedNodes, ...r.removedNodes].every((n) => n instanceof HTMLElement && (n.hasAttribute("data-metalearn-widget-card") || n.hasAttribute(NOTICE))))) return;
@@ -933,11 +908,7 @@ function scanNow(cause: "state" | "live") {
 		const anchor = after ? entries.get(after)!.root : container;
 		if (anchor.nextElementSibling !== root) anchor.after(root);
 	}
-	for (const pane of Object.values(panes)) {
-		if (!pane?.log) continue;
-		hideHarnessMessages(pane);
-		applyClosedBook(pane.log, closed, anchors.get(pane.log));
-	}
+	for (const pane of Object.values(panes)) if (pane?.log) applyClosedBook(pane.log, closed, anchors.get(pane.log));
 	updateBadge(snapshot?.widgets.filter((w) => w.status === "open").length ?? 0);
 }
 

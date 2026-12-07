@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { AgentEvent, Backend, SessionEvent } from "@get-ouroboros/ouroboros-server";
+import { formatSubmission, PLACEMENT_REQUEST } from "../src/prompts.ts";
 import { redactEvent as r, redactHistory, redacting } from "../src/redact.ts";
 
 type Tool = Extract<AgentEvent, { type: "tool" }>;
@@ -97,4 +98,18 @@ test("redactHistory redacts the agent events of a saved list", () => {
 	expect(out).toHaveLength(3);
 	expect(JSON.stringify(out)).not.toContain("secret");
 	expect(JSON.stringify(out)).not.toContain('"command"');
+});
+
+type UserEvent = Extract<SessionEvent, { type: "user" }>;
+const chat = (text: string, over: object = {}): UserEvent => ({ type: "user", role: "tutor", source: "chat", text, ...over }) as UserEvent;
+const steer = (text: string): UserEvent => ({ type: "user", role: "tutor", source: "steer", id: "s1", queued: true, text }) as UserEvent;
+
+test("redactHistory hides the harness's own messages saved before they were sent hidden", () => {
+	const submission = formatSubmission({ id: 3, workspaceId: "w", payload: { kind: "question", question: { prompt: "p", format: "text" } }, status: "submitted", createdAt: "2026-01-01T00:00:00Z" } as never, { q1: "x" });
+	const hiddenAlready = chat(PLACEMENT_REQUEST, { hidden: true } as never);
+	const out = redactHistory([chat(PLACEMENT_REQUEST), steer(submission), chat("what is a group?"), hiddenAlready]);
+	expect(out[0]).toEqual({ ...chat(PLACEMENT_REQUEST), hidden: true } as never);
+	expect(out[1]).toEqual({ ...steer(submission), hidden: true } as never);
+	expect(out[2]).toEqual(chat("what is a group?"));
+	expect(out[3]).toBe(hiddenAlready);
 });

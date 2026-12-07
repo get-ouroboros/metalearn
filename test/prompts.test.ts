@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { formatSubmission, lobbyPrompt, PLACEMENT_REQUEST, SIDE_APPEND, tutorPrompt } from "../src/prompts.ts";
-import { DONT_KNOW, type ExamPayload, isHarnessMessage, QuestionPayload, type ExercisePayload, type Widget, type WidgetPayload } from "../src/types.ts";
+import { formatSubmission, isHarnessMessage, lobbyPrompt, PLACEMENT_REQUEST, SIDE_APPEND, tutorPrompt } from "../src/prompts.ts";
+import { DONT_KNOW, type ExamPayload, QuestionPayload, type ExercisePayload, type Widget, type WidgetPayload } from "../src/types.ts";
 
 const widget = (id: number, payload: WidgetPayload): Widget => ({ id, workspaceId: "w", payload, status: "submitted", createdAt: "2026-01-01T00:00:00Z" });
 

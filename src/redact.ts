@@ -3,8 +3,10 @@
 // keys, computed answers) would give answers away. Only text, widgets and notices get through. The learn tools'
 // own calls (grading, levels, notes, reading the workspace) are the tutor's bookkeeping, not part of the conversation,
 // so they do not show at all; the widget calls stay only as the anchors the page puts their cards after (and hides).
+// The messages the harness sends the tutor for the learner go hidden; saved transcripts that predate that are marked too.
 
 import type { AgentEvent, Backend, SessionEvent } from "@get-ouroboros/ouroboros-server";
+import { isHarnessMessage } from "./prompts.ts";
 import { LEARN_SERVER, LEARN_TOOLS, type LearnToolName } from "./tools.ts";
 
 type ToolEvent = Extract<AgentEvent, { type: "tool" }>;
@@ -96,10 +98,15 @@ export function redacting<B extends Backend>(backend: B): B {
 	);
 }
 
-/** A saved transcript with the same redaction, for sessions saved before it existed. */
+/** A saved transcript with the same redaction, for sessions saved before it existed. Also marks the harness's own
+ *  messages hidden (see isHarnessMessage), for sessions saved before they were sent hidden. */
 export function redactHistory(events: SessionEvent[]): SessionEvent[] {
 	const out: SessionEvent[] = [];
 	for (const s of events) {
+		if (s.type === "user" && (s.source === "chat" || s.source === "steer") && !s.hidden && isHarnessMessage(s.text)) {
+			out.push({ ...s, hidden: true });
+			continue;
+		}
 		if (s.type !== "agent") {
 			out.push(s);
 			continue;

@@ -6,7 +6,18 @@
 // draws it), and answers come from widgets instead of free chat.
 
 import { answerLines } from "./answers.ts";
-import { type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, PLACEMENT_PREFIX, type QuestionSpec, SUBMISSION_PREFIX, type Widget, type WidgetPayload } from "./types.ts";
+import { type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, type QuestionSpec, type Widget, type WidgetPayload } from "./types.ts";
+
+/** The start of each message the harness sends to the tutor on the learner's behalf (PLACEMENT_REQUEST and formatSubmission build them from these). */
+const PLACEMENT_PREFIX = "I'm ready to start. Begin the placement.";
+const SUBMISSION_PREFIX = "Submitted answers for widget #";
+
+/** Whether a chat message's text is one the harness sent for the learner. They are sent hidden now; this recognises them
+ *  in transcripts saved before that (redactHistory hides those too). */
+export function isHarnessMessage(text: string): boolean {
+	const t = text.trimStart();
+	return [PLACEMENT_PREFIX, SUBMISSION_PREFIX].some((p) => t.startsWith(p));
+}
 
 /** What the tutor prompt may say about the workspace. */
 export interface TutorPromptInfo {
