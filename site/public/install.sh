@@ -61,20 +61,14 @@ main() {
   curl -fL $progress -o "$tmp/$asset" "$base/$asset" ||
     die "download failed: $base/$asset (does release $tag exist? see https://github.com/$REPO/releases)"
 
-  # Only a 404 means "no checksum published" (older releases); any other failure stops the install.
-  http_code="$(curl -sSL -o "$tmp/$asset.sha256" -w '%{http_code}' "$base/$asset.sha256")" ||
+  # Every release publishes a checksum; without one, nothing is installed.
+  curl -fsSL -o "$tmp/$asset.sha256" "$base/$asset.sha256" ||
     die "could not fetch the checksum for $asset"
-  case "$http_code" in
-    200)
-      expected="$(awk 'NR==1 {print $1}' "$tmp/$asset.sha256")"
-      actual="$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')"
-      [ -n "$expected" ] && [ "$expected" = "$actual" ] ||
-        die "checksum mismatch for $asset (expected $expected, got $actual)"
-      say "Checksum verified."
-      ;;
-    404) say "Note: no checksum published for $tag; skipping verification." ;;
-    *) die "could not fetch the checksum for $asset (HTTP $http_code)" ;;
-  esac
+  expected="$(awk 'NR==1 {print $1}' "$tmp/$asset.sha256")"
+  actual="$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')"
+  [ -n "$expected" ] && [ "$expected" = "$actual" ] ||
+    die "checksum mismatch for $asset (expected $expected, got $actual)"
+  say "Checksum verified."
 
   mkdir -p "$install_dir"
   dest="$install_dir/metalearn"
