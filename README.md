@@ -4,7 +4,19 @@ A Socratic learning harness with a local web UI, built on the [ouroboros](https:
 
 You create a **learning workspace**, upload references (files, pasted notes, links) and take a **placement quiz**. Then a **Tutor** agent teaches you: it asks questions that make you predict, explain and apply, instead of lecturing. It puts **exams**, **questions** and **exercises** in the chat as interactive widgets and tracks a skill map, raising a level only on evidence. The teaching method is adapted from Jane Street's [socratic-tutor](https://github.com/janestreet/agent_skills/tree/master/socratic-tutor) skill (MIT; see [third_party/socratic-tutor](third_party/socratic-tutor)).
 
-## Prerequisites
+## Install
+
+```sh
+curl -fsSL https://get-ouroboros.github.io/metalearn/install.sh | sh
+```
+
+This installs the `metalearn` executable to `~/.local/bin` (macOS on Apple Silicon). Set `METALEARN_VERSION` to install a specific release, or `METALEARN_INSTALL_DIR` to install somewhere else. To update, run it again. You need a Claude Code login, or `ANTHROPIC_API_KEY`. Then run `metalearn --open`.
+
+The website is at <https://get-ouroboros.github.io/metalearn/>.
+
+## Running from source
+
+Prerequisites:
 
 - [Bun](https://bun.sh) 1.3 or later
 - A Claude Code login, or `ANTHROPIC_API_KEY`
@@ -19,12 +31,13 @@ If your token lacks the scope, `gh auth refresh -s read:packages` adds it. `bunf
 ## Running
 
 ```sh
-bun run start
+metalearn          # the installed executable
+bun run start      # from source
 ```
 
-This builds the page (`web/dist`) and starts the server on `127.0.0.1`. The server prints a URL with an access token; open it in your browser, or press `b` in the terminal (`c` copies the URL, Ctrl+C quits), or start with `--open` to open it at startup. After one `bun run build`, `bun src/index.ts` starts it without rebuilding.
+Either starts the server on `127.0.0.1`; from source, `bun run start` first builds the page (`web/dist`). The server prints a URL with an access token; open it in your browser, or press `b` in the terminal (`c` copies the URL, Ctrl+C quits), or start with `--open` to open it at startup. After one `bun run build`, `bun src/index.ts` starts it without rebuilding.
 
-Type `/restart` in the chat to pick up code changes: it rebuilds the page, restarts the server on the same URL (open pages reconnect) and resumes every chat that had a conversation.
+Type `/restart` in the chat to pick up code changes: from source it rebuilds the page first (the executable just restarts), then restarts the server on the same URL (open pages reconnect) and resumes every chat that had a conversation.
 
 | Flag | Meaning |
 | --- | --- |
@@ -35,6 +48,7 @@ Type `/restart` in the chat to pick up code changes: it rebuilds the page, resta
 | `--no-run-code` | The tutor cannot run code (no shell, no file writes), and terminal exercises are off |
 | `--no-sandbox` | The tutor runs code without the OS sandbox; only permission prompts guard it |
 | `--open` | Open the browser at startup |
+| `-v`, `--version` | Print the version and exit |
 
 `$METALEARN_HOME` (default `~/.metalearn`) holds the database, the workspaces, the saved sessions, the settings and `feedback.jsonl`.
 
@@ -101,7 +115,11 @@ bun test            # unit tests (no network, no model calls)
 bun run typecheck   # server and page
 bun run lint
 bun run build       # the page, into web/dist
+bun run compile     # the single-file executable, into dist/metalearn (macOS arm64)
+bun run site:dev    # the website (site/), with hot reload
 ```
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`: it tests, sets the version from the tag, compiles and smoke-tests the executable, and publishes `metalearn-<tag>-darwin-arm64.tar.gz` (and its `.sha256`) as a GitHub release, which the installer downloads. Pushing changes under `site/` to `main` deploys the website, including `site/public/install.sh`, to GitHub Pages (`.github/workflows/pages.yml`).
 
 | Path | What |
 | --- | --- |
