@@ -332,3 +332,15 @@ test("side chat and lobby get no code tools, sandbox or scratch even when code i
 	expect(lobby.tools).toEqual([]);
 	expect(lobby.sandbox).toBeUndefined();
 });
+
+test("the tutor turn gets the question Stop hook after upstream's; a side chat and the lobby do not", () => {
+	const { store, ws, dir } = setup();
+	const up = upstream(scratchDir(dir));
+	up.hooks = { ...up.hooks, Stop: [{ hooks: [noop] }] };
+	const tutor = tutorOptions({ store, workspaceId: ws.id }, up, false);
+	expect(tutor.hooks!.Stop).toHaveLength(2);
+	expect(tutor.hooks!.Stop![0]!.hooks[0]).toBe(noop);
+	expect(typeof tutor.hooks!.Stop![1]!.hooks[0]).toBe("function");
+	expect(tutorOptions({ store, workspaceId: ws.id }, up, true).hooks!.Stop).toHaveLength(1);
+	expect(tutorOptions({ store }, up, false).hooks!.Stop).toHaveLength(1);
+});

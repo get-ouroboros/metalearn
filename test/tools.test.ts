@@ -267,3 +267,17 @@ test("closed_book is stored only when true and shows in widget_get and workspace
 	await s.call("show_exercise", { check: "teach_back", title: "T", task: "t", format: "text", subskillIds: ["eigen"], closed_book: true });
 	expect(s.store.listWidgets(s.id).at(-1)!.payload).toMatchObject({ kind: "exercise", closedBook: true });
 });
+
+test("show_question refuses a prompt that asks two questions and shows no widget; one question still works", async () => {
+	const s = setup();
+	await toLearning(s);
+	const before = s.store.listWidgets(s.id).length;
+	const bad = await s.call("show_question", { check: "probe", question: qa("two", ["eigen"], { prompt: "Which side is DLP on? And what makes the data useless?" }) });
+	expect(bad.isError).toBe(true);
+	expect(bad.text).toContain("One question per widget: this prompt asks 2 questions");
+	expect(bad.text).toContain('"Which side is DLP on?"');
+	expect(s.store.listWidgets(s.id)).toHaveLength(before);
+	const good = await s.call("show_question", { check: "probe", question: qa("one", ["eigen"], { prompt: 'The auditor says "Is it safe?" Is the auditor right?' }) });
+	expect(good.isError).toBe(false);
+	expect(s.store.listWidgets(s.id)).toHaveLength(before + 1);
+});

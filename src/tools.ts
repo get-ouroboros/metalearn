@@ -9,6 +9,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { answerLines, choiceLetter } from "./answers.ts";
+import { singleQuestionProblem } from "./question-guard.ts";
 import {
 	ANSWER_FORMATS,
 	type Attempt,
@@ -300,9 +301,13 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 		),
 		tool(
 			"show_question",
-			"Show one question widget in the chat (learning phase; also the final phase, for a follow-up). Use it for a Socratic check: one question at a time, then end your turn. Every question for the learner goes in a widget. Pick the format that fits: match to classify items into categories, order for a sequence, multiple_choice or multi_select sparingly, short_answer, long_answer or code. Name the subskills it tests and what kind of check it is: probe (prompted, right after teaching), recall (unprompted), review (spaced re-test of an earlier subskill), edge_case, teach_back or devils_advocate. Only unprompted checks (recall, review) count toward raising a level the way the rules require. Set closed_book for an unprompted check: the learner then cannot look back at the conversation while it is open. The learner's answer comes back as the next message.",
+			"Show one question widget in the chat (learning phase; also the final phase, for a follow-up). Use it for a Socratic check: one question at a time, then end your turn. Every question for the learner goes in a widget. Pick the format that fits: match to classify items into categories, order for a sequence, multiple_choice or multi_select sparingly, short_answer, long_answer or code. Name the subskills it tests and what kind of check it is: probe (prompted, right after teaching), recall (unprompted), review (spaced re-test of an earlier subskill), edge_case, teach_back or devils_advocate. Only unprompted checks (recall, review) count toward raising a level the way the rules require. Set closed_book for an unprompted check: the learner then cannot look back at the conversation while it is open. A prompt that asks two or more questions is refused. The learner's answer comes back as the next message.",
 			{ check: nonExamCheck, question: z.object({ ...questionShape, answer_key: answerKeyField }).describe("The question."), closed_book: closedBookField },
-			guarded((a, extra) => show({ kind: "question", check: a.check, question: toSpec(a.question), ...(a.closed_book ? { closedBook: true } : {}) }, a.question.answer_key ? { [a.question.id]: a.question.answer_key } : undefined, extra)),
+			guarded((a, extra) => {
+				const problem = singleQuestionProblem(a.question.prompt);
+				if (problem) return fail(problem);
+				return show({ kind: "question", check: a.check, question: toSpec(a.question), ...(a.closed_book ? { closedBook: true } : {}) }, a.question.answer_key ? { [a.question.id]: a.question.answer_key } : undefined, extra);
+			}),
 			{ annotations: { title: "Show a question", ...WRITE } },
 		),
 		tool(

@@ -7,6 +7,7 @@ import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeBackend, type ClaudeBackendOptions, FEEDBACK_LIST_NOTE, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER } from "@get-ouroboros/ouroboros-server";
 import { TASK_WAIT_MS } from "./defaults.ts";
 import { FEEDBACK_NOTE, lobbyPrompt, SIDE_APPEND, tutorPrompt } from "./prompts.ts";
+import { askInWidgets } from "./question-guard.ts";
 import { createLearnServer, LEARN_SERVER, learnTool, SIDE_TOOLS, TUTOR_TOOLS } from "./tools.ts";
 import type { LearnStoreApi } from "./types.ts";
 
@@ -217,6 +218,7 @@ export function sandboxFor(dir: string, scratch: string, blocked: string[] = [])
 /** Upstream's options for a turn (the tutor's, or a side chat's when `side`) with metalearn's tools and isolation in
  *  place of upstream's. Kept from upstream: cwd, model, fallback, effort, resume, abort, streaming, the
  *  permission mode with its canUseTool, and the feedback server and every hook (the feedback tool's, AskUserQuestion's).
+ *  The workspace tutor (not a side chat) gets one more Stop hook, after upstream's: askInWidgets.
  *  Upstream's tools are replaced; it brings no agents, as tutorBackendOptions leaves the reviewers out.
  *  A session without a workspace id (the lobby) gets no tools at all. */
 export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean): Options {
@@ -248,7 +250,14 @@ export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean):
 		options.hooks = { ...options.hooks, PreToolUse: [...(options.hooks?.PreToolUse ?? []), { matcher: "Write|Edit", hooks: [scratchOnly(realDir(scratch))] }] };
 		if (code === "sandbox") options.sandbox = sandboxFor(dir, realDir(scratch), linkHosts(o.store, workspace.id));
 	}
-	if (!side) options.hooks = { ...options.hooks, PreToolUse: [...(options.hooks?.PreToolUse ?? []), { matcher: "WebFetch", hooks: [linkFetchAllowed(o.store, workspace.id)] }] };
+	if (!side) {
+		options.hooks = {
+			...options.hooks,
+			PreToolUse: [...(options.hooks?.PreToolUse ?? []), { matcher: "WebFetch", hooks: [linkFetchAllowed(o.store, workspace.id)] }],
+			// Sends the tutor back once when its turn ends on a plain-chat question with no widget open.
+			Stop: [...(options.hooks?.Stop ?? []), { hooks: [askInWidgets(o.store, workspace.id)] }],
+		};
+	}
 	const tools = side ? SIDE_TOOLS : TUTOR_TOOLS;
 	// One server per query: an MCP server instance serves a single connection at a time.
 	options.mcpServers = { ...up.mcpServers, [LEARN_SERVER]: createLearnServer(o.store, workspace.id, { sessionId: o.sessionId, tools }) };
