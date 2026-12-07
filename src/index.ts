@@ -19,7 +19,7 @@ import {
 import { compiled } from "@get-ouroboros/ouroboros-server/compiled";
 import pkg from "../package.json" with { type: "json" };
 import { banner, fitSize, formatHelp, formatRunning, printError, printStatus, printWarning } from "./banner.ts";
-import { CliError, HELP, parseCli, relaunchArgs } from "./cli.ts";
+import { type CliConfig, CliError, HELP, parseCli, relaunchArgs } from "./cli.ts";
 import { APP_NAME } from "./defaults.ts";
 import { LearnStore } from "./db.ts";
 import { learnPage } from "./page.ts";
@@ -58,7 +58,7 @@ const restartInfo = (() => {
 const home = appHome(APP_NAME);
 const sessionsDir = appSessionsDir(APP_NAME);
 
-let cfg: Extract<ReturnType<typeof parseCli>, { version: false }>;
+let cfg: CliConfig;
 try {
 	const parsed = parseCli(Bun.argv.slice(2));
 	if (parsed.help) {
