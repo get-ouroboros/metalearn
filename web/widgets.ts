@@ -485,7 +485,8 @@ function plainTextInput(q: QuestionSpec, label: string, values: Answers, onChang
 		area.placeholder = "Shift+Enter for a new line";
 		area.enterKeyHint = "send";
 		area.addEventListener("keydown", (e) => {
-			if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+			// Cmd/Ctrl+Enter is left to the form's own shortcut.
+			if (e.key !== "Enter" || e.shiftKey || e.metaKey || e.ctrlKey || e.isComposing) return;
 			e.preventDefault();
 			if (e.altKey) {
 				// Browsers don't insert a new line for Option/Alt+Enter themselves.
@@ -821,6 +822,9 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 	submit.type = "submit";
 	submit.dataset.primary = "";
 	submit.dataset.label = label;
+	const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+	submit.title = `${label} (${mac ? "⌘" : "Ctrl+"}Enter)`;
+	submit.setAttribute("aria-keyshortcuts", mac ? "Meta+Enter" : "Control+Enter");
 	const progress = el("span", s.progress);
 	const error = el("span", s.error);
 	error.setAttribute("role", "alert");
@@ -868,6 +872,12 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 	if (title) form.setAttribute("aria-labelledby", titleId);
 	else form.setAttribute("aria-label", "Question from your tutor");
 
+	// Cmd+Enter (Ctrl+Enter elsewhere) submits from anywhere in the card, as long as the Submit button would.
+	form.addEventListener("keydown", (e) => {
+		if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.isComposing) return;
+		e.preventDefault();
+		if (!submit.disabled) form.requestSubmit();
+	});
 	form.addEventListener("submit", (e) => {
 		e.preventDefault();
 		void send(entry, w, questions, values, error);
