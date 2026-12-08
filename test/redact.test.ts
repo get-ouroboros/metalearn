@@ -104,6 +104,126 @@ test("redactHistory redacts the agent events of a saved list", () => {
 	expect(JSON.stringify(out)).not.toContain('"command"');
 });
 
+const say = (t: string, over: object = {}): AgentEvent => ({ type: "text", text: t, ...over }) as AgentEvent;
+
+async function sent(events: AgentEvent[], fail = false): Promise<AgentEvent[]> {
+	const b = redacting({
+		async send(_p: string, onEvent: (e: AgentEvent) => void) {
+			for (const e of events) onEvent(e);
+			if (fail) throw new Error("boom");
+			return { text: "", stopReason: "end_turn" };
+		},
+	} as unknown as Backend);
+	const got: AgentEvent[] = [];
+	await b.send("hi", (e) => got.push(e)).catch(() => {});
+	return got;
+}
+const texts = (es: AgentEvent[]) => es.flatMap((e) => (e.type === "text" ? [e.text] : []));
+
+test("text before a tool call is dropped, whatever the tool", async () => {
+	expect(texts(await sent([say("next up"), tool("mcp__learn__show_question", { status: "completed" })]))).toEqual([]);
+	expect(texts(await sent([say("let me check"), tool("Bash"), say("done")]))).toEqual(["done"]);
+	expect(texts(await sent([say("graded"), tool("mcp__learn__grade"), say("ok")]))).toEqual(["ok"]);
+});
+
+test("text after a widget is dropped, and the widget row still goes through", async () => {
+	const got = await sent([say("intro"), tool("mcp__learn__show_question", { status: "completed" }), say("\n\nOn screen."), tool("mcp__learn__set_level"), say("more")]);
+	expect(texts(got)).toEqual([]);
+	expect(got.filter((e) => e.type === "tool")).toHaveLength(1);
+});
+
+test("the final text of a turn with no widget is flushed when send settles", async () => {
+	expect(texts(await sent([say("a"), say("\n\nb")]))).toEqual(["a", "\n\nb"]);
+	expect(texts(await sent([say("a")], true))).toEqual(["a"]);
+});
+
+test("subagent text stays dropped and does not count as a tool call or widget", async () => {
+	const got = await sent([say("sub", { parentId: "p" }), tool("mcp__learn__show_question", { status: "completed", parentId: "p" }), say("final")]);
+	expect(texts(got)).toEqual(["final"]);
+});
+
+const ev = (event: AgentEvent, turn = 1) => ({ type: "agent", role: "tutor", turn, event }) as unknown as SessionEvent;
+const kept = (out: SessionEvent[]) => out.flatMap((s) => (s.type === "agent" && s.event.type === "text" ? [s.event.text] : []));
+
+test("redactHistory drops text before a tool call and text after a widget, per turn", () => {
+	const widget = tool("mcp__learn__show_question", { status: "completed" });
+	const out = redactHistory([
+		ev(say("both correct")),
+		ev(tool("mcp__learn__grade")),
+		ev(say("next")),
+		ev(widget),
+		ev(say("on screen")),
+		ev(say("final of turn 2"), 2),
+		ev(say("sub", { parentId: "p" }), 2),
+		ev(say("before bash", {}), 3),
+		ev(tool("Bash"), 3),
+		ev(say("after bash"), 3),
+	]);
+	expect(kept(out)).toEqual(["final of turn 2", "after bash"]);
+});
+
+test("a widget call that failed shows no card, so the closing text stays", async () => {
+	const failed = [tool("mcp__learn__show_question"), tool("mcp__learn__show_question", { status: "failed" })];
+	expect(texts(await sent([...failed, say("Sorry, retrying")]))).toEqual(["Sorry, retrying"]);
+	const out = redactHistory([ev(tool("mcp__learn__show_question")), ev(tool("mcp__learn__show_question", { status: "failed" })), ev(say("Sorry"))]);
+	expect(kept(out)).toEqual(["Sorry"]);
+});
+
+test("a steer taken mid-turn lets the reply after a widget through", async () => {
+	let onEvent!: (e: AgentEvent) => void;
+	let release!: () => void;
+	let delivered!: (ok: boolean) => void;
+	const inner = {
+		async send(_p: string, cb: (e: AgentEvent) => void) {
+			onEvent = cb;
+			cb(tool("mcp__learn__show_question", { status: "completed" }));
+			cb(say("hidden"));
+			await new Promise<void>((done) => (release = done));
+			return { text: "", stopReason: "end_turn" };
+		},
+		steer: async (_t: string) => ({ delivered: new Promise<boolean>((done) => (delivered = done)) }),
+	};
+	const b = redacting(inner as unknown as Backend);
+	const got: AgentEvent[] = [];
+	const p = b.send("hi", (e) => got.push(e));
+	await b.steer!("question?");
+	delivered(true);
+	await Promise.resolve();
+	await Promise.resolve();
+	onEvent(say("reply"));
+	release();
+	await p;
+	expect(texts(got)).toEqual(["reply"]);
+	// A backend without steer keeps it undefined.
+	expect((redacting({ send: async () => ({ text: "", stopReason: "end_turn" }) } as unknown as Backend) as { steer?: unknown }).steer).toBeUndefined();
+	// A plain boolean true resets too.
+	const holder: { b?: Backend } = {};
+	const b2 = redacting({
+		async send(_p: string, cb: (e: AgentEvent) => void) {
+			cb(tool("mcp__learn__show_question", { status: "completed" }));
+			await holder.b!.steer!("x");
+			cb(say("r2"));
+			return { text: "", stopReason: "end_turn" };
+		},
+		steer: async () => true,
+	} as unknown as Backend);
+	holder.b = b2;
+	const got2: AgentEvent[] = [];
+	await b2.send("hi", (e) => got2.push(e));
+	expect(texts(got2)).toEqual(["r2"]);
+});
+
+test("redactHistory starts a new segment at a delivered mid-turn steer", () => {
+	const widget = tool("mcp__learn__show_question", { status: "completed" });
+	const steered = { type: "user", role: "tutor", source: "steer", id: "s1", queued: false, turn: 1, text: "why?" } as unknown as SessionEvent;
+	const out = redactHistory([ev(widget), ev(say("hidden")), steered, ev(say("reply"))]);
+	expect(kept(out)).toEqual(["reply"]);
+	const tracked = { type: "user", role: "tutor", source: "steer", id: "s2", queued: false, tracked: true, turn: 1, text: "why?" } as unknown as SessionEvent;
+	const delivered = { type: "steer-delivered", role: "tutor", ids: ["s2"] } as unknown as SessionEvent;
+	expect(kept(redactHistory([ev(widget), tracked, ev(say("hidden")), delivered, ev(say("reply"))]))).toEqual(["reply"]);
+	expect(kept(redactHistory([ev(widget), tracked, ev(say("hidden"))]))).toEqual([]);
+});
+
 type UserEvent = Extract<SessionEvent, { type: "user" }>;
 const chat = (text: string, over: object = {}): UserEvent => ({ type: "user", role: "tutor", source: "chat", text, ...over }) as UserEvent;
 const steer = (text: string): UserEvent => ({ type: "user", role: "tutor", source: "steer", id: "s1", queued: true, text }) as UserEvent;

@@ -5,6 +5,9 @@
 // read in a widget's intro, and nothing checks that such prose holds no answer. The learn tools' own calls (grading,
 // levels, notes, reading the workspace) are the tutor's bookkeeping, not part of the conversation, so they do not show
 // at all; the widget calls stay only as the anchors the page puts their cards after (and hides).
+// Top-level text is held until the turn settles, and dropped when the tutor made a tool call after it (prose before a
+// tool call is never shown, whether the API sent it as narration or as plain text) or once a widget is out (nothing is
+// shown under a widget). What stays is the chat text that ends a turn with no widget; it is not streamed live.
 // The messages the harness sends the tutor for the learner go hidden; saved transcripts that predate that are marked too.
 
 import type { AgentEvent, Backend, SessionEvent } from "@get-ouroboros/ouroboros-server";
@@ -75,47 +78,116 @@ export function redactEvent(e: AgentEvent): AgentEvent | undefined {
 	}
 }
 
-/** The backend with `send` replaced. Other members pass through, functions bound to the backend, and `instanceof`
- *  still holds. */
-export function withSend<B extends Backend>(backend: B, send: Backend["send"]): B {
+/** The backend with some members replaced. Other members pass through, functions bound to the backend, and
+ *  `instanceof` still holds. */
+function withMembers<B extends Backend>(backend: B, over: Partial<Record<keyof Backend, unknown>>): B {
 	return new Proxy(backend, {
 		get(target, prop) {
-			if (prop === "send") return send;
+			if (typeof prop === "string" && Object.hasOwn(over, prop)) return over[prop as keyof Backend];
 			const v = Reflect.get(target, prop, target);
 			return typeof v === "function" ? v.bind(target) : v;
 		},
 	});
 }
 
-/** The backend with its events redacted before anything sees them (the session, the page, the saved history). */
-export function redacting<B extends Backend>(backend: B): B {
-	return withSend(backend, (prompt, onEvent, images) =>
-		backend.send(
-			prompt,
-			(e) => {
-				const r = redactEvent(e);
-				if (r) onEvent(r);
-			},
-			images,
-		),
-	);
+/** The backend with `send` replaced. */
+export function withSend<B extends Backend>(backend: B, send: Backend["send"]): B {
+	return withMembers(backend, { send });
 }
+
+/** The backend with its events redacted before anything sees them (the session, the page, the saved history). Top-level
+ *  text is held back until `send` settles, then flushed unless a tool call followed it or a widget came before it. A
+ *  steer the backend takes mid-turn starts a new stretch of the turn: the reply to it is shown. */
+export function redacting<B extends Backend>(backend: B): B {
+	let current: { widget: boolean } | undefined;
+	const send: Backend["send"] = async (prompt, onEvent, images) => {
+		let held: AgentEvent[] = [];
+		const state = { widget: false };
+		current = state;
+		try {
+			return await backend.send(
+				prompt,
+				(e) => {
+					if (e.type === "tool" && !e.parentId) {
+						held = [];
+						const learn = learnName(e.name);
+						// Only a completed call shows a card: a failed one leaves the tutor's reply to the learner.
+						if (e.status === "completed" && learn !== undefined && WIDGET_TOOLS.has(learn)) state.widget = true;
+					}
+					const r = redactEvent(e);
+					if (!r) return;
+					if (r.type === "text" && !r.parentId) {
+						if (!state.widget) held.push(r);
+						return;
+					}
+					onEvent(r);
+				},
+				images,
+			);
+		} finally {
+			if (current === state) current = undefined;
+			for (const e of held) onEvent(e);
+		}
+	};
+	const steer = backend.steer;
+	if (!steer) return withMembers(backend, { send });
+	const wrapped = async (text: string, images?: Parameters<NonNullable<Backend["steer"]>>[1]) => {
+		const state = current;
+		const r = await steer.call(backend, text, images);
+		if (state && r === true) state.widget = false;
+		else if (state && typeof r === "object" && r) void r.delivered.then((ok) => ok && (state.widget = false)).catch(() => {});
+		return r;
+	};
+	return withMembers(backend, { send, steer: wrapped });
+}
+
+/** The turn an agent entry belongs to, undefined when it has none. */
+const turnKey = (s: SessionEvent & { type: "agent" }, seg: number) => (s.turn === undefined ? undefined : `${s.role}:${s.turn}:${seg}`);
+
+/** Whether a saved event marks a steer the tutor took in the middle of its turn (the learner's message went in, so
+ *  what the tutor writes next is its reply to it). */
+const isMidTurnSteer = (s: SessionEvent) =>
+	(s.type === "steer-delivered" && s.turn === undefined) ||
+	(s.type === "user" && s.source === "steer" && !s.queued && !s.hidden && !("tracked" in s && s.tracked));
 
 /** A saved transcript with the same redaction, for sessions saved before it existed. Also marks the harness's own
  *  messages hidden (see isHarnessMessage), for sessions saved before they were sent hidden. */
 export function redactHistory(events: SessionEvent[]): SessionEvent[] {
+	// Per turn: the index of the last top-level tool call and of the first widget call, from the raw events.
+	const lastTool = new Map<string, number>();
+	const firstWidget = new Map<string, number>();
+	// A delivered mid-turn steer starts a new segment of its role's turn: its reply is judged on its own.
+	const segCount = new Map<string, number>();
+	const segs = events.map((s) => {
+		if (!("role" in s) || typeof s.role !== "string") return 0;
+		if (isMidTurnSteer(s)) segCount.set(s.role, (segCount.get(s.role) ?? 0) + 1);
+		return segCount.get(s.role) ?? 0;
+	});
+	events.forEach((s, i) => {
+		if (s.type !== "agent" || s.event.type !== "tool" || s.event.parentId) return;
+		const k = turnKey(s, segs[i]!);
+		if (k === undefined) return;
+		lastTool.set(k, i);
+		const learn = learnName(s.event.name);
+		// Only a completed call shows a card.
+		if (s.event.status === "completed" && learn !== undefined && WIDGET_TOOLS.has(learn) && !firstWidget.has(k)) firstWidget.set(k, i);
+	});
 	const out: SessionEvent[] = [];
-	for (const s of events) {
+	events.forEach((s, i) => {
 		if (s.type === "user" && (s.source === "chat" || s.source === "steer") && !s.hidden && isHarnessMessage(s.text)) {
 			out.push({ ...s, hidden: true });
-			continue;
+			return;
 		}
 		if (s.type !== "agent") {
 			out.push(s);
-			continue;
+			return;
+		}
+		if (s.event.type === "text" && !s.event.parentId) {
+			const k = turnKey(s, segs[i]!);
+			if (k !== undefined && ((lastTool.get(k) ?? -1) > i || (firstWidget.get(k) ?? Infinity) < i)) return;
 		}
 		const event = redactEvent(s.event);
 		if (event) out.push({ ...s, event });
-	}
+	});
 	return out;
 }
