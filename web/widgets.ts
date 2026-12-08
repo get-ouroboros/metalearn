@@ -42,6 +42,7 @@ import {
 	encodeOrder,
 	entryStatus,
 	historyStep,
+	isSubmitChord,
 	isTerminalWidget,
 	matchWidget,
 	mergeEntries,
@@ -52,6 +53,7 @@ import {
 	scoreLine,
 	type Span,
 	stripAnsi,
+	submitShortcut,
 	terminalReady,
 	topLevelOf,
 	VERDICT_LABEL,
@@ -822,9 +824,8 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 	submit.type = "submit";
 	submit.dataset.primary = "";
 	submit.dataset.label = label;
-	const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-	submit.title = `${label} (${mac ? "⌘" : "Ctrl+"}Enter)`;
-	submit.setAttribute("aria-keyshortcuts", mac ? "Meta+Enter" : "Control+Enter");
+	submit.title = `${label} (${SHORTCUT.hint})`;
+	submit.setAttribute("aria-keyshortcuts", SHORTCUT.aria);
 	const progress = el("span", s.progress);
 	const error = el("span", s.error);
 	error.setAttribute("role", "alert");
@@ -872,12 +873,6 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 	if (title) form.setAttribute("aria-labelledby", titleId);
 	else form.setAttribute("aria-label", "Question from your tutor");
 
-	// Cmd+Enter (Ctrl+Enter elsewhere) submits from anywhere in the card, as long as the Submit button would.
-	form.addEventListener("keydown", (e) => {
-		if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.isComposing) return;
-		e.preventDefault();
-		if (!submit.disabled) form.requestSubmit();
-	});
 	form.addEventListener("submit", (e) => {
 		e.preventDefault();
 		void send(entry, w, questions, values, error);
@@ -1300,8 +1295,36 @@ function updateBadge(n: number) {
 	badge(n);
 }
 
+const SHORTCUT = submitShortcut(navigator.platform);
+
+/**
+ * The open card a submit shortcut is for: the one holding focus or, when nothing has focus (Safari doesn't focus a
+ * clicked radio or checkbox; a restored card takes no focus), the only open card on screen.
+ */
+function shortcutForm(): HTMLFormElement | undefined {
+	const forms = [...entries.values()].map((e) => e.root.querySelector("form")).filter((f) => f !== null);
+	const active = document.activeElement;
+	const holder = forms.find((f) => f.contains(active));
+	if (holder) return holder;
+	if (active && active !== document.body && active !== document.documentElement) return undefined;
+	const shown = forms.filter((f) => f.offsetParent !== null);
+	return shown.length === 1 ? shown[0] : undefined;
+}
+
+/** Cmd+Enter (Ctrl+Enter elsewhere) submits an open card, as long as its Submit button would. */
+function onSubmitShortcut(e: KeyboardEvent) {
+	if (e.defaultPrevented || !isSubmitChord(e) || document.querySelector("dialog[open]")) return;
+	const form = shortcutForm();
+	if (!form) return;
+	// A held chord is swallowed, so it neither re-sends after a quick failure nor types new lines.
+	e.preventDefault();
+	const submit = form.querySelector<HTMLButtonElement>("button[data-primary]");
+	if (!e.repeat && submit && !submit.disabled) form.requestSubmit();
+}
+
 /** Registers the observers; call once at startup (after initState). */
 export function initWidgets() {
+	document.addEventListener("keydown", onSubmitShortcut);
 	subscribe(() => {
 		scan("live");
 		for (const entry of entries.values()) lock(entry);

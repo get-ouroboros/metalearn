@@ -370,7 +370,7 @@ test("closedBookNotice names the kind and where the test is", () => {
 // --- terminal exercises ---
 
 import { TERMINAL_TIMEOUT_MS, type TerminalEntry } from "../src/types.ts";
-import { caretOnEdge, commandProblem, cwdLabel, entryStatus, historyStep, isTerminalWidget, mergeEntries, placementStalled, stripAnsi, terminalReady } from "../web/learn.ts";
+import { caretOnEdge, commandProblem, cwdLabel, entryStatus, historyStep, isSubmitChord, isTerminalWidget, mergeEntries, placementStalled, stripAnsi, submitShortcut, terminalReady } from "../web/learn.ts";
 
 const termEntry = (seq: number, over: Partial<TerminalEntry> = {}): TerminalEntry => ({ seq, command: `c${seq}`, output: "", exitCode: 0, cwd: ".", durationMs: 1, ranAt: "2026-01-01T00:00:00Z", ...over });
 
@@ -460,4 +460,21 @@ test("dragPlan moves a tall card past short ones and a short card past tall ones
 test("dragPlan with one card or a bad index stays put", () => {
 	expect(dragPlan([{ top: 0, bottom: 40 }], 0, 99)).toEqual({ dy: 0, target: 0 });
 	expect(dragPlan([], 0, 99)).toEqual({ dy: 0, target: 0 });
+});
+
+test("submitShortcut names Cmd on Apple devices and Ctrl elsewhere", () => {
+	for (const platform of ["MacIntel", "iPhone", "iPad"]) expect(submitShortcut(platform)).toEqual({ hint: "⌘Enter", aria: "Meta+Enter" });
+	for (const platform of ["Win32", "Linux x86_64", ""]) expect(submitShortcut(platform)).toEqual({ hint: "Ctrl+Enter", aria: "Control+Enter" });
+});
+
+const key = (over: Partial<KeyboardEvent>) => ({ key: "Enter", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, isComposing: false, ...over });
+
+test("isSubmitChord takes Cmd+Enter or Ctrl+Enter only", () => {
+	expect(isSubmitChord(key({ metaKey: true }))).toBe(true);
+	expect(isSubmitChord(key({ ctrlKey: true }))).toBe(true);
+	expect(isSubmitChord(key({}))).toBe(false);
+	expect(isSubmitChord(key({ metaKey: true, shiftKey: true }))).toBe(false);
+	expect(isSubmitChord(key({ ctrlKey: true, altKey: true }))).toBe(false);
+	expect(isSubmitChord(key({ metaKey: true, isComposing: true }))).toBe(false);
+	expect(isSubmitChord(key({ metaKey: true, key: "a" }))).toBe(false);
 });

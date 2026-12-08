@@ -344,6 +344,16 @@ export function historyStep(commands: readonly string[], pos: number, dir: -1 | 
 	return { pos: next, value: next === commands.length ? draft : commands[next]! };
 }
 
+/** The answer cards' submit shortcut for a platform (navigator.platform): ⌘Enter on Apple devices, Ctrl+Enter elsewhere. */
+export function submitShortcut(platform: string): { hint: string; aria: string } {
+	const apple = /Mac|iPhone|iPad/.test(platform);
+	return apple ? { hint: "⌘Enter", aria: "Meta+Enter" } : { hint: "Ctrl+Enter", aria: "Control+Enter" };
+}
+
+/** Whether a keydown is the submit chord: Cmd or Ctrl with Enter, no Shift or Alt, not mid-composition. */
+export const isSubmitChord = (e: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "isComposing">) =>
+	e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !e.isComposing;
+
 /** A terminal exercise can be submitted once the learner ran a command or wrote (or declined to write) a note. */
 export const terminalReady = (commandsRun: number, noteAnswered: boolean) => commandsRun > 0 || noteAnswered;
 
