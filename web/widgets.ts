@@ -35,6 +35,7 @@ import {
 	decodeMatch,
 	decodeMulti,
 	decodeOrder,
+	dragPlan,
 	draftKey,
 	encodeMatch,
 	encodeMulti,
@@ -49,6 +50,7 @@ import {
 	progressText,
 	pruneDraft,
 	scoreLine,
+	type Span,
 	stripAnsi,
 	terminalReady,
 	topLevelOf,
@@ -219,53 +221,170 @@ function matchInputs(q: QuestionSpec, name: string, values: Answers, onChange: (
 	return grid;
 }
 
-/** order: each item is a toggle button; clicking an unplaced one gives it the next step, clicking a placed one takes it out. */
+/**
+ * order: the items are cards in a vertical list; the learner drags them into order (Pointer Events, so mouse and touch
+ * both work) or moves them with the arrow buttons or the handle's arrow keys. The answer stays "" until the first move,
+ * so the untouched scrambled list can't be submitted by accident.
+ */
 function orderInputs(q: QuestionSpec, values: Answers, onChange: () => void): HTMLElement {
 	const key = answerKey(q);
 	const items = q.items ?? [];
-	const sequence = decodeOrder(values[key], items.length);
+	const initial = items.map((_, i) => i);
+	const placed = decodeOrder(values[key], items.length);
+	// Only a full sequence counts as moved; a partial one (a draft from the click-to-number widget) starts over.
+	let moved = items.length > 0 && placed.length === items.length;
+	if (!moved && placed.length) values[key] = "";
+	let order = moved ? placed : [...initial];
 	const box = el("div", s.order);
 	const bar = box.appendChild(el("div", s.orderBar));
-	bar.append(el("span", s.orderHint, "Click the items in order, first to last. Click a placed item to take it out."));
+	bar.append(el("span", s.orderHint, "Drag the cards into order, first at the top. Or use the arrows."));
 	const reset = bar.appendChild(el("button", s.reset, "Reset"));
 	reset.type = "button";
 	reset.dataset.mlOrder = "reset";
 	const list = box.appendChild(el("div", s.orderList));
-	const buttons = items.map((item, i) => {
-		const button = list.appendChild(el("button", s.step));
-		button.type = "button";
-		button.dataset.mlOrder = "item";
-		const badge = button.appendChild(el("span", s.badge));
+	list.setAttribute("role", "list");
+	const live = box.appendChild(el("div", s.srOnly));
+	live.setAttribute("aria-live", "polite");
+	live.setAttribute("aria-atomic", "true");
+
+	const cards = items.map((item, i) => {
+		const card = el("div", s.orderCard);
+		card.setAttribute("role", "listitem");
+		card.dataset.item = String(i);
+		const handle = card.appendChild(el("button", s.handle));
+		handle.type = "button";
+		handle.dataset.mlOrder = "item";
+		const grip = handle.appendChild(el("span", s.grip, "⋮⋮"));
+		grip.setAttribute("aria-hidden", "true");
+		const badge = card.appendChild(el("span", s.badge));
 		badge.setAttribute("aria-hidden", "true");
-		const text = button.appendChild(markdown(s.choiceText, item));
-		// A button's name is its text; the markdown is rendered once and read back as plain text.
+		const text = card.appendChild(markdown(s.choiceText, item));
 		const plain = (text.textContent ?? "").trim() || `Item ${i + 1}`;
-		button.addEventListener("click", () => {
-			const at = sequence.indexOf(i);
-			if (at < 0) sequence.push(i);
-			else sequence.splice(at, 1);
-			values[key] = encodeOrder(sequence);
-			update();
-			onChange();
-		});
-		return { button, badge, plain };
+		handle.setAttribute("aria-label", `Reorder: ${plain}. Use the up and down arrow keys to move it.`);
+		const moves = card.appendChild(el("span", s.moves));
+		const up = moves.appendChild(el("button", s.move, "↑"));
+		const down = moves.appendChild(el("button", s.move, "↓"));
+		for (const [button, label] of [[up, "Move up"], [down, "Move down"]] as const) {
+			button.type = "button";
+			button.dataset.mlOrder = label === "Move up" ? "up" : "down";
+			button.setAttribute("aria-label", `${label}: ${plain}`);
+		}
+		return { card, handle, badge, up, down, plain };
 	});
-	const update = () => {
-		buttons.forEach(({ button, badge, plain }, i) => {
-			const at = sequence.indexOf(i);
-			button.setAttribute("aria-pressed", String(at >= 0));
-			button.setAttribute("aria-label", at >= 0 ? `Step ${at + 1}: ${plain}` : `Not placed: ${plain}`);
-			badge.textContent = at >= 0 ? String(at + 1) : "";
+
+	const render = () => {
+		list.dataset.moved = String(moved);
+		order.forEach((i, at) => {
+			const c = cards[i]!;
+			if (list.children[at] !== c.card) list.insertBefore(c.card, list.children[at] ?? null);
+			c.badge.textContent = String(at + 1);
+			// data-edge keeps the arrow at an end disabled when lock() or "I don't know" re-enable the controls.
+			c.up.toggleAttribute("data-edge", at === 0);
+			c.down.toggleAttribute("data-edge", at === order.length - 1);
+			for (const b of [c.up, c.down]) b.disabled = c.handle.disabled || b.hasAttribute("data-edge");
 		});
 	};
+	/** Puts item `i` at position `to`, records the answer and tells the learner (screen readers) where it went. */
+	const moveTo = (i: number, to: number) => {
+		const from = order.indexOf(i);
+		if (to < 0 || to >= order.length || from < 0) return;
+		if (to !== from) {
+			order.splice(from, 1);
+			order.splice(to, 0, i);
+			live.textContent = `Moved ${cards[i]!.plain} to position ${to + 1} of ${order.length}`;
+		}
+		moved = true;
+		values[key] = encodeOrder(order);
+		render();
+		onChange();
+	};
+
+	cards.forEach((c, i) => {
+		/** Moves the item one place; focus follows to the arrow pressed, or the handle when that arrow is now disabled. */
+		const step = (by: -1 | 1, from: HTMLButtonElement) => {
+			// A key press during a drag would leave the drag's positions stale; the drag gives way.
+			finish(false);
+			const to = order.indexOf(i) + by;
+			if (to < 0 || to >= order.length) return;
+			moveTo(i, to);
+			(from.disabled ? c.handle : from).focus();
+		};
+		c.up.addEventListener("click", () => step(-1, c.up));
+		c.down.addEventListener("click", () => step(1, c.down));
+		c.handle.addEventListener("keydown", (e) => {
+			if (c.handle.disabled || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+			e.preventDefault();
+			step(e.key === "ArrowUp" ? -1 : 1, c.handle);
+		});
+	});
+
+	// Dragging, one card at a time per list: the card follows the pointer, the cards it passes shift out of the way, and
+	// the drop reorders. A mouse drags the whole card; touch and pen only the handle, so a swipe on a card still scrolls.
+	let drag: { id: number; i: number; startY: number; listTop: number; from: number; target: number; rects: Span[]; shift: number } | null = null;
+	const finish = (commit: boolean) => {
+		if (!drag) return;
+		const { id, i, from, target } = drag;
+		drag = null;
+		if (list.hasPointerCapture(id)) list.releasePointerCapture(id);
+		for (const o of cards) {
+			o.card.style.transform = "";
+			o.card.classList.remove(s.shifting!, s.dragging!);
+		}
+		// Controls disabled mid-drag ("I don't know", offline, sending) drop the move.
+		if (!commit || cards[i]!.handle.disabled) return;
+		if (target !== from) moveTo(i, target);
+		// pointerdown's preventDefault kept focus off the handle; put it there so the arrow keys work next.
+		cards[i]!.handle.focus({ preventScroll: true });
+	};
+	list.addEventListener("pointerdown", (e) => {
+		if (drag || (e.pointerType === "mouse" && e.button !== 0)) return;
+		const at = e.target instanceof Element ? e.target : null;
+		const card = at?.closest<HTMLElement>(`.${s.orderCard}`);
+		const c = card ? cards[Number(card.dataset.item)] : undefined;
+		if (!c || c.handle.disabled || at?.closest(`.${s.moves}`) || (e.pointerType !== "mouse" && !at?.closest(`.${s.handle}`))) return;
+		e.preventDefault();
+		try {
+			list.setPointerCapture(e.pointerId);
+		} catch {
+			return;
+		}
+		const i = Number(card!.dataset.item);
+		const rects = order.map((o) => cards[o]!.card.getBoundingClientRect());
+		const from = order.indexOf(i);
+		const gap = Number.parseFloat(getComputedStyle(list).rowGap) || 0;
+		drag = { id: e.pointerId, i, startY: e.clientY, listTop: list.getBoundingClientRect().top, from, target: from, rects, shift: rects[from]!.height + gap };
+		c.card.classList.add(s.dragging!);
+		for (const o of cards) if (o !== c) o.card.classList.add(s.shifting!);
+	});
+	list.addEventListener("pointermove", (e) => {
+		if (!drag || e.pointerId !== drag.id) return;
+		// The list's own movement counts too, so scrolling mid-drag doesn't throw the card off the pointer.
+		const raw = e.clientY - drag.startY + (drag.listTop - list.getBoundingClientRect().top);
+		const { dy, target } = dragPlan(drag.rects, drag.from, raw);
+		const { i, from, shift } = drag;
+		drag.target = target;
+		cards[i]!.card.style.transform = `translateY(${dy}px) scale(1.02)`;
+		order.forEach((o, at) => {
+			if (o === i) return;
+			const by = at > from && at <= target ? -shift : at < from && at >= target ? shift : 0;
+			cards[o]!.card.style.transform = by ? `translateY(${by}px)` : "";
+		});
+	});
+	list.addEventListener("pointerup", (e) => { if (drag?.id === e.pointerId) finish(true); });
+	list.addEventListener("pointercancel", (e) => { if (drag?.id === e.pointerId) finish(false); });
+	list.addEventListener("lostpointercapture", (e) => { if (drag?.id === e.pointerId) finish(false); });
+
 	reset.addEventListener("click", () => {
-		if (!sequence.length) return;
-		sequence.length = 0;
+		finish(false);
+		if (!moved) return;
+		moved = false;
+		order = [...initial];
 		values[key] = "";
-		update();
+		live.textContent = "Order reset";
+		render();
 		onChange();
 	});
-	update();
+	render();
 	return box;
 }
 
@@ -412,7 +531,7 @@ function addDontKnow(q: QuestionSpec, body: HTMLElement, values: Answers, onChan
 	const apply = (on: boolean) => {
 		for (const c of controls) {
 			c.toggleAttribute("data-dk", on);
-			c.disabled = on;
+			c.disabled = on || c.hasAttribute("data-edge");
 		}
 	};
 	const label = el("label", s.dontKnow);
@@ -811,7 +930,7 @@ async function send(entry: Entry, w: Widget, questions: QuestionSpec[], values: 
 /** Disables the inputs while offline or sending, and enables them again after. */
 function lock(entry: Entry) {
 	const locked = !learn.online || entry.sending;
-	for (const c of entry.root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>("input, textarea, button")) c.disabled = locked || c.hasAttribute("data-dk") || c.hasAttribute("data-busy");
+	for (const c of entry.root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>("input, textarea, button")) c.disabled = locked || c.hasAttribute("data-dk") || c.hasAttribute("data-busy") || c.hasAttribute("data-edge");
 	(entry.root.querySelector("form") as (HTMLFormElement & { refresh?: () => void }) | null)?.refresh?.();
 	const submit = entry.root.querySelector<HTMLButtonElement>("button[data-primary]");
 	if (submit) submit.textContent = entry.sending ? "Sending\u2026" : (submit.dataset.label ?? "Submit");

@@ -91,8 +91,8 @@ fieldset.question > legend + * { clear: both; }
 .optInput { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
 .opt { position: relative; }
 
-/* order: items as toggle buttons that take the next step number */
-.order { display: flex; flex-direction: column; gap: 8px; }
+/* order: draggable cards; a handle, a position badge and the item, with arrow buttons for keyboards */
+.order { position: relative; display: flex; flex-direction: column; gap: 8px; }
 .orderBar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .orderHint { font-size: 13px; color: var(--muted); }
 .reset {
@@ -102,21 +102,38 @@ fieldset.question > legend + * { clear: both; }
 .reset:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; }
 .reset:disabled { opacity: 0.6; cursor: default; }
 .orderList { display: flex; flex-direction: column; gap: 6px; }
-.step {
-	display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
-	background: var(--bg); color: inherit; text-align: left; font: inherit; transition: border-color 0.15s, background-color 0.15s;
+.orderCard {
+	position: relative; display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px 6px 4px; border: 1px solid var(--line); border-radius: 10px;
+	background: var(--bg); user-select: none; -webkit-user-select: none;
 }
-.step { white-space: normal; }
-.step:hover:not(:disabled) { border-color: var(--line-strong); background: var(--sunken); }
-.step:active:not(:disabled) { transform: none; }
-.step[aria-pressed="true"], .step[aria-pressed="true"]:hover:not(:disabled) { border-color: var(--clay); background: color-mix(in srgb, var(--clay) 8%, var(--bg)); }
-.step:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; }
-.step:disabled { cursor: default; opacity: 0.6; }
+@media (pointer: fine) {
+	.orderCard:has(.handle:not(:disabled)):not(.dragging) { cursor: grab; }
+	.orderCard:has(.handle:not(:disabled)):not(.dragging):hover { border-color: var(--line-strong); }
+}
+.shifting { transition: transform 0.15s ease; }
+.dragging { z-index: 2; background: var(--sunken); border-color: var(--clay); box-shadow: 0 8px 22px rgb(0 0 0 / 0.18); cursor: grabbing; }
+.handle {
+	flex: none; display: grid; place-items: center; align-self: stretch; min-width: 28px; padding: 0 2px; border: 0; border-radius: 6px; background: none; color: var(--muted);
+	cursor: grab; touch-action: none; font: 700 15px/1 var(--sans);
+}
+.handle:hover:not(:disabled) { color: var(--text); background: var(--sunken); }
+.dragging .handle { cursor: grabbing; }
+.handle:focus-visible, .move:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; }
+.handle:disabled { cursor: default; opacity: 0.5; }
+.grip { letter-spacing: -0.2em; }
+.orderCard > .badge { margin-top: 3px; }
+.orderCard > .choiceText { flex: 1 1 auto; min-width: 0; padding-top: 3px; }
+.moves { flex: none; display: inline-flex; gap: 4px; }
+.move {
+	width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text-soft); font: 500 14px/1 var(--sans); cursor: pointer;
+}
+.move:hover:not(:disabled) { color: var(--text); border-color: var(--line-strong); background: var(--sunken); }
+.move:disabled { opacity: 0.35; cursor: default; }
 .badge {
 	flex: none; min-width: 24px; height: 24px; border-radius: 50%; display: inline-grid; place-items: center; font: 600 12.5px/1 var(--sans);
 	font-variant-numeric: tabular-nums; border: 1px dashed var(--line-strong); color: var(--muted);
 }
-.step[aria-pressed="true"] .badge, .matched > .badge { background: var(--clay); border: 1px solid var(--clay); color: var(--on-clay); }
+.orderList[data-moved="true"] .badge, .matched > .badge { background: var(--clay); border: 1px solid var(--clay); color: var(--on-clay); }
 .matched { align-items: baseline; flex-wrap: wrap; }
 .matched > .badge { align-self: flex-start; }
 .matched > .choiceText { flex: 1 1 12em; }
@@ -124,7 +141,7 @@ fieldset.question > legend + * { clear: both; }
 .arrow { color: var(--muted); }
 .unplaced { margin-top: 6px; }
 @media (prefers-reduced-motion: reduce) {
-	.opt, .step { transition: none; }
+	.opt, .shifting { transition: none; }
 }
 
 /* text inputs */

@@ -105,7 +105,7 @@ function placementHint(q: Pick<QuestionSpec, "format" | "items" | "choices">, va
 	const total = q.items?.length ?? 0;
 	const placed = value === DONT_KNOW ? 0 : placedCount(q, value);
 	if (placed >= total) return "";
-	return placed ? `${placed} of ${total} placed` : q.format === "order" ? "Put every item in order to submit." : "Place every item to submit.";
+	return placed ? `${placed} of ${total} placed` : q.format === "order" ? "Drag the items into order to submit." : "Place every item to submit.";
 }
 
 /** Whether the learner has answered: a choice picked, every item placed, or text that differs from the starter and is not blank. */
@@ -142,7 +142,7 @@ export function progressText(kind: Widget["payload"]["kind"], questions: readonl
 
 /** What to tell the learner who submits a single question that is still blank. */
 export const blankMessage = (q: Pick<QuestionSpec, "format">) =>
-	q.format === "match" ? "Place every item first." : q.format === "order" ? "Put every item in order first." : "Write your answer first.";
+	q.format === "match" ? "Place every item first." : q.format === "order" ? "Drag the items into order first." : "Write your answer first.";
 
 /**
  * The answers to send: every question's key. "I don't know" stays as it is; a match or order answer is always re-encoded

@@ -315,7 +315,7 @@ test("progressText: an exam counts answers, a single question hints at what is m
 	expect(progressText("exam", [t], { t: "x" })).toBe("1 of 1 answered");
 	expect(progressText("question", [matchQ], { m: "" })).toBe("Place every item to submit.");
 	expect(progressText("question", [matchQ], { m: "1,,," })).toBe("1 of 4 placed");
-	expect(progressText("question", [orderQ], { o: "" })).toBe("Put every item in order to submit.");
+	expect(progressText("question", [orderQ], { o: "" })).toBe("Drag the items into order to submit.");
 	expect(progressText("question", [orderQ], { o: "2,0" })).toBe("2 of 3 placed");
 	expect(progressText("question", [orderQ], { o: "2,0,1" })).toBe("");
 	expect(progressText("question", [t], { t: "" })).toBe("Write your answer to submit.");
@@ -324,7 +324,7 @@ test("progressText: an exam counts answers, a single question hints at what is m
 
 test("blankMessage names what to do per format", () => {
 	expect(blankMessage(matchQ)).toBe("Place every item first.");
-	expect(blankMessage(orderQ)).toBe("Put every item in order first.");
+	expect(blankMessage(orderQ)).toBe("Drag the items into order first.");
 	expect(blankMessage(q({ id: "t" }))).toBe("Write your answer first.");
 });
 
