@@ -4,14 +4,6 @@ metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouro
 
 ## Still open
 
-### Let the "restarting" update status reach the page, and say when an install is under way
-
-**What metalearn needs.** `Updater.install()` publishes `installing: { phase: "restarting" }` and calls the app's `restart` on the same tick. An app's restart stops the server first, and `startServer`'s `stop()` closes every socket at once (`server.stop(true)`), so the frame never reaches the page, and Settings stays on "Verifying…" while the sessions close. Also, a `/restart` started while an update downloads would relaunch the old executable while the download goes on in the wrapper process. The app can tell an install is under way only from `updater.get().installing`, which is set once the download starts, not while `install()` waits for a check already in flight.
-
-**What it does in the meantime.** `src/index.ts`: the `Updater`'s `restart` callback passes a 100 ms delay to metalearn's `restart()`, which waits that long (after printing its status line) before tearing anything down, as `startServer` itself does after `{ type: "restarted" }`. `rebuild()`, which runs before every `/restart`, refuses while `updater.get().installing` is set.
-
-**Upstream change.** Have `Updater` give the "restarting" status time to go out before it calls `restart` (or have `startServer`'s `stop()` let pending frames flush). Expose whether an install has begun (an `installing` getter that covers the wait for a running check), and have `startServer` refuse `/restart` while it does, since it already holds the updater.
-
 ### Export the QR code of the Phone URL from ouroboros-server
 
 **What metalearn needs.** A QR code of the Phone URL for the terminal, so a phone can scan it.
@@ -19,6 +11,10 @@ metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouro
 **What it does in the meantime.** `src/banner.ts` renders it with the `uqr` dependency (`qrCode`), copied from the upstream app.
 
 **Upstream change.** Export `qrCode` from `@get-ouroboros/ouroboros-server`, so apps don't copy it.
+
+## Resolved in 4.4.0
+
+- Update installs and restarts no longer cut each other off: the `Updater` waits 100 ms after publishing the "restarting" status before it calls `restart`, so the page sees it, and `startServer` refuses a `/restart` while `updater.installing` is set (and an install while a restart is under way). The `Updater`'s `restart` callback in `src/index.ts` now calls metalearn's `restart()` with no delay; `restart()` lost its `delayMs` parameter, and `rebuild()` no longer checks `updater.get().installing`.
 
 ## Resolved in 4.1.0
 

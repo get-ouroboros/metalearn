@@ -200,8 +200,7 @@ const updater = new Updater({
 	root: join(import.meta.dir, ".."),
 	mode: compiled ? "binary" : "source",
 	current: pkg.version,
-	// The page has just been sent the "restarting" status: give it time to go out before the server closes the sockets.
-	restart: (version) => restart(`Restarting into v${version}…`, 100),
+	restart: (version) => restart(`Restarting into v${version}…`),
 });
 const serve = (p: number) =>
 	startServer({
@@ -360,8 +359,6 @@ function onKey(data: string) {
  *  files, so there it only checks that a restart can go ahead. */
 async function rebuild() {
 	if (quitting) throw new Error("metalearn is shutting down.");
-	// The install restarts into the new version itself; a restart now would relaunch the old one while it downloads.
-	if (updater.get().installing) throw new Error("An update is being installed; metalearn restarts when it is done.");
 	if (compiled) return;
 	printStatus("Rebuilding the web UI…");
 	let out: string, err: string, code: number;
@@ -380,14 +377,12 @@ async function rebuild() {
 
 /** Replaces this process with a fresh run on the same URL (the installed new version, or a fresh run of the source),
  *  resuming every chat: like quit(), but then starts the new process and stays as a thin wrapper until it exits (Bun
- *  has no exec), passing its exit code on. `status` is the line printed first; `delayMs` waits before closing anything
- *  (quitting is already set, so meanwhile a /restart is refused and Ctrl+C exits at once). */
-async function restart(status: string, delayMs = 0) {
+ *  has no exec), passing its exit code on. `status` is the line printed first. */
+async function restart(status: string) {
 	if (quitting) throw new Error("metalearn is shutting down.");
 	quitting = true;
 	console.log();
 	printStatus(status);
-	if (delayMs) await Bun.sleep(delayMs);
 	// The chats to resume, in order, decided before closing: only those with a conversation.
 	const hadRemote = remote.active;
 	const ids = sessions.all().map((e) => e.id).filter((id) => stores.get(id)?.started);
