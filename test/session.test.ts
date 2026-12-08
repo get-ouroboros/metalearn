@@ -298,14 +298,14 @@ test("the tutor's thinking and tool details never reach the history, saved or re
 	const { deps, sessions, tutors } = setup();
 	const lobby = sessions.add("lobby");
 	tutors[0]!.extra = [
-		{ type: "thinking", text: "the answer is 42" },
-		{ type: "tool", id: "t1", name: "Bash", summary: "echo 42", description: "compute", status: "started", input: { command: "echo 42" } },
-		{ type: "tool", id: "t1", name: "Bash", summary: "echo 42", status: "completed", output: "42" },
+		{ type: "thinking", text: "the answer is SECRET_ANSWER" },
+		{ type: "tool", id: "t1", name: "Bash", summary: "echo SECRET_ANSWER", description: "compute", status: "started", input: { command: "echo SECRET_ANSWER" } },
+		{ type: "tool", id: "t1", name: "Bash", summary: "echo SECRET_ANSWER", status: "completed", output: "SECRET_ANSWER" },
 	];
 	await lobby.session.chat(TUTOR, "hi");
 	const json = JSON.stringify(lobby.session.history());
 	expect(json).not.toContain("thinking");
-	expect(json).not.toContain("42");
+	expect(json).not.toContain("SECRET_ANSWER");
 	expect(json).toContain("ran code in the scratch folder");
 
 	const leaked = [
