@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { banner, fitSize, formatHelp, formatRunning, MIN_SIZE, qrCode } from "../src/banner.ts";
+import { qrCode } from "@get-ouroboros/ouroboros-server";
+import { banner, fitSize, formatHelp, formatRunning, MIN_SIZE } from "../src/banner.ts";
 
 const ESC = "\x1b";
 // oxlint-disable-next-line no-control-regex
@@ -71,7 +72,7 @@ describe("formatRunning", () => {
 		const tty = { isTTY: true, columns: 200 };
 		const out = formatRunning({ ...info, remote: url }, false, tty);
 		expect(out).toContain("Phone         https://mac.tail1.ts.net:4317/?token=t");
-		expect(out).toContain(qrCode(url, tty, false)!.split("\n").map((l) => `  ${l}`).join("\n"));
+		expect(out).toContain(qrCode(url, tty)!.split("\n").map((l) => `  ${l}`).join("\n"));
 		expect(out).toContain("Scan the code, or open the Phone URL on a device in your tailnet.");
 		expect(out).toContain("Press b to open in browser, c to copy the URL, Ctrl+C to quit.");
 		expect(out).not.toContain("r for remote control");
@@ -82,16 +83,6 @@ describe("formatRunning", () => {
 		const out = formatRunning({ ...info, remote: "https://mac.tail1.ts.net:4317/?token=t" }, false, { isTTY: false });
 		expect(out).toContain("Open the Phone URL on a device in your tailnet.");
 		expect(out).not.toContain("Scan the code");
-	});
-
-	test("qrCode: nothing unless the terminal is wide enough; pinned to white on black with color", () => {
-		const url = "https://mac.tail1.ts.net:4317/?token=abc";
-		expect(qrCode(url, { isTTY: false, columns: 200 }, false)).toBeUndefined();
-		const qr = qrCode(url, { isTTY: true, columns: 200 }, false)!;
-		expect(qr.split("\n").length).toBeGreaterThan(5);
-		expect(qr).not.toContain(ESC);
-		expect(qrCode(url, { isTTY: true, columns: 200 }, true)).toContain("\x1b[97;40m");
-		expect(qrCode(url, { isTTY: true, columns: 20 }, false)).toBeUndefined();
 	});
 
 	test("is styled with color", () => {

@@ -4,17 +4,12 @@ metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouro
 
 ## Still open
 
-### Export the QR code of the Phone URL from ouroboros-server
-
-**What metalearn needs.** A QR code of the Phone URL for the terminal, so a phone can scan it.
-
-**What it does in the meantime.** `src/banner.ts` renders it with the `uqr` dependency (`qrCode`), copied from the upstream app.
-
-**Upstream change.** Export `qrCode` from `@get-ouroboros/ouroboros-server`, so apps don't copy it.
+Nothing at the moment.
 
 ## Resolved in 4.4.0
 
 - Update installs and restarts no longer cut each other off: the `Updater` waits 100 ms after publishing the "restarting" status before it calls `restart`, so the page sees it, and `startServer` refuses a `/restart` while `updater.installing` is set (and an install while a restart is under way). The `Updater`'s `restart` callback in `src/index.ts` now calls metalearn's `restart()` with no delay; `restart()` lost its `delayMs` parameter, and `rebuild()` no longer checks `updater.get().installing`.
+- `qrCode` exported from the server package: `src/banner.ts` imports it for the Phone URL's QR code. Its own copy and tests are gone, and so is the `uqr` dependency. The QR code's colors now follow the environment (`NO_COLOR`, `FORCE_COLOR`, `TERM=dumb`), as metalearn's other terminal output already did.
 
 ## Resolved in 4.1.0
 

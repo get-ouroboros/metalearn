@@ -1,13 +1,13 @@
 // The startup banner: the Ouroboros (upstream's src/banner.ts, via sec-ouroboros) rebranded for
 // metalearn, the same snake eating its own tail recolored to metalearn's teal accent
-// (web/brand.css: #1f6f6b light, #5fc4ba dark) with a contrasting gold eye. It imports only uqr, for the Phone URL's QR code.
+// (web/brand.css: #1f6f6b light, #5fc4ba dark) with a contrasting gold eye. The Phone URL's QR code is the server package's.
 //
 // Color depth is detected like the original: NO_COLOR, FORCE_COLOR=0..3, TERM=dumb,
 // COLORTERM=truecolor|24bit, known truecolor terminals, then *256color TERMs, then 16 colors.
 // Output that is not a terminal is printed without color unless FORCE_COLOR says otherwise.
 // The environment and whether stdout is a terminal are injectable, for tests.
 
-import { renderUnicodeCompact } from "uqr";
+import { qrCode, type QrStream } from "@get-ouroboros/ouroboros-server";
 
 // The Ouroboros every color variant shares: the snake is rasterized into a square grid of
 // pixels, and each variant's painter colors them for what its terminal can show. Two pixels
@@ -373,25 +373,6 @@ export interface RunningInfo {
 	remote?: string;
 }
 
-/** What the QR code needs to know about the terminal. */
-export interface TerminalOptions {
-	isTTY?: boolean;
-	columns?: number;
-}
-
-const stdoutTerminal = (): TerminalOptions => ({ isTTY: process.stdout.isTTY, columns: process.stdout.columns });
-
-/** The URL as a QR code of unicode half blocks (no trailing newline), or undefined when the output is not a terminal or
- *  the code is wider than the terminal. With `color` it is pinned to white on black so the terminal theme can't
- *  invert it. */
-export function qrCode(url: string, term: TerminalOptions = stdoutTerminal(), color = colorOn(process.stdout)): string | undefined {
-	if (!term.isTTY) return undefined;
-	const lines = renderUnicodeCompact(url, { ecc: "L", border: 2 }).split("\n");
-	if ((lines[0]?.length ?? 0) > (term.columns || 80) - 4) return undefined;
-	if (!color) return lines.join("\n");
-	return lines.map((l) => `\x1b[97;40m${l}\x1b[0m`).join("\n");
-}
-
 const label = (style: ReturnType<typeof styler>, text: string) => style("2", text.padEnd(14));
 
 function keyHint(keys: boolean, remote: boolean): string {
@@ -401,9 +382,9 @@ function keyHint(keys: boolean, remote: boolean): string {
 
 /** The Phone URL, its QR code and the key hint: the tail of the "running" lines, also printed alone when remote
  *  control is turned on after startup (r or /rc), so the version, folder and URL are not repeated. */
-export function formatRemote(url: string, keys: boolean, color = colorOn(process.stdout), term: TerminalOptions = stdoutTerminal()): string {
+export function formatRemote(url: string, keys: boolean, color = colorOn(process.stdout), term: QrStream = process.stdout): string {
 	const style = styler(color);
-	const qr = qrCode(url, term, color);
+	const qr = qrCode(url, term);
 	return [
 		`  ${label(style, "Phone")}${style("1;4;36", url)}`,
 		"",
@@ -416,7 +397,7 @@ export function formatRemote(url: string, keys: boolean, color = colorOn(process
 
 /** The "running" lines printed once the server is up: the version, the workspaces folder, the URL, the Phone URL with
  *  its QR code when remote control is on, and the key hint. */
-export function formatRunning(info: RunningInfo, color = colorOn(process.stdout), term: TerminalOptions = stdoutTerminal()): string {
+export function formatRunning(info: RunningInfo, color = colorOn(process.stdout), term: QrStream = process.stdout): string {
 	const style = styler(color);
 	return [
 		`  ${style("1;36", "●")} ${style("1", "metalearn is running")} ${style("2", `v${info.version}`)}`,
