@@ -10,6 +10,7 @@ import {
 	type LearnClientMessage,
 	type LearnServerMessage,
 	type LearnStoreApi,
+	isPlacementExam,
 	isTerminalExercise,
 	LEVELS,
 	type Level,
@@ -33,7 +34,7 @@ export const MAX_ANSWER_CHARS = 50_000;
 /** What the page bridge needs besides the store. */
 export interface LearnPageOptions {
 	/** The live sessions (SessionManager): looked up by id for startPlacement and submit. */
-	sessions: { all(): { id: string; session: Pick<Session, "cwd" | "after"> }[] };
+	sessions: { all(): { id: string; session: Pick<Session, "cwd" | "after" | "busy"> }[] };
 	/** Opens the workspace's session (session.ts, openWorkspace); throws a sentence when it can't. */
 	openWorkspace: (workspaceId: string) => { sessionId: string };
 	/** Where a failed background turn is reported. Default: console.error. */
@@ -239,8 +240,14 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					const id = existing(workspaceId(msg));
 					const session = sessionOf(id, sessionId(msg));
 					const ws = store.workspace(id)!;
-					if (ws.phase !== "setup") throw new Error(`The placement can only start from setup; this workspace is in the ${ws.phase} phase.`);
-					store.setPhase(id, "placement", "learner");
+					if (ws.phase === "setup") {
+						store.setPhase(id, "placement", "learner");
+					} else {
+						// A retry: the first turn failed before the placement exam was shown. A skill map it saved may be overwritten.
+						if (ws.phase !== "placement" || store.listWidgets(id).some(isPlacementExam)) throw new Error(`The placement can only start from setup; this workspace is in the ${ws.phase} phase.`);
+						// Any chat of the workspace may be running the first placement turn, not only the one asking.
+						if (opts.sessions.all().some((e) => e.session.busy && store.workspaceByDir(e.session.cwd)?.id === id)) throw new Error("The tutor is still working on the placement; wait for it to finish or stop it.");
+					}
 					// The turn is the tutor's to run; nothing here waits on it. Errors show in the session's own chat too.
 					session.after(TUTOR, PLACEMENT_REQUEST, undefined, undefined, { hidden: true }).catch(onError);
 					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);

@@ -259,6 +259,9 @@ export interface ExercisePayload {
 
 export type WidgetPayload = ExamPayload | QuestionPayload | ExercisePayload;
 
+/** Whether a widget is the placement exam. */
+export const isPlacementExam = (w: Pick<Widget, "payload">) => w.payload.kind === "exam" && w.payload.purpose === "placement";
+
 /**
  * Whether a widget is a closed-book test: while it is open, the learner cannot look back. The page hides the earlier
  * conversation (in every chat of the workspace) and the Workspace panel's activity and level-change reasons, and /btw
@@ -386,7 +389,7 @@ export type LearnClientMessage =
 	| { type: "learn.addNote"; id?: string; workspaceId: string; title: string; text: string }
 	| { type: "learn.addLink"; id?: string; workspaceId: string; url: string; title?: string }
 	| { type: "learn.removeReference"; id?: string; workspaceId: string; referenceId: number }
-	/** Sets the phase to placement and sends the tutor the placement request (setup phase only). */
+	/** Sets the phase to placement and sends the tutor the placement request (setup phase only). Also resends the request as a retry while the workspace is in placement with no placement exam shown yet and the session is idle. */
 	| { type: "learn.startPlacement"; id?: string; workspaceId: string; sessionId: string }
 	/** The learner's answers to an open widget: stored, then sent to the tutor as their message. */
 	| { type: "learn.submit"; id?: string; workspaceId: string; widgetId: number; sessionId: string; answers: Answers }
