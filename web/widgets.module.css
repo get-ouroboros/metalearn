@@ -134,10 +134,10 @@ fieldset.question > legend + * { clear: both; }
 	font-variant-numeric: tabular-nums; border: 1px dashed var(--line-strong); color: var(--muted);
 }
 .orderList[data-moved="true"] .badge, .matched > .badge { background: var(--clay); border: 1px solid var(--clay); color: var(--on-clay); }
-.matched { align-items: baseline; flex-wrap: wrap; }
+/* A submitted match: number | item | → category, in the same columns on every row; each column wraps its own text. */
+.picked > .matched { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.25fr); gap: 2px 10px; align-items: baseline; }
 .matched > .badge { align-self: flex-start; }
-.matched > .choiceText { flex: 1 1 12em; }
-.matchAnswer { display: inline-flex; align-items: baseline; gap: 6px; flex: none; max-width: 100%; }
+.matchAnswer { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .arrow { color: var(--muted); }
 .unplaced { margin-top: 6px; }
 @media (prefers-reduced-motion: reduce) {
@@ -223,6 +223,9 @@ fieldset.question > legend + * { clear: both; }
 	.card { padding: 16px 14px 18px; border-radius: 12px; }
 	.indent { margin-left: 0; }
 	.submit { width: 100%; margin-left: 0; }
+	/* Too narrow for side-by-side columns: the category goes under its item. */
+	.picked > .matched { grid-template-columns: auto minmax(0, 1fr); }
+	.matchAnswer { grid-column: 2; }
 }
 
 /* Suggested answers: hidden until asked for. */

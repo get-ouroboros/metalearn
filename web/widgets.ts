@@ -976,7 +976,7 @@ function answerView(q: QuestionSpec, value: string | undefined, note = false): H
 			const li = list.appendChild(el("li", s.matched));
 			const c = placed[i];
 			li.append(el("span", s.matchNum, `${i + 1}.`), markdown(s.choiceText, item));
-			// The category stays in one piece: on a narrow card it wraps below the item as a whole.
+			// The category gets its own column beside the item (below it on a narrow screen), so every row lines up.
 			const answer = li.appendChild(el("span", s.matchAnswer));
 			answer.append(el("span", s.arrow, "\u2192"));
 			if (c === undefined) answer.append(el("span", s.blank, "Not placed"));
