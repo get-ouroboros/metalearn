@@ -133,11 +133,19 @@ fieldset.question > legend + * { clear: both; }
 	flex: none; min-width: 24px; height: 24px; border-radius: 50%; display: inline-grid; place-items: center; font: 600 12.5px/1 var(--sans);
 	font-variant-numeric: tabular-nums; border: 1px dashed var(--line-strong); color: var(--muted);
 }
-.orderList[data-moved="true"] .badge, .matched > .badge { background: var(--clay); border: 1px solid var(--clay); color: var(--on-clay); }
-/* A submitted match: number | item | → category, in the same columns on every row; each column wraps its own text. */
-.picked > .matched { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.25fr); gap: 2px 10px; align-items: baseline; }
-.matched > .badge { align-self: flex-start; }
+.orderList[data-moved="true"] .badge, .ordered > .badge { background: var(--clay); border: 1px solid var(--clay); color: var(--on-clay); }
+/* A submitted match: number | item | → category. The rows share the list's columns (so "10." widens them all), and each
+   column wraps its own text. When the answer box is narrow, the category goes under its item. */
+.picked.matchList { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.25fr); column-gap: 10px; }
+.picked.matchList > li { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; gap: 2px 10px; align-items: baseline; }
 .matchAnswer { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+@container answer (max-width: 30rem) {
+	.picked.matchList { grid-template-columns: auto minmax(0, 1fr); }
+	.matchAnswer { grid-column: 2; }
+}
+/* A submitted order: the position badge (or "Not placed:") and the item. */
+.picked > .ordered { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; align-items: baseline; }
+.ordered > .badge { align-self: flex-start; }
 .arrow { color: var(--muted); }
 .unplaced { margin-top: 6px; }
 @media (prefers-reduced-motion: reduce) {
@@ -184,7 +192,7 @@ fieldset.question > legend + * { clear: both; }
 .response[data-verdict="partial"] { --v: var(--plan); }
 .response[data-verdict="incorrect"] { --v: var(--danger); }
 .response[data-verdict] { border-color: color-mix(in srgb, var(--v) 34%, var(--line)); }
-.answer { padding: 11px 14px 13px; }
+.answer { padding: 11px 14px 13px; container: answer / inline-size; }
 .answerLabel { font: 500 12.5px/1.4 var(--sans); color: var(--muted); margin-bottom: 5px; }
 .answerText { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 15px/1.55 var(--sans); color: var(--text); max-width: 62ch; }
 .answerText.mono { font: 400 13px/1.55 var(--mono); max-width: 100%; overflow-x: auto; white-space: pre; padding: 8px 10px; border-radius: 8px; background: var(--sunken); }
@@ -223,9 +231,6 @@ fieldset.question > legend + * { clear: both; }
 	.card { padding: 16px 14px 18px; border-radius: 12px; }
 	.indent { margin-left: 0; }
 	.submit { width: 100%; margin-left: 0; }
-	/* Too narrow for side-by-side columns: the category goes under its item. */
-	.picked > .matched { grid-template-columns: auto minmax(0, 1fr); }
-	.matchAnswer { grid-column: 2; }
 }
 
 /* Suggested answers: hidden until asked for. */
