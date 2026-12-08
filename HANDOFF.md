@@ -4,7 +4,7 @@ metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouro
 
 ## Still open
 
-Nothing at the moment.
+- **Prose before a tool call, told apart while it streams.** metalearn must not show the tutor's prose written before a tool call in the same response. Under a widget it reads as a comment on the previous, graded card. The Claude backend emits it as `narration` only when the API returns it as a narration thinking block. Often it comes as ordinary text blocks, streamed live as `text` events, and nothing says a `tool_use` followed in the same message. In the meantime `redacting` (`src/redact.ts`) holds every top-level `text` event until `send` settles. It drops held text when a top-level tool call follows, and drops all text after a widget call. So the chat text that ends a turn is no longer streamed live; `redactHistory` applies the same rule to saved transcripts. Upstream fix: a Claude backend option (e.g. `preToolText: "narration"`) that holds each message's text blocks until the message ends, then emits them as `narration` when it stopped for `tool_use` and as `text` otherwise. An alternative is an event marking the end of each assistant message with its stop reason, so a wrapper can make that call itself.
 
 ## Resolved in 4.4.0
 
