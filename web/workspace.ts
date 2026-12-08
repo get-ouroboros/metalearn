@@ -22,13 +22,14 @@ import {
 	openMisconceptions,
 	PHASE_INFO,
 	percent,
+	placementStalled,
 	recentAttempts,
 	stripDataUrl,
 	subskillName,
 	timeAgo,
 } from "./learn.ts";
 import { failure, field, fileDropZone, input, LINK_ICON, phaseBadge, progressBar, textarea, verdictChip } from "./parts.ts";
-import { ask, currentSessionId, currentSnapshot, learn, openSession, subscribe } from "./state.ts";
+import { ask, currentSessionId, currentSnapshot, currentWorkspaceBusy, learn, openSession, subscribe } from "./state.ts";
 import { onOpenCount } from "./widgets.ts";
 import s from "./workspace.module.css";
 
@@ -53,7 +54,7 @@ const idOf = (snap: WorkspaceSnapshot) => {
 	if (!id) snapshotIds.set(snap, (id = ++snapshotCounter));
 	return id;
 };
-/** The "Start placement quiz" button in the composer bar, present while the workspace is in setup. */
+/** The "Start placement quiz" button in the composer bar, present while the workspace is in setup, or stalled in placement ("Retry placement quiz"). */
 let composerStart: ActionButton | undefined;
 /** Uploads in flight by workspace id; the placement quiz of a workspace waits for its own. */
 const uploading = new Map<string, number>();
@@ -107,6 +108,13 @@ function selectTab(next: Tab, focus = false) {
 
 // --- starting the placement quiz ---
 
+/** Whether the current workspace's placement stalled (its first turn failed): a start in flight counts as busy, since
+ *  the placement phase reaches the page before the turn's busy state does. */
+function stalledNow(snap: WorkspaceSnapshot | undefined): boolean {
+	return !!snap && placementStalled(snap, currentWorkspaceBusy() || startState.get(snap.workspace.id) === "starting");
+}
+
+/** Starts the placement quiz from setup, or resends the request of a stalled one (no references prompt then). */
 async function startPlacement() {
 	const snap = currentSnapshot();
 	const sessionId = currentSessionId();
@@ -115,7 +123,7 @@ async function startPlacement() {
 		failure(new Error("No session to start the quiz in yet."));
 		return;
 	}
-	if (snap.references.length === 0) {
+	if (snap.workspace.phase === "setup" && snap.references.length === 0) {
 		const ok = await confirmDialog({
 			title: "Start without references?",
 			body: "You haven't added anything for the tutor to teach from. It will build the skill map from your goal alone. Add references first for a better match.",
@@ -137,9 +145,12 @@ async function startPlacement() {
 	}
 }
 
-function startButton(): HTMLButtonElement {
-	const b = el("button", `${ui.primary} ${s.primary}`, busyLabel() ?? "Start placement quiz");
+const RETRY_TITLE = "The tutor's first turn didn't finish; send the placement request again";
+
+function startButton(retry = false): HTMLButtonElement {
+	const b = el("button", `${ui.primary} ${s.primary}`, busyLabel() ?? (retry ? "Retry placement quiz" : "Start placement quiz"));
 	b.type = "button";
+	if (retry) b.title = RETRY_TITLE;
 	b.disabled = !!busyLabel() || !learn.online;
 	b.addEventListener("click", () => void startPlacement());
 	return b;
@@ -208,7 +219,7 @@ function skillMap(snap: WorkspaceSnapshot): HTMLElement {
 	return root;
 }
 
-function renderProgress(snap: WorkspaceSnapshot) {
+function renderProgress(snap: WorkspaceSnapshot, stalled: boolean) {
 	const w = snap.workspace;
 	const root = tabPanels.progress;
 	const children: HTMLElement[] = [];
@@ -223,6 +234,10 @@ function renderProgress(snap: WorkspaceSnapshot) {
 	phase.append(el("p", s.text, PHASE_INFO[w.phase]));
 	if (w.phase === "setup") {
 		phase.append(checklist(snap), startButton());
+	} else if (stalled) {
+		const p = el("p", s.muted, "The tutor stopped before the placement quiz was ready. Check the error in the chat, fix it, then try again.");
+		p.setAttribute("role", "status");
+		phase.append(p, startButton(true));
 	} else if (w.phase === "placement" && !snap.skillMap) {
 		const p = el("p", s.muted, "The tutor is building your skill map…");
 		p.setAttribute("role", "status");
@@ -493,15 +508,18 @@ function render() {
 
 	// The composer's Start button follows the phase.
 	const inSetup = snap?.workspace.phase === "setup";
-	if (inSetup && !composerStart) {
-		composerStart = addComposerButton({ id: "start-placement", label: "Start placement quiz", title: "Take a short quiz so the tutor knows where you start", primary: true, onClick: () => void startPlacement() });
-	} else if (!inSetup && composerStart) {
+	const stalled = stalledNow(snap);
+	const label = stalled ? "Retry placement quiz" : "Start placement quiz";
+	const title = stalled ? RETRY_TITLE : "Take a short quiz so the tutor knows where you start";
+	if ((inSetup || stalled) && !composerStart) {
+		composerStart = addComposerButton({ id: "start-placement", label, title, primary: true, onClick: () => void startPlacement() });
+	} else if (!inSetup && !stalled && composerStart) {
 		composerStart.remove();
 		composerStart = undefined;
 	}
 	if (composerStart) {
 		const busy = busyLabel();
-		composerStart.setLabel(busy ?? "Start placement quiz", busy ? undefined : "Take a short quiz so the tutor knows where you start");
+		composerStart.setLabel(busy ?? label, busy ? undefined : title);
 		composerStart.button.disabled = !!busy || !learn.online;
 	}
 
@@ -512,10 +530,10 @@ function render() {
 	activityCount.textContent = String(misconceptions);
 	if (tab === "progress") {
 		// The Progress tab holds the start button, so it is also redrawn when the connection or the request changes.
-		const key = `${idOf(snap)}|${busyLabel()}|${learn.online}`;
+		const key = `${idOf(snap)}|${busyLabel()}|${learn.online}|${stalled}`;
 		if (drawn.progress !== key) {
 			drawn.progress = key;
-			renderProgress(snap);
+			renderProgress(snap, stalled);
 		}
 	} else if (tab === "references" && drawn.references !== snap) {
 		drawn.references = snap;

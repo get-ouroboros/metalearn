@@ -1,7 +1,7 @@
 // The client store: the workspaces list, the snapshots by workspace id, and which workspace the viewed session is in.
 // Fed by the server's learn.* messages and upstream's session state (its cwd). Components subscribe and re-render.
 
-import type { SessionState } from "@get-ouroboros/ouroboros-protocol";
+import type { SessionState, SessionSummary } from "@get-ouroboros/ouroboros-protocol";
 import { isOnline, onConnection, onServerMessage, onState, request, sessionId, switchSession } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import type { LearnClientMessage, LearnServerMessage, WorkspaceSnapshot, WorkspaceSummary } from "../src/types.ts";
 import { isLobby, workspaceForCwd } from "./learn.ts";
@@ -20,9 +20,11 @@ export const learn = {
 	currentId: undefined as string | undefined,
 	/** Whether the workspaces list has arrived (so "no workspaces" is known rather than assumed). */
 	listed: false,
-	/** Session ids from upstream's `sessions` message, the fallback while the URL names none. */
-	sessions: [] as string[],
+	/** Every session from upstream's `sessions` message: the first is the fallback while the URL names none. */
+	sessions: [] as { id: string; cwd: string; busy: boolean }[],
 };
+/** Whether the viewed session is running a turn, from upstream's state (it can arrive before the next `sessions`). */
+let viewedBusy = false;
 
 const listeners = new Set<Listener>();
 /** Calls `fn` whenever the store changes; returns the unsubscribe function. */
@@ -47,7 +49,14 @@ export const currentSnapshot = () => (learn.currentId ? learn.snapshots.get(lear
 export const inLobby = () => isLobby(learn.cwd, learn.root);
 
 /** The session the page shows: the URL's, else the first one the server listed (what it picks when the URL names none). */
-export const currentSessionId = () => sessionId ?? learn.sessions[0];
+export const currentSessionId = () => sessionId ?? learn.sessions[0]?.id;
+
+/** Whether any chat of the current workspace (not only the viewed one) is running a turn. */
+export function currentWorkspaceBusy(): boolean {
+	const id = learn.currentId;
+	if (!id) return false;
+	return viewedBusy || learn.sessions.some((s) => s.busy && workspaceForCwd(s.cwd, learn.workspaces, learn.root, learn.snapshots) === id);
+}
 
 /** Re-derives the current workspace; asks for its snapshot when it has none. Returns whether it changed. */
 function recompute(): boolean {
@@ -114,11 +123,13 @@ export function initState() {
 	onServerMessage("learn.opened", () => {});
 	onServerMessage("learn.ok", () => {});
 	onServerMessage("learn.ran", () => {});
-	onServerMessage<{ type: "sessions"; sessions: { id: string }[] }>("sessions", (m) => {
-		learn.sessions = m.sessions.map((s) => s.id);
+	onServerMessage<{ type: "sessions"; sessions: SessionSummary[] }>("sessions", (m) => {
+		learn.sessions = m.sessions.map(({ id, cwd, busy }) => ({ id, cwd, busy }));
+		notify();
 	});
 	onState((state: SessionState) => {
 		learn.cwd = state.cwd;
+		viewedBusy = state.busy;
 		recompute();
 		notify();
 	});

@@ -25,6 +25,7 @@ import {
 	type WidgetKind,
 	type WorkspaceSnapshot,
 	type WorkspaceSummary,
+	isPlacementExam,
 	isTerminalExercise,
 } from "../src/types.ts";
 
@@ -427,3 +428,7 @@ export const stripDataUrl = (url: string) => url.slice(url.indexOf(",") + 1);
 
 /** Whether a link may be opened from the page: http(s) only. */
 export const isHttpUrl = (url: string | undefined) => !!url && /^https?:\/\//i.test(url);
+
+/** Whether the placement has stalled: the workspace is in placement, the tutor is idle and no placement exam was shown (its first turn failed). */
+export const placementStalled = (snap: Pick<WorkspaceSnapshot, "workspace" | "widgets">, busy: boolean): boolean =>
+	snap.workspace.phase === "placement" && !busy && !snap.widgets.some(isPlacementExam);

@@ -369,7 +369,7 @@ test("closedBookNotice names the kind and where the test is", () => {
 // --- terminal exercises ---
 
 import { TERMINAL_TIMEOUT_MS, type TerminalEntry } from "../src/types.ts";
-import { caretOnEdge, commandProblem, cwdLabel, entryStatus, historyStep, isTerminalWidget, mergeEntries, stripAnsi, terminalReady } from "../web/learn.ts";
+import { caretOnEdge, commandProblem, cwdLabel, entryStatus, historyStep, isTerminalWidget, mergeEntries, placementStalled, stripAnsi, terminalReady } from "../web/learn.ts";
 
 const termEntry = (seq: number, over: Partial<TerminalEntry> = {}): TerminalEntry => ({ seq, command: `c${seq}`, output: "", exitCode: 0, cwd: ".", durationMs: 1, ranAt: "2026-01-01T00:00:00Z", ...over });
 
@@ -422,4 +422,16 @@ test("terminal helpers: problems, readiness, formats, ANSI", () => {
 	expect(stripAnsi("\u001b[31mred\u001b[0m ok")).toBe("red ok");
 	expect(isTerminalWidget({ payload: { kind: "exercise", format: "terminal" } } as never)).toBe(true);
 	expect(isTerminalWidget({ payload: { kind: "exercise", format: "code" } } as never)).toBe(false);
+});
+
+const examWidget = (purpose: "placement" | "final") => ({ payload: { kind: "exam", purpose } }) as never;
+const snapOf = (phase: string, widgets: unknown[] = []) => ({ workspace: { phase }, widgets }) as never;
+
+test("placementStalled: placement, no placement exam and an idle tutor", () => {
+	expect(placementStalled(snapOf("placement"), false)).toBe(true);
+	expect(placementStalled(snapOf("placement"), true)).toBe(false);
+	expect(placementStalled(snapOf("setup"), false)).toBe(false);
+	expect(placementStalled(snapOf("learning"), false)).toBe(false);
+	expect(placementStalled(snapOf("placement", [examWidget("final")]), false)).toBe(true);
+	expect(placementStalled(snapOf("placement", [examWidget("placement")]), false)).toBe(false);
 });
