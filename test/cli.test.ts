@@ -3,7 +3,7 @@ import { HELP, parseCli, relaunchArgs } from "../src/cli.ts";
 
 const code = (...argv: string[]) => {
 	const c = parseCli(argv);
-	if (c.help || c.version) throw new Error("help");
+	if (c.kind !== "run") throw new Error(c.kind);
 	return c.code;
 };
 
@@ -18,7 +18,7 @@ test("code running: sandboxed by default, --no-sandbox, --no-run-code (which win
 
 const open = (...argv: string[]) => {
 	const c = parseCli(argv);
-	if (c.help || c.version) throw new Error("help");
+	if (c.kind !== "run") throw new Error(c.kind);
 	return c.open;
 };
 
@@ -32,16 +32,16 @@ test("--open: the browser is not opened unless asked; a relaunch drops it", () =
 });
 
 test("-v / --version: asks to print the version; --help wins; the help lists it", () => {
-	expect(parseCli(["--version"])).toEqual({ help: false, version: true });
-	expect(parseCli(["-v"])).toEqual({ help: false, version: true });
-	expect(parseCli(["--version", "--help"])).toEqual({ help: true });
-	expect(parseCli([])).toMatchObject({ help: false, version: false });
+	expect(parseCli(["--version"])).toEqual({ kind: "version" });
+	expect(parseCli(["-v"])).toEqual({ kind: "version" });
+	expect(parseCli(["--version", "--help"])).toEqual({ kind: "help" });
+	expect(parseCli([])).toMatchObject({ kind: "run" });
 	expect(HELP).toContain("--version");
 });
 
 const remote = (...argv: string[]) => {
 	const c = parseCli(argv);
-	if (c.help || c.version) throw new Error("help");
+	if (c.kind !== "run") throw new Error(c.kind);
 	return c.remote;
 };
 
@@ -60,4 +60,19 @@ test("remote: --remote, or a leading rc / remote-control; other positionals stil
 	// The restart info carries whether remote control was on, so /rc off before a restart sticks.
 	expect(relaunchArgs(["--remote", "--open", "--yolo"])).toEqual(["--yolo"]);
 	expect(relaunchArgs(["rc", "--port", "4318"])).toEqual(["--port", "4318"]);
+});
+
+test("update [--check]: its own command; --help wins; other arguments and options fail", () => {
+	expect(parseCli(["update"])).toEqual({ kind: "update", check: false });
+	expect(parseCli(["update", "--check"])).toEqual({ kind: "update", check: true });
+	expect(parseCli(["update", "--help"])).toEqual({ kind: "help" });
+	expect(() => parseCli(["update", "--version"])).toThrow(/--version is not valid with `metalearn update`/);
+	expect(() => parseCli(["update", "-v"])).toThrow(/--version is not valid with `metalearn update`/);
+	expect(() => parseCli(["--yolo", "update"])).toThrow(/rc, remote-control or update first/);
+	expect(() => parseCli(["update", "foo"])).toThrow(/update takes no arguments/);
+	expect(() => parseCli(["update", "--yolo"])).toThrow(/--yolo is not valid with `metalearn update`/);
+	expect(() => parseCli(["--check"])).toThrow(/--check is only valid with `metalearn update`/);
+	expect(() => parseCli(["rc", "update"])).toThrow(/unexpected argument/);
+	expect(HELP).toContain("update");
+	expect(HELP).toContain("--check");
 });

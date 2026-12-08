@@ -15,15 +15,17 @@ import {
 	settingsPath,
 	findTailnet,
 	RemoteControl,
+	runUpdateCommand,
 	startServer,
 	type Tailnet,
 	Updater,
+	type UpdaterOptions,
 	WakeLock,
 } from "@get-ouroboros/ouroboros-server";
 import { compiled } from "@get-ouroboros/ouroboros-server/compiled";
 import pkg from "../package.json" with { type: "json" };
 import { banner, fitSize, formatHelp, formatRemote, formatRunning, printError, printStatus, printWarning } from "./banner.ts";
-import { type CliConfig, CliError, HELP, parseCli, relaunchArgs } from "./cli.ts";
+import { type CliCommand, type CliConfig, CliError, HELP, parseCli, relaunchArgs } from "./cli.ts";
 import { APP_NAME } from "./defaults.ts";
 import { LearnStore } from "./db.ts";
 import { learnPage } from "./page.ts";
@@ -36,6 +38,19 @@ const webDir = join(import.meta.dir, "..", "web", "dist");
 function fail(msg: string): never {
 	printError(msg);
 	process.exit(2);
+}
+
+// Binary: the page (or `metalearn update`) can install a new release. Source checkout: it only reports new upstream commits.
+function createUpdater(onUpdate: UpdaterOptions["restart"]): Updater {
+	return new Updater({
+		repo: pkg.repository.replace(/^github:/, ""),
+		asset: "metalearn",
+		sourceHint: "git pull && bun install && bun start",
+		root: join(import.meta.dir, ".."),
+		mode: compiled ? "binary" : "source",
+		current: pkg.version,
+		restart: onUpdate,
+	});
 }
 
 // A /restart passes the old process's address (host, port, token) so the open page reconnects to the same URL, and the
@@ -63,21 +78,23 @@ const restartInfo = (() => {
 const home = appHome(APP_NAME);
 const sessionsDir = appSessionsDir(APP_NAME);
 
-let cfg: CliConfig;
+let parsed: CliCommand;
 try {
-	const parsed = parseCli(Bun.argv.slice(2));
-	if (parsed.help) {
-		console.log(formatHelp(HELP));
-		process.exit(0);
-	}
-	if (parsed.version) {
-		console.log(`metalearn ${pkg.version}`);
-		process.exit(0);
-	}
-	cfg = parsed;
+	parsed = parseCli(Bun.argv.slice(2));
 } catch (e) {
 	fail(e instanceof CliError ? e.message : (e as Error).message);
 }
+if (parsed.kind === "help") {
+	console.log(formatHelp(HELP));
+	process.exit(0);
+}
+if (parsed.kind === "version") {
+	console.log(`metalearn ${pkg.version}`);
+	process.exit(0);
+}
+// `metalearn update`: no server or sessions, and nothing to relaunch afterwards.
+if (parsed.kind === "update") process.exit(await runUpdateCommand(createUpdater(async () => {}), { check: parsed.check, name: "metalearn", out: { error: printError } }));
+const cfg: CliConfig = parsed;
 
 // --remote (or after a /restart that had it on): check Tailscale can serve HTTPS before starting anything.
 const wantRemote = cfg.remote || restartInfo.remote === true;
@@ -192,16 +209,7 @@ const remote = new RemoteControl();
 // An enable (the r key or startup) that hasn't settled yet.
 let enabling = false;
 process.on("exit", () => remote.kill());
-// Binary: the page can install a new release. Source checkout: it only reports new upstream commits.
-const updater = new Updater({
-	repo: pkg.repository.replace(/^github:/, ""),
-	asset: "metalearn",
-	sourceHint: "git pull && bun install && bun start",
-	root: join(import.meta.dir, ".."),
-	mode: compiled ? "binary" : "source",
-	current: pkg.version,
-	restart: (version) => restart(`Restarting into v${version}…`),
-});
+const updater = createUpdater((version) => restart(`Restarting into v${version}…`));
 const serve = (p: number) =>
 	startServer({
 		sessions,

@@ -91,13 +91,14 @@ describe("formatRunning", () => {
 });
 
 describe("formatHelp", () => {
-	const help = "Usage: metalearn\nOptions:\n  --port <n>  the port";
+	const help = "Usage: metalearn\nCommands:\nOptions:\n  --port <n>  the port";
 	test("is unchanged without color", () => {
 		expect(formatHelp(help, false)).toBe(help);
 	});
 	test("bolds headings and colors flags cyan", () => {
 		const out = formatHelp(help, true);
 		expect(out).toContain("\x1b[1mUsage:\x1b[0m");
+		expect(out).toContain("\x1b[1mCommands:\x1b[0m");
 		expect(out).toContain("\x1b[1mOptions:\x1b[0m");
 		expect(out).toContain("  \x1b[36m--port <n>\x1b[0m  the port");
 	});

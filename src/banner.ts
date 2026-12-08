@@ -412,6 +412,6 @@ export function formatRunning(info: RunningInfo, color = colorOn(process.stdout)
 export function formatHelp(help: string, color = colorOn(process.stdout)): string {
 	const style = styler(color);
 	return help
-		.replace(/^(Usage|Options|Model specs):/gm, (h) => style("1", h))
+		.replace(/^(Usage|Commands|Options|Model specs):/gm, (h) => style("1", h))
 		.replace(/^(  )(-\S.*?)(?=  )/gm, (_, pad: string, flag: string) => pad + style("36", flag));
 }

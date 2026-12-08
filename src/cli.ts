@@ -6,14 +6,18 @@ import { DEFAULT_PORT, DEFAULTS } from "./defaults.ts";
 
 export { DEFAULT_PORT };
 
-export const HELP = `Usage: metalearn [rc|remote-control] [options]
+export const HELP = `Usage: metalearn [rc|remote-control|update] [options]
 
 Starts a local web UI for Socratic learning. Create a learning workspace in the
 lobby chat, upload references (files, notes, links), take a placement quiz,
 then learn with the Tutor, which shows exams, questions and exercises in the chat
 and tracks your skill levels. Workspaces and sessions are kept under
 $METALEARN_HOME (default ~/.metalearn). New releases are checked for every 6 hours;
-set METALEARN_NO_UPDATE_CHECK=1 to turn that off.
+set METALEARN_NO_UPDATE_CHECK=1 to turn the automatic checks off.
+
+Commands:
+  update              download and install the latest release (a source checkout reports new upstream
+                      commits instead); with --check, only check
 
 Options:
   --model <spec>      tutor model (default claude:${DEFAULTS.tutor.model})
@@ -28,6 +32,7 @@ Options:
                       phone; prints the Phone URL and a QR code. Press r or send /rc in the page to turn it
                       on later; /rc off (or /remote-control off) turns it off. rc and remote-control are the same as --remote. Needs Tailscale on both devices
                       (same tailnet, MagicDNS and HTTPS certificates); anyone in the tailnet with the URL can use it
+  --check             with update: only check for a new release, don't install it
   -v, --version       print the version and exit
   -h, --help          show this help
 
@@ -51,32 +56,42 @@ export interface CliConfig {
 	remote: boolean;
 }
 
-/** The configuration, or `help` / `version` when --help / --version was given (--help wins). */
-export function parseCli(argv: string[]): { help: true } | { help: false; version: true } | ({ help: false; version: false } & CliConfig) {
+/** What to do: print the help (--help, which wins) or the version (--version), run `metalearn update`, or run the app. */
+export type CliCommand = { kind: "help" } | { kind: "version" } | { kind: "update"; check: boolean } | ({ kind: "run" } & CliConfig);
+
+export function parseCli(argv: string[]): CliCommand {
 	let parsed: { values: Record<string, string | boolean | undefined>; positionals: string[] };
 	try {
 		parsed = parseArgs({
 			args: argv,
 			allowPositionals: true,
-			options: { model: { type: "string" }, effort: { type: "string" }, port: { type: "string" }, yolo: { type: "boolean" }, open: { type: "boolean" }, remote: { type: "boolean" }, "no-run-code": { type: "boolean" }, "no-sandbox": { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } },
+			options: { model: { type: "string" }, effort: { type: "string" }, port: { type: "string" }, yolo: { type: "boolean" }, open: { type: "boolean" }, remote: { type: "boolean" }, check: { type: "boolean" }, "no-run-code": { type: "boolean" }, "no-sandbox": { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } },
 		});
 	} catch (e) {
 		throw new CliError(`${(e as Error).message}\n\n${HELP}`);
 	}
 	const v = parsed.values;
-	if (v.help) return { help: true };
-	if (v.version) return { help: false, version: true };
+	if (v.help) return { kind: "help" };
+	// Before --version, so `update --version 1.2.3` fails rather than printing the version.
+	if (argv[0] === "update") {
+		if (parsed.positionals.length > 1) throw new CliError(`update takes no arguments; got "${parsed.positionals[1]}"\n\n${HELP}`);
+		const other = Object.keys(v).find((k) => k !== "check" && v[k] !== undefined);
+		if (other) throw new CliError(`--${other} is not valid with \`metalearn update\`\n\n${HELP}`);
+		return { kind: "update", check: !!v.check };
+	}
+	if (v.version) return { kind: "version" };
+	if (v.check) throw new CliError(`--check is only valid with \`metalearn update\`\n\n${HELP}`);
 	// `metalearn rc` / `remote-control` (upstream's spelling) is --remote; it must come first.
 	const command = argv[0] === "rc" || argv[0] === "remote-control";
 	const positionals = command ? parsed.positionals.slice(1) : parsed.positionals;
-	if (positionals.length) throw new CliError(`unexpected argument "${positionals[0]}"; metalearn takes only options (and rc or remote-control first)\n\n${HELP}`);
+	if (positionals.length) throw new CliError(`unexpected argument "${positionals[0]}"; metalearn takes only options (and rc, remote-control or update first)\n\n${HELP}`);
 	const { kind, model } = parseModelSpec(((v.model as string | undefined) ?? DEFAULTS.tutor.model).trim());
 	if (kind !== "claude" || !model) throw new CliError(`--model: "${v.model}" is not a Claude model; use claude:<model id> or a bare Claude model id`);
 	const effort = (v.effort as string | undefined) ?? DEFAULTS.tutor.effort;
 	if (!EFFORTS.includes(effort as Effort)) throw new CliError(`--effort must be one of ${EFFORTS.join(", ")}`);
 	const port = Number((v.port as string | undefined) ?? DEFAULT_PORT);
 	if (!Number.isInteger(port) || port < 0 || port > 65535) throw new CliError("--port must be a port number");
-	return { help: false, version: false, model: `claude:${model}`, effort: effort as Effort, port, portExplicit: v.port !== undefined, yolo: !!v.yolo, code: v["no-run-code"] ? "off" : v["no-sandbox"] ? "open" : "sandbox", open: !!v.open, remote: !!v.remote || command };
+	return { kind: "run", model: `claude:${model}`, effort: effort as Effort, port, portExplicit: v.port !== undefined, yolo: !!v.yolo, code: v["no-run-code"] ? "off" : v["no-sandbox"] ? "open" : "sandbox", open: !!v.open, remote: !!v.remote || command };
 }
 
 /** The arguments for the relaunched server after /restart: the same ones minus --open (the page is already open) and
