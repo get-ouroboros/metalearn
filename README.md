@@ -10,7 +10,7 @@ You create a **learning workspace**, upload references (files, pasted notes, lin
 curl -fsSL https://get-ouroboros.github.io/metalearn/install.sh | sh
 ```
 
-This installs the `metalearn` executable to `~/.local/bin` (macOS on Apple Silicon, or Linux on x86_64 with glibc). Set `METALEARN_VERSION` to install a specific release, or `METALEARN_INSTALL_DIR` to install somewhere else. The executable checks for new releases and installs them from the page (Settings, Updates); set `METALEARN_NO_UPDATE_CHECK=1` to turn the automatic checks off. Running the installer again also updates. You need a Claude Code login, or `ANTHROPIC_API_KEY`. Then run `metalearn --open`.
+This installs the `metalearn` executable to `~/.local/bin` (macOS on Apple Silicon, or Linux on x86_64 with glibc). Set `METALEARN_VERSION` to install a specific release, or `METALEARN_INSTALL_DIR` to install somewhere else. The executable checks for new releases and installs them from the page (Settings, Updates); set `METALEARN_NO_UPDATE_CHECK=1` to turn the automatic checks off. Running the installer again, or `metalearn update`, also updates (`metalearn update --check` only checks; a source checkout reports new commits). You need a Claude Code login, or `ANTHROPIC_API_KEY`. Then run `metalearn --open`.
 
 The website is at <https://get-ouroboros.github.io/metalearn/>.
 

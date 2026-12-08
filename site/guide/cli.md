@@ -1,7 +1,7 @@
 # CLI options
 
 ```sh
-metalearn [rc|remote-control] [options]
+metalearn [rc|remote-control|update] [options]
 ```
 
 | Flag | Meaning |
@@ -14,8 +14,11 @@ metalearn [rc|remote-control] [options]
 | `--no-sandbox` | The tutor runs code without the OS sandbox; only permission prompts guard it |
 | `--open` | Open the browser at startup |
 | `--remote` | Also serve the page to your tailnet over HTTPS via Tailscale, for a phone; prints the Phone URL and a QR code. `rc` and `remote-control` as the first argument mean the same. See [Remote access](./remote-access) |
+| `--check` | With `metalearn update`: only check for a new release, don't install it |
 | `-v`, `--version` | Print the version and exit |
 | `-h`, `--help` | Print the usage and exit |
+
+`metalearn update` downloads and installs the latest release from the terminal; `metalearn update --check` only checks. In a source checkout it reports new upstream commits instead.
 
 The server binds to `127.0.0.1` and prints a URL with an access token. In the terminal, `b` opens it in your browser, `c` copies the URL and `r` turns on remote control (`/rc off` in the page turns it off), Ctrl+C quits.
 
