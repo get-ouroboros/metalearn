@@ -68,6 +68,8 @@ const PURPOSE_LABEL: Record<ExamPurpose, string> = { placement: "Placement quiz"
 const KIND_NOUN = { exam: "exam", question: "question", exercise: "exercise" } as const;
 const DASH_ICON = { d: "M4.5 8h7" };
 const LOCK_ICON = { d: "M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" };
+const UP_ICON = { d: "M8 13V3M4 7l4-4 4 4" };
+const DOWN_ICON = { d: "M8 3v10M4 9l4 4 4-4" };
 
 /** One card in the transcript, per widget tool call. */
 interface Entry {
@@ -264,8 +266,10 @@ function orderInputs(q: QuestionSpec, values: Answers, onChange: () => void): HT
 		const plain = (text.textContent ?? "").trim() || `Item ${i + 1}`;
 		handle.setAttribute("aria-label", `Reorder: ${plain}. Use the up and down arrow keys to move it.`);
 		const moves = card.appendChild(el("span", s.moves));
-		const up = moves.appendChild(el("button", s.move, "↑"));
-		const down = moves.appendChild(el("button", s.move, "↓"));
+		const up = moves.appendChild(el("button", s.move));
+		const down = moves.appendChild(el("button", s.move));
+		up.append(icon(UP_ICON));
+		down.append(icon(DOWN_ICON));
 		for (const [button, label] of [[up, "Move up"], [down, "Move down"]] as const) {
 			button.type = "button";
 			button.dataset.mlOrder = label === "Move up" ? "up" : "down";

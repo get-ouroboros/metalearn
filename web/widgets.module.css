@@ -125,7 +125,7 @@ fieldset.question > legend + * { clear: both; }
 .orderCard > .choiceText { flex: 1 1 auto; min-width: 0; padding-top: 3px; }
 .moves { flex: none; display: inline-flex; gap: 4px; }
 .move {
-	width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text-soft); font: 500 14px/1 var(--sans); cursor: pointer;
+	display: grid; place-items: center; padding: 0; width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text-soft); font: 500 14px/1 var(--sans); cursor: pointer;
 }
 .move:hover:not(:disabled) { color: var(--text); border-color: var(--line-strong); background: var(--sunken); }
 .move:disabled { opacity: 0.35; cursor: default; }
