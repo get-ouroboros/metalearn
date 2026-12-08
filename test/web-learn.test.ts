@@ -13,6 +13,7 @@ import {
 	decodeMatch,
 	decodeMulti,
 	decodeOrder,
+	dragPlan,
 	draftKey,
 	encodeMatch,
 	encodeMulti,
@@ -434,4 +435,29 @@ test("placementStalled: placement, no placement exam and an idle tutor", () => {
 	expect(placementStalled(snapOf("learning"), false)).toBe(false);
 	expect(placementStalled(snapOf("placement", [examWidget("final")]), false)).toBe(true);
 	expect(placementStalled(snapOf("placement", [examWidget("placement")]), false)).toBe(false);
+});
+
+test("dragPlan reaches every slot with equal-height cards", () => {
+	// Three 40px cards with a 6px gap.
+	const rects = [{ top: 0, bottom: 40 }, { top: 46, bottom: 86 }, { top: 92, bottom: 132 }];
+	expect(dragPlan(rects, 0, 0)).toEqual({ dy: 0, target: 0 });
+	expect(dragPlan(rects, 0, 30)).toEqual({ dy: 30, target: 1 });
+	expect(dragPlan(rects, 0, 500)).toEqual({ dy: 92, target: 2 });
+	expect(dragPlan(rects, 2, -500)).toEqual({ dy: -92, target: 0 });
+	expect(dragPlan(rects, 1, -10)).toEqual({ dy: -10, target: 1 });
+	expect(dragPlan(rects, 1, -30)).toEqual({ dy: -30, target: 0 });
+});
+
+test("dragPlan moves a tall card past short ones and a short card past tall ones to the ends", () => {
+	const rects = [{ top: 0, bottom: 40 }, { top: 46, bottom: 206 }, { top: 212, bottom: 252 }];
+	expect(dragPlan(rects, 1, -500)).toEqual({ dy: -46, target: 0 });
+	expect(dragPlan(rects, 1, 500)).toEqual({ dy: 46, target: 2 });
+	expect(dragPlan(rects, 0, 500)).toEqual({ dy: 212, target: 2 });
+	expect(dragPlan(rects, 0, 100)).toEqual({ dy: 100, target: 1 });
+	expect(dragPlan(rects, 2, -500)).toEqual({ dy: -212, target: 0 });
+});
+
+test("dragPlan with one card or a bad index stays put", () => {
+	expect(dragPlan([{ top: 0, bottom: 40 }], 0, 99)).toEqual({ dy: 0, target: 0 });
+	expect(dragPlan([], 0, 99)).toEqual({ dy: 0, target: 0 });
 });

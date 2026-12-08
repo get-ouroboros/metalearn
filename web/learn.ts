@@ -304,6 +304,30 @@ export function entryStatus(e: Pick<TerminalEntry, "exitCode" | "timedOut" | "sh
 export const commandProblem = (command: string): string | undefined =>
 	command.length > MAX_COMMAND_CHARS ? `That command is too long (${command.length} of ${MAX_COMMAND_CHARS} characters).` : undefined;
 
+/** A card's vertical span, measured when a drag starts. */
+export interface Span {
+	top: number;
+	bottom: number;
+}
+
+/**
+ * Where a dragged card goes: `rects` are the cards' spans in list order at drag start, `from` the dragged card's index
+ * and `dy` how far the pointer has moved (scroll included). The offset is clamped to the list's span; the card takes a
+ * neighbour's slot once its leading edge passes that neighbour's middle, so it reaches the ends whatever its height.
+ */
+export function dragPlan(rects: readonly Span[], from: number, dy: number): { dy: number; target: number } {
+	const mine = rects[from];
+	const first = rects[0];
+	const last = rects[rects.length - 1];
+	if (!mine || !first || !last) return { dy: 0, target: from };
+	const d = Math.min(Math.max(dy, first.top - mine.top), last.bottom - mine.bottom);
+	const mid = (r: Span) => (r.top + r.bottom) / 2;
+	let target = from;
+	if (d < 0) while (target > 0 && mine.top + d < mid(rects[target - 1]!)) target--;
+	if (d > 0) while (target < rects.length - 1 && mine.bottom + d > mid(rects[target + 1]!)) target++;
+	return { dy: d, target };
+}
+
 /** Whether Up (-1) or Down (1) should walk the history: the caret is a bare caret on the first (last) line. */
 export function caretOnEdge(value: string, start: number, end: number, dir: -1 | 1): boolean {
 	if (start !== end) return false;
