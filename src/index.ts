@@ -41,7 +41,8 @@ function fail(msg: string): never {
 }
 
 // Binary: the page (or `metalearn update`) can install a new release. Source checkout: it only reports new upstream commits.
-function createUpdater(onUpdate: UpdaterOptions["restart"]): Updater {
+// `autoDownload`: the binary installs a release as soon as a check finds it, to run from the next /restart.
+function createUpdater(onUpdate: UpdaterOptions["restart"], autoDownload = false): Updater {
 	return new Updater({
 		repo: pkg.repository.replace(/^github:/, ""),
 		asset: "metalearn",
@@ -50,6 +51,7 @@ function createUpdater(onUpdate: UpdaterOptions["restart"]): Updater {
 		mode: compiled ? "binary" : "source",
 		current: pkg.version,
 		restart: onUpdate,
+		autoDownload,
 	});
 }
 
@@ -209,7 +211,11 @@ const remote = new RemoteControl();
 // An enable (the r key or startup) that hasn't settled yet.
 let enabling = false;
 process.on("exit", () => remote.kill());
-const updater = createUpdater((version) => restart(`Restarting into v${version}…`));
+// The binary downloads new releases in the background for /restart to switch to (a source checkout only reports new
+// upstream commits).
+const updater = createUpdater((version) => restart(`Restarting into v${version}…`), true);
+// /restart is offered in a source checkout always; in the binary only once an update is downloaded to restart into.
+const canRestart = () => !compiled || !!updater.get().downloaded;
 const serve = (p: number) =>
 	startServer({
 		sessions,
@@ -225,10 +231,13 @@ const serve = (p: number) =>
 		remoteControl: remote,
 		onConnect: page.onConnect,
 		onMessage: page.onMessage,
-		// The page offers /restart when this is set: rebuild the web UI, then relaunch on the same URL.
+		// /restart: from source, rebuild the web UI, then relaunch on the same URL; the binary only relaunches into an
+		// update downloaded in the background (the page offers /restart only then).
+		canRestart,
 		onRestart: async () => {
 			await rebuild();
-			return () => restart("Restarting…").catch((e) => printError((e as Error).message));
+			const status = compiled ? `Restarting into v${updater.get().downloaded}…` : "Restarting…";
+			return () => restart(status).catch((e) => printError((e as Error).message));
 		},
 	});
 
@@ -302,14 +311,25 @@ async function copyUrl() {
 }
 if (cfg.open) openBrowser();
 
-// The terminal gets one line when a new version is first found (the server tells every page).
+// The terminal gets one line when a new version is first found or downloaded, and when its download fails (the server
+// tells every page). An installable release is downloaded at once, so it is announced once downloaded.
 let announced: string | undefined;
+let downloaded: string | undefined;
+let failed: string | undefined;
 updater.subscribe((status) => {
+	if (quitting) return;
+	if (status.downloaded && status.downloaded !== downloaded) {
+		downloaded = status.downloaded;
+		printStatus(`Downloaded v${downloaded}. Send /restart in the page to switch to it.`);
+	}
+	if (status.error?.startsWith("Update failed") && status.error !== failed) {
+		failed = status.error;
+		printWarning(failed);
+	}
 	const a = status.available;
-	if (!a || a.version === announced) return;
+	if (!a || a.installable || a.version === announced) return;
 	announced = a.version;
-	if (a.installable) printStatus(`Update available: v${a.version}. Open Settings in the page to install it.`);
-	else printStatus(status.mode === "source" ? `${a.version} has new commits: ${a.hint}` : `Update available: v${a.version}. ${a.hint ?? ""}`.trim());
+	printStatus(status.mode === "source" ? `${a.version} has new commits: ${a.hint}` : `Update available: v${a.version}. ${a.hint ?? ""}`.trim());
 });
 // Automatic checks follow the Settings toggle; "Check now" in the page works either way.
 const syncAutoCheck = (s: { checkUpdates: boolean }) => (s.checkUpdates ? updater.start() : updater.stop());
@@ -364,10 +384,13 @@ function onKey(data: string) {
 
 /** /restart: rebuilds the web UI, which the server serves from disk. Throws why the restart can't go ahead. The
  *  server lets only one /restart run at a time. The compiled executable has no source tree to build and embeds its web
- *  files, so there it only checks that a restart can go ahead. */
+ *  files, so there it only checks that there is a downloaded update to restart into. */
 async function rebuild() {
 	if (quitting) throw new Error("metalearn is shutting down.");
-	if (compiled) return;
+	if (compiled) {
+		if (!canRestart()) throw new Error("No update has been downloaded yet.");
+		return;
+	}
 	printStatus("Rebuilding the web UI…");
 	let out: string, err: string, code: number;
 	try {
@@ -414,11 +437,11 @@ async function restart(status: string) {
 	void child.exited.then((code) => process.exit(code));
 }
 
-/** What quit() and restart() share: the update checks stopped, the terminal back, the server and sessions closed, the
- *  transcripts saved, and the wake lock and the store released, so a restart's wrapper process holds neither while the
- *  new process runs. */
+/** What quit() and restart() share: the updater disposed (checks stopped, a download in flight cancelled), the
+ *  terminal back, the server and sessions closed, the transcripts saved, and the wake lock and the store released, so a
+ *  restart's wrapper process holds neither while the new process runs. */
 async function teardown() {
-	updater.stop();
+	updater.dispose();
 	releaseKeys();
 	server.stop();
 	terminal?.closeAll();

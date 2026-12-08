@@ -28,7 +28,7 @@ curl -fsSL https://get-ouroboros.github.io/metalearn/install.sh | METALEARN_VERS
 
 If the install directory is not on your `PATH`, the installer prints the line to add to your shell profile.
 
-metalearn checks for new releases every 6 hours and installs them from the page: open Settings, then Updates. Turn the automatic checks off with the toggle there, or with `METALEARN_NO_UPDATE_CHECK=1`. You can also run the installer again: it installs the latest release over the current one (`METALEARN_VERSION` picks a specific release). `metalearn update` installs the latest release from the terminal, and `metalearn update --check` only checks. A source checkout only reports new commits.
+metalearn checks for new releases every 6 hours and downloads them in the background; send `/restart` in the chat to switch to a downloaded release. Settings, then Updates shows the download and checks on demand. Turn the automatic checks off with the toggle there, or with `METALEARN_NO_UPDATE_CHECK=1`. You can also run the installer again: it installs the latest release over the current one (`METALEARN_VERSION` picks a specific release). `metalearn update` installs the latest release from the terminal, and `metalearn update --check` only checks. A source checkout only reports new commits.
 
 ## First run
 
@@ -42,7 +42,7 @@ The server starts on `127.0.0.1` and prints a URL with an access token. `--open`
 
 The page opens in a **lobby** chat with a **New workspace** card. Create a workspace there: a name, what you want to learn and why, and a target. You can attach files right in the form. See [How it works](./how-it-works) for what happens next.
 
-Type `/restart` in the chat to restart the server on the same URL (open pages reconnect); it resumes every chat that had a conversation. When running from source it rebuilds the page first, which picks up code changes.
+Type `/restart` in the chat to restart the server on the same URL (open pages reconnect); it resumes every chat that had a conversation. When running from source it rebuilds the page first, which picks up code changes. The installed executable offers `/restart` only once it has downloaded an update, and restarts into it.
 
 ## Build from source {#build-from-source}
 

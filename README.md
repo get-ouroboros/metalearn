@@ -10,7 +10,7 @@ You create a **learning workspace**, upload references (files, pasted notes, lin
 curl -fsSL https://get-ouroboros.github.io/metalearn/install.sh | sh
 ```
 
-This installs the `metalearn` executable to `~/.local/bin` (macOS on Apple Silicon, or Linux on x86_64 with glibc). Set `METALEARN_VERSION` to install a specific release, or `METALEARN_INSTALL_DIR` to install somewhere else. The executable checks for new releases and installs them from the page (Settings, Updates); set `METALEARN_NO_UPDATE_CHECK=1` to turn the automatic checks off. Running the installer again, or `metalearn update`, also updates (`metalearn update --check` only checks; a source checkout reports new commits). You need a Claude Code login, or `ANTHROPIC_API_KEY`. Then run `metalearn --open`.
+This installs the `metalearn` executable to `~/.local/bin` (macOS on Apple Silicon, or Linux on x86_64 with glibc). Set `METALEARN_VERSION` to install a specific release, or `METALEARN_INSTALL_DIR` to install somewhere else. The executable checks for new releases and downloads them in the background; send `/restart` in the chat to switch to a downloaded release (Settings, Updates shows its progress). Set `METALEARN_NO_UPDATE_CHECK=1` to turn the automatic checks off. Running the installer again, or `metalearn update`, also updates (`metalearn update --check` only checks; a source checkout reports new commits). You need a Claude Code login, or `ANTHROPIC_API_KEY`. Then run `metalearn --open`.
 
 The website is at <https://get-ouroboros.github.io/metalearn/>.
 
@@ -37,7 +37,7 @@ bun run start      # from source
 
 Either starts the server on `127.0.0.1`; from source, `bun run start` first builds the page (`web/dist`). The server prints a URL with an access token; open it in your browser, or press `b` in the terminal (`c` copies the URL, Ctrl+C quits), or start with `--open` to open it at startup. After one `bun run build`, `bun src/index.ts` starts it without rebuilding.
 
-Type `/restart` in the chat to pick up code changes: from source it rebuilds the page first (the executable just restarts), then restarts the server on the same URL (open pages reconnect) and resumes every chat that had a conversation.
+Type `/restart` in the chat to pick up code changes: from source it rebuilds the page first, then restarts the server on the same URL (open pages reconnect) and resumes every chat that had a conversation. The executable offers `/restart` only once it has downloaded an update, and restarts into it.
 
 | Flag | Meaning |
 | --- | --- |
