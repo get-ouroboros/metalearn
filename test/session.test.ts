@@ -253,6 +253,36 @@ test("resumeSession: a workspace session and a lobby session come back with thei
 	expect(() => resumeSession(deps, sessions, "w1")).toThrow("already open");
 });
 
+test("/yolo is saved with the session, reaches its tutor, and comes back on resume; a fork does not inherit it", async () => {
+	const first = setup();
+	const ws = first.store.createWorkspace({ name: "A" });
+	const { sessionId } = openWorkspace(first.deps, first.sessions, ws.id);
+	const s1 = first.sessions.get(sessionId).session;
+	await s1.chat(TUTOR, "teach me");
+	s1.setYolo(true);
+	expect(loadSaved(sessionId, first.deps.sessionsDir, [TUTOR]).yolo).toBe(true);
+	s1.setYolo(false);
+	expect(loadSaved(sessionId, first.deps.sessionsDir, [TUTOR]).yolo).toBeFalsy();
+	s1.setYolo(true);
+	// A fork of a /yolo session asks for permission again.
+	const forked = await first.sessions.fork(sessionId);
+	expect(forked.session.snapshot().yolo).toBe(false);
+	expect(first.tutors.at(-1)!.opts.yolo).toBe(false);
+	first.deps.stores.flushHistory();
+
+	// A new process without --yolo: openWorkspace and resumeSession restore it on the session and its tutor.
+	for (const reopen of [(d: SessionDeps, m: ReturnType<typeof createSessionManager>) => openWorkspace(d, m, ws.id), (d: SessionDeps, m: ReturnType<typeof createSessionManager>) => resumeSession(d, m, sessionId)]) {
+		const tutors: FakeTutor[] = [];
+		const deps: SessionDeps = { ...first.deps, stores: new SessionStores(), createTutor: (o) => (tutors.push(new FakeTutor(o)), tutors.at(-1)!) };
+		const sessions = createSessionManager(deps);
+		closers.push(() => sessions.closeAll());
+		reopen(deps, sessions);
+		expect(sessions.get(sessionId).session.snapshot().yolo).toBe(true);
+		expect(tutors[0]!.opts.yolo).toBe(true);
+		sessions.closeAll();
+	}
+});
+
 test("resumeSession: a session from an unknown folder is refused", async () => {
 	const first = setup();
 	const s = first.sessions.add("x1");

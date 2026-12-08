@@ -88,6 +88,8 @@ export interface ResumeState {
 	restore?: SavedHistory;
 	/** The model and effort the tutor ran with. */
 	role?: { spec: string; effort?: Effort };
+	/** Whether the session had permission prompts off (/yolo). Absent for a fork, which does not inherit it. */
+	yolo?: boolean;
 }
 
 /** Runs a save and reports a failure through onSaveError instead of throwing: a full disk must not end a turn. */
@@ -139,7 +141,6 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 		first = false;
 		return redacting(make({
 			...common,
-			yolo: deps.yolo,
 			code: deps.code,
 			resumeSessionId: resumed?.sessionId,
 			resumeCostUsd: resumed?.costUsd,
@@ -162,7 +163,9 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
  */
 export function buildSession(deps: SessionDeps, id: string, peers: () => string | undefined, cwd: string = deps.store.workspacesRoot, resume?: ResumeState): Session {
 	const role = tutorRole(deps.tutor, resume?.role);
-	const store = new SessionStore({ id, cwd, yolo: deps.yolo, roles: { [TUTOR]: { spec: role.spec, effort: role.effort, sessionId: resume?.sessionId, costUsd: resume?.costUsd } } }, deps.sessionsDir);
+	// --yolo for every session, or a resumed session's own /yolo.
+	const yolo = deps.yolo || !!resume?.yolo;
+	const store = new SessionStore({ id, cwd, yolo, roles: { [TUTOR]: { spec: role.spec, effort: role.effort, sessionId: resume?.sessionId, costUsd: resume?.costUsd } } }, deps.sessionsDir);
 	const session = new Session({
 		create: backendFactory(deps, id, cwd, store, resume),
 		parseSpec: parseModelSpec,
@@ -170,7 +173,7 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 		roles: [role],
 		features: { loop: false },
 		kinds: ["claude"],
-		yolo: deps.yolo,
+		yolo,
 		// The workspace's name, with no model call; the lobby is "Welcome".
 		generateTitle: async (_text, dir) => deps.store.workspaceByDir(dir)?.name ?? LOBBY_TITLE,
 		restore: resume?.restore && { ...resume.restore, events: redactHistory(resume.restore.events) },
@@ -178,7 +181,11 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 	});
 	const savedHistory = () => ({ title: session.title, lastTask: session.lastTask, events: session.history() });
 	session.subscribe((e) => {
-		if (e.type === "state") save(deps, () => store.update(e.state.roles));
+		if (e.type === "state")
+			save(deps, () => {
+				store.setYolo(e.state.yolo);
+				store.update(e.state.roles);
+			});
 		store.scheduleHistory(savedHistory);
 	});
 	deps.stores.add(store);
@@ -244,7 +251,7 @@ type Sessions = Pick<SessionManager, "all" | "add" | "create" | "root">;
 
 /** Re-adds saved session `id` under `dir` (undefined: the lobby) with its tutor's conversation and transcript restored. */
 function addSaved(deps: SessionDeps, sessions: Sessions, id: string, saved: SavedSession, dir: string | undefined): { sessionId: string } {
-	const resume: ResumeState = { sessionId: saved.roles[TUTOR]?.sessionId, costUsd: saved.roles[TUTOR]?.costUsd, restore: loadHistory(id, deps.sessionsDir), role: saved.roles[TUTOR] };
+	const resume: ResumeState = { sessionId: saved.roles[TUTOR]?.sessionId, costUsd: saved.roles[TUTOR]?.costUsd, restore: loadHistory(id, deps.sessionsDir), role: saved.roles[TUTOR], yolo: saved.yolo };
 	const entry = sessions.add(id, (sid, _peers, cwd) => buildSession(deps, sid, () => peerNote(sessions, sid), cwd, resume), dir);
 	return { sessionId: entry.id };
 }
