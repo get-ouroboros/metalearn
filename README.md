@@ -18,7 +18,7 @@ The website is at <https://get-ouroboros.github.io/metalearn/>.
 
 Prerequisites:
 
-- [Bun](https://bun.sh) 1.3 or later
+- [Bun](https://bun.sh) 1.4 or later
 - A Claude Code login, or `ANTHROPIC_API_KEY`
 - A GitHub token with `read:packages`. The ouroboros packages are public, but GitHub Packages asks for a token even to install public npm packages.
 
