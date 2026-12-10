@@ -266,8 +266,8 @@ const toSpec = (q: z.infer<typeof examQuestion> & { suggestions?: string[] }): Q
 const SHOWN = (id: number) =>
 	`${widgetMarker(id)} Widget ${id} is now on the learner's screen. End your turn now: do not repeat the question, add hints or say anything more about it. The learner's answers arrive as their next message; then grade them with the grade tool.`;
 
-/** Ends a grade reply in the learning loop. Prose the tutor writes before a tool call is dropped (the API sends
- *  it as a narration block, or as text that redact.ts discards), and so is text after a widget in the same turn, so
+/** Ends a grade reply in the learning loop. Prose the tutor writes before a tool call is dropped (the backend
+ *  emits it as narration, preToolText, or redact.ts holds and discards it), and so is text after a widget in the same turn, so
  *  explanations have to travel in the widget. */
 const GRADED_NEXT =
 	"The learner sees your feedback under their answer. Anything more you want them to read (an explanation, a worked example, a table, a hook) goes in the `intro` of the next widget: prose you write before a tool call never reaches them.";

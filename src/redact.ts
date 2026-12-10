@@ -5,9 +5,12 @@
 // read in a widget's intro, and nothing checks that such prose holds no answer. The learn tools' own calls (grading,
 // levels, notes, reading the workspace) are the tutor's bookkeeping, not part of the conversation, so they do not show
 // at all; the widget calls stay only as the anchors the page puts their cards after (and hides).
-// Top-level text is held until the turn settles, and dropped when the tutor made a tool call after it (prose before a
-// tool call is never shown, whether the API sent it as narration or as plain text) or once a widget is out (nothing is
-// shown under a widget). What stays is the chat text that ends a turn with no widget; it is not streamed live.
+// Prose before a tool call is never shown. Within one API response the backend tells it apart itself (preToolText:
+// "narration", see tutor-backend.ts) and sends it as narration. Across responses it cannot: a response can end on text
+// and the tutor still call a tool in the same turn (askInWidgets' Stop hook sends it back to put a plain-chat question
+// in a widget). So top-level text is also held until the turn settles, and dropped when the tutor made a tool call
+// after it or once a widget is out (nothing is shown under a widget). What stays is the chat text that ends a turn with
+// no widget; it is not streamed live.
 // The messages the harness sends the tutor for the learner go hidden; saved transcripts that predate that are marked too.
 
 import type { AgentEvent, Backend, SessionEvent } from "@get-ouroboros/ouroboros-server";
@@ -96,8 +99,8 @@ export function withSend<B extends Backend>(backend: B, send: Backend["send"]): 
 }
 
 /** The backend with its events redacted before anything sees them (the session, the page, the saved history). Top-level
- *  text is held back until `send` settles, then flushed unless a tool call followed it or a widget came before it. A
- *  steer the backend takes mid-turn starts a new stretch of the turn: the reply to it is shown. */
+ *  text is held back until `send` settles, then flushed unless a tool call followed it or a widget came before it (a
+ *  later response of the same turn may call one, e.g. after the askInWidgets Stop hook). A steer the backend takes mid-turn starts a new stretch of the turn: the reply to it is shown. */
 export function redacting<B extends Backend>(backend: B): B {
 	let current: { widget: boolean } | undefined;
 	const send: Backend["send"] = async (prompt, onEvent, images) => {

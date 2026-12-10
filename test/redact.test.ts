@@ -126,6 +126,11 @@ test("text before a tool call is dropped, whatever the tool", async () => {
 	expect(texts(await sent([say("graded"), tool("mcp__learn__grade"), say("ok")]))).toEqual(["ok"]);
 });
 
+test("narration before a tool call is dropped; the text after the tool goes through", async () => {
+	const nar = { type: "narration", text: "showing the next question" } as AgentEvent;
+	expect(texts(await sent([nar, tool("mcp__learn__grade"), say("ok")]))).toEqual(["ok"]);
+});
+
 test("text after a widget is dropped, and the widget row still goes through", async () => {
 	const got = await sent([say("intro"), tool("mcp__learn__show_question", { status: "completed" }), say("\n\nOn screen."), tool("mcp__learn__set_level"), say("more")]);
 	expect(texts(got)).toEqual([]);

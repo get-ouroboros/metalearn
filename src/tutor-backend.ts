@@ -56,7 +56,7 @@ export interface TutorBackendConfig {
 export type CodeMode = "sandbox" | "open" | "off";
 
 /** Upstream's options (`side`: a /btw side chat, read-only) and ours. */
-export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnly" | "configure" | "taskNote" | "taskWaitMs" | "reviewers" | "readOnlyBash" | "readOnlySandbox">, TutorBackendConfig {}
+export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnly" | "configure" | "taskNote" | "taskWaitMs" | "reviewers" | "readOnlyBash" | "readOnlySandbox" | "preToolText">, TutorBackendConfig {}
 
 /** Upstream's ClaudeBackend options for the tutor (or its side chat): `configure` puts metalearn's tools and isolation
  *  in place. An idle query (model list, plan usage; never a turn) gets the isolation only: it runs in the workspace, so
@@ -65,6 +65,10 @@ export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnl
  *  reviewers, readOnlyBash: false leaves out the reviewer agent, the Agent tool, Bash and their hooks, which a read-only
  *  backend would otherwise carry (the tutor has no subagents; its Bash comes from tutorOptions, with the sandbox).
  *  readOnlySandbox: false, since there is no read-only Bash to sandbox (upstream ignores it without readOnlyBash).
+ *  preToolText: "narration": prose before a tool call reads as a comment on the previous graded card, so it must not
+ *  be shown. The backend holds the text of each API response until it knows whether the response calls a tool, and
+ *  emits it as narration (dropped by redactEvent like thinking) if so, else as text, a response at a time. Text that
+ *  ends a response and is followed by a tool call in a later one is still caught by redacting (redact.ts).
  *  taskNote: false keeps the note upstream puts in front of prompts, written for coding tasks, off.
  *  outstandingQuestions, which upstream's Session always passes, is dropped: it would give the tutor upstream's
  *  submit_question tool, which the replaced system prompt does not mention.
@@ -85,6 +89,7 @@ export function tutorBackendOptions(opts: TutorBackendOptions): ClaudeBackendOpt
 		readOnlySandbox: false,
 		taskNote: false,
 		taskWaitMs: TASK_WAIT_MS,
+		preToolText: "narration",
 		configure: (options, { idle, side }) => (idle ? { ...options, ...isolation() } : tutorOptions(config, options, side)),
 	};
 }

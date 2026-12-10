@@ -4,7 +4,11 @@ metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouro
 
 ## Still open
 
-- **Prose before a tool call, told apart while it streams.** metalearn must not show the tutor's prose written before a tool call in the same response. Under a widget it reads as a comment on the previous, graded card. The Claude backend emits it as `narration` only when the API returns it as a narration thinking block. Often it comes as ordinary text blocks, streamed live as `text` events, and nothing says a `tool_use` followed in the same message. In the meantime `redacting` (`src/redact.ts`) holds every top-level `text` event until `send` settles. It drops held text when a top-level tool call follows, and drops all text after a widget call. So the chat text that ends a turn is no longer streamed live; `redactHistory` applies the same rule to saved transcripts. Upstream fix: a Claude backend option (e.g. `preToolText: "narration"`) that holds each message's text blocks until the message ends, then emits them as `narration` when it stopped for `tool_use` and as `text` otherwise. An alternative is an event marking the end of each assistant message with its stop reason, so a wrapper can make that call itself.
+None at the moment.
+
+## Resolved in 4.11.0
+
+- Prose before a tool call, told apart while it streams: `tutorBackendOptions` (`src/tutor-backend.ts`) passes the Claude backend `preToolText: "narration"`, so text the tutor writes before a tool call in the same API response arrives as `narration` and stays out of the turn's text; `redactEvent` (`src/redact.ts`) drops it like thinking. The backend now emits the remaining text a response at a time rather than delta by delta. `redacting` still holds top-level text until `send` settles. The reason is metalearn's own: a response can end on text and a later response of the same turn still call a tool, because metalearn's `askInWidgets` Stop hook (`src/question-guard.ts`) sends the tutor back to put a plain-chat question in a widget. Upstream can't tell those apart while the text streams, so nothing more is asked of it. `redactHistory` keeps the same rule for saved transcripts.
 
 ## Resolved in 4.4.0
 

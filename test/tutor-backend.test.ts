@@ -169,6 +169,8 @@ test("configure: an idle query gets the isolation only; the backend is upstream'
 	expect(opts.research).toBeUndefined();
 	expect(opts.readOnlySandbox).toBe(false);
 	expect(opts.taskNote).toBe(false);
+	expect(opts.preToolText).toBe("narration");
+	expect(tutorBackendOptions({ role: "tutor", cwd: dir, model: "m", store, preToolText: "text" } as never).preToolText).toBe("narration");
 	expect(opts.outstandingQuestions).toBeUndefined();
 	expect(opts.suggestSessions).toBeUndefined();
 	const idle = opts.configure!({ cwd: dir }, { idle: true, side: false });
