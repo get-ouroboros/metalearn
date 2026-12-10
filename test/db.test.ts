@@ -182,6 +182,19 @@ test("phase transitions", () => {
 	expect(store.phaseHistory(id).map((h) => `${h.phase}:${h.by}`)).toEqual(["setup:learner", "placement:learner", "learning:tutor"]);
 });
 
+test("setTarget: 4 or 5, only in placement and learning", () => {
+	const { store } = makeStore();
+	const id = store.createWorkspace({ name: "P" }).id;
+	expect(refusal(() => store.setTarget(id, 5))).toContain("not started");
+	store.setPhase(id, "placement", "learner");
+	expect(store.setTarget(id, 5).target).toBe(5);
+	expect(refusal(() => store.setTarget(id, 3 as never))).toContain("4 (independent) or 5");
+	expect(store.workspace(id)?.target).toBe(5);
+	const lid = toLearning(store);
+	expect(store.setTarget(lid, 5).target).toBe(5);
+	expect(store.setTarget(lid, 4).target).toBe(4);
+});
+
 test("final exam moves to final; complete needs the latest final graded; failed final goes back", () => {
 	const { store } = makeStore();
 	const id = toLearning(store);
@@ -194,6 +207,7 @@ test("final exam moves to final; complete needs the latest final graded; failed 
 	const w = store.showWidget(id, { payload: { kind: "exam", purpose: "final", title: "Final", questions: qs } });
 	expect(store.workspace(id)?.phase).toBe("final");
 	expect(refusal(() => store.setPhase(id, "complete", "tutor"))).toContain("Grade the latest final");
+	expect(refusal(() => store.setTarget(id, 5))).toContain("final exam is out");
 	gradeAll(store, id, w, "incorrect");
 	store.setPhase(id, "learning", "tutor");
 	expect(store.workspace(id)?.phase).toBe("learning");
@@ -202,6 +216,7 @@ test("final exam moves to final; complete needs the latest final graded; failed 
 	gradeAll(store, id, w2);
 	store.setPhase(id, "complete", "tutor");
 	expect(store.workspace(id)?.phase).toBe("complete");
+	expect(refusal(() => store.setTarget(id, 5))).toContain("course is complete");
 	expect(store.attempts(id, { subskillId: "svd" }).filter((a) => a.check === "final")).toHaveLength(2);
 });
 

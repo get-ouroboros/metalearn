@@ -49,6 +49,7 @@ export const LEARN_TOOLS = [
 	"set_level",
 	"set_focus",
 	"set_phase",
+	"set_target",
 	"misconception_add",
 	"misconception_resolve",
 ] as const;
@@ -465,6 +466,21 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 				return ok(`The phase is now ${phase}.`);
 			}),
 			{ annotations: { title: "Set the phase", ...WRITE } },
+		),
+		tool(
+			"set_target",
+			"Change the workspace's target level: 4 (independent) or 5 (full mastery). Only when the learner explicitly asks for it; never on your own initiative. Allowed in the placement and learning phases (refused once the final exam is out or the course is complete). After lowering it, if every subskill is already at the new target you may go on to the final exam.",
+			{
+				level: z.union([z.literal(4), z.literal(5)]).describe("The new target level: 4 or 5."),
+			},
+			guarded((a) => {
+				const ws = store.setTarget(workspaceId, a.level);
+				let text = `The target is now level ${ws.target} (${LEVEL_LABELS[ws.target]}).`;
+				const map = store.skillMap(workspaceId);
+				if (ws.phase === "learning" && map && map.subskills.every((x) => x.level >= ws.target)) text += " Every subskill is at or above the target, so the final exam can be shown now (show_exam purpose final).";
+				return ok(text);
+			}),
+			{ annotations: { title: "Set the target level", ...WRITE } },
 		),
 		tool(
 			"misconception_add",

@@ -19,6 +19,7 @@ import {
 	type Grade,
 	LEVELS,
 	type Level,
+	type TargetLevel,
 	type LearnStoreApi,
 	isClosedBook,
 	ITEM_FORMATS,
@@ -567,6 +568,18 @@ export class LearnStore implements LearnStoreApi {
 		if (!LEVELS.includes(target) || target < 1) problems.push("The target level must be an integer from 1 to 5");
 		if (problems.length) throw new ValidationError(problems);
 		this.db.query("UPDATE workspaces SET name = ?, goal = ?, target = ? WHERE id = ?").run(name, patch.goal === undefined ? r.goal : patch.goal.trim(), target, id);
+		this.touch(id);
+		this.emit(id);
+		return this.workspace(id) as WorkspaceSummary;
+	}
+
+	setTarget(id: string, target: TargetLevel): WorkspaceSummary {
+		const phase = this.row(id).phase as Phase;
+		if (target !== 4 && target !== 5) refuse(`The target level is 4 (independent) or 5 (full mastery), not ${target}`);
+		if (phase === "final") refuse("The final exam is out, so the target stays as it is: grade it, or set_phase learning first and then change the target");
+		if (phase === "complete") refuse("The course is complete; its target can no longer change");
+		if (phase === "setup") refuse("The course has not started yet; the learner sets the target before placement");
+		this.db.query("UPDATE workspaces SET target = ? WHERE id = ?").run(target, id);
 		this.touch(id);
 		this.emit(id);
 		return this.workspace(id) as WorkspaceSummary;

@@ -25,6 +25,8 @@ export const LEVEL_LABELS: Record<Level, string> = {
 	4: "can do independently",
 	5: "can teach it / handle edge cases",
 };
+/** The target levels a workspace can have: independent (4) or full mastery (5). */
+export type TargetLevel = 4 | 5;
 /** Default target level (5 when the learner asks for full mastery). */
 export const DEFAULT_TARGET: Level = 4;
 
@@ -444,6 +446,8 @@ export interface LearnStoreApi {
 	scratchDir(id: string): string;
 	createWorkspace(input: { name: string; goal?: string; target?: Level }): WorkspaceSummary;
 	updateWorkspace(id: string, patch: { name?: string; goal?: string; target?: Level }): WorkspaceSummary;
+	/** Change the target level (4 or 5) in the placement or learning phase; refused otherwise. */
+	setTarget(id: string, target: TargetLevel): WorkspaceSummary;
 	snapshot(id: string): WorkspaceSnapshot;
 	/** The ouroboros session last used for the workspace, to resume. */
 	lastSession(id: string): string | undefined;

@@ -237,6 +237,35 @@ test("a final exam through the tools moves the phase and completes the course", 
 	expect(s.store.workspace(s.id)?.phase).toBe("complete");
 });
 
+test("set_target changes the target and points to the final exam", async () => {
+	const s = setup();
+	expect((await s.call("set_target", { level: 4 })).text).toContain("not started");
+	await toLearning(s);
+	s.store.updateWorkspace(s.id, { target: 5 });
+	let r = await s.call("set_target", { level: 3 });
+	expect(r.isError).toBe(true);
+	r = await s.call("set_target", { level: 4 });
+	expect(r.isError).toBe(false);
+	expect(r.text).toContain("level 4");
+	expect(r.text).not.toContain("final exam can be shown");
+	expect(s.store.workspace(s.id)?.target).toBe(4);
+	expect((await s.call("workspace_status")).text).toContain("Target level: 4");
+	for (const sub of subs) {
+		for (const lvl of [2, 3, 4]) {
+			await s.call("record_attempt", { subskillId: sub.id, check: "recall", verdict: "correct" });
+			await s.call("record_attempt", { subskillId: sub.id, check: "review", verdict: "correct" });
+			expect((await s.call("set_level", { subskillId: sub.id, level: lvl, reason: "step" })).isError).toBe(false);
+		}
+	}
+	s.store.updateWorkspace(s.id, { target: 5 });
+	r = await s.call("set_target", { level: 4 });
+	expect(r.text).toContain("final exam can be shown now");
+	expect((await s.call("show_exam", exam("final", [qa("f1", ["vectors", "eigen"])]))).isError).toBe(false);
+	r = await s.call("set_target", { level: 5 });
+	expect(r.isError).toBe(true);
+	expect(r.text).toContain("final exam is out");
+});
+
 test("set_focus and misconception tools", async () => {
 	const s = setup();
 	await toLearning(s);

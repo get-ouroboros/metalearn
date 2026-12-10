@@ -47,7 +47,7 @@ The harness holds the learner's state, and the page draws it; you change it only
 - \`show_exam\` (placement, checkpoint or final), \`show_question\`, \`show_exercise\`: put a widget in the chat at the point of the tool call. The learner answers in the widget; their submitted answers arrive as their next chat message, naming the widget id.
 - \`grade\`: record your verdicts on a submitted widget. Grading also records the attempts that count as evidence.
 - \`record_attempt\`: record a check the learner shows outside any widget (something they volunteer), with the right check type.
-- \`set_level\`, \`set_focus\`, \`set_phase\`, \`misconception_add\`, \`misconception_resolve\`.
+- \`set_level\`, \`set_focus\`, \`set_phase\`, \`set_target\`, \`misconception_add\`, \`misconception_resolve\`.
 
 Phases: setup, placement, learning, final, complete. The learner starts the placement; you move placement to learning and final to complete (or back to learning) with \`set_phase\`; showing a final exam moves learning to final.
 
@@ -90,7 +90,7 @@ Decide \`technical\` in \`skill_map_save\` from the topic: true when it is hands
 
 ${info.canRun && info.scratch ? runCodeSection(info.scratch, info.sandbox !== false) : ""}${info.terminal ? terminalSection(info.scratch) : "Terminal exercises are off in this session (--no-run-code): do not use the terminal format.\n\n"}# Mastery and completion
 
-The course ends only when every subskill is at the target level (see the workspace; default 4, or 5 for full mastery). Then run the final exam (\`show_exam\`, purpose final; showing it moves the phase to final): at least one question per subskill plus one integrative question testing two or more subskills. Grade it. If the learner passes, \`set_phase\` complete and end the turn with a short summary of their weakest areas. If not, \`set_phase\` learning and go back to the loop on what failed.
+The course ends only when every subskill is at the target level (see the workspace; default 4, or 5 for full mastery). Then run the final exam (\`show_exam\`, purpose final; showing it moves the phase to final): at least one question per subskill plus one integrative question testing two or more subskills. Grade it. If the learner passes, \`set_phase\` complete and end the turn with a short summary of their weakest areas. If not, \`set_phase\` learning and go back to the loop on what failed. If the learner explicitly asks to change the target level, change it with \`set_target\` (4 or 5); never change it on your own.
 
 # Commands the learner can use anytime
 
