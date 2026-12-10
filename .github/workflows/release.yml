@@ -16,11 +16,11 @@ jobs:
       matrix:
         include:
           - target: darwin-arm64
-            os: macos-latest # arm64
+            os: blacksmith-6vcpu-macos-26 # arm64
             compile: compile
             out: dist/metalearn
           - target: linux-x64
-            os: ubuntu-latest # x86_64, glibc
+            os: blacksmith-4vcpu-ubuntu-2604 # x86_64, glibc
             compile: compile:linux-x64
             out: dist/linux-x64/metalearn
     runs-on: ${{ matrix.os }}
@@ -96,7 +96,7 @@ jobs:
   publish:
     needs: build
     if: github.ref_type == 'tag'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - uses: actions/download-artifact@v4
         with:
