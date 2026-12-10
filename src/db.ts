@@ -731,7 +731,11 @@ export class LearnStore implements LearnStoreApi {
 				refuse(`The tutor cannot move a workspace from ${from} to ${phase}`);
 			}
 		}
-		this.db.transaction(() => this.setPhaseRow(id, phase, by))();
+		this.db.transaction(() => {
+			// Back from final: a final exam still open is abandoned, so it no longer holds closed-book mode or takes answers.
+			if (from === "final" && phase === "learning") this.db.query("UPDATE widgets SET status = 'superseded' WHERE workspace_id = ? AND status = 'open'").run(id);
+			this.setPhaseRow(id, phase, by);
+		})();
 		this.emit(id);
 	}
 

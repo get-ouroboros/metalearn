@@ -220,6 +220,22 @@ test("final exam moves to final; complete needs the latest final graded; failed 
 	expect(store.attempts(id, { subskillId: "svd" }).filter((a) => a.check === "final")).toHaveLength(2);
 });
 
+test("going back from final supersedes an open final exam, so the target can change", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	for (const s of subs) for (const lvl of [2, 3, 4] as const) {
+		ask(store, id, "recall", s.id);
+		ask(store, id, "probe", s.id);
+		store.setLevel(id, s.id, lvl, "shown");
+	}
+	const w = store.showWidget(id, { payload: { kind: "exam", purpose: "final", title: "Final", questions: [q("f1", ["vectors", "eigen"]), q("f2", ["svd"])] } });
+	expect(store.widget(id, w.id)?.status).toBe("open");
+	expect(refusal(() => store.setTarget(id, 5))).toContain("final exam is out");
+	store.setPhase(id, "learning", "tutor");
+	expect(store.widget(id, w.id)?.status).toBe("superseded");
+	expect(store.setTarget(id, 5).target).toBe(5);
+});
+
 test("skill map: phases, validation, revisions keep levels and clear focus", () => {
 	const { store } = makeStore();
 	const id = store.createWorkspace({ name: "M" }).id;
