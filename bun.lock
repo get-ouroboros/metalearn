@@ -6,8 +6,8 @@
       "name": "metalearn",
       "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "^0.3.337",
-        "@get-ouroboros/ouroboros-server": "^4.6.0",
-        "@get-ouroboros/ouroboros-web": "^4.6.0",
+        "@get-ouroboros/ouroboros-server": "^4.10.0",
+        "@get-ouroboros/ouroboros-web": "^4.10.0",
         "zod": "^4.6.7",
       },
       "devDependencies": {
@@ -41,11 +41,11 @@
 
     "@babel/runtime": ["@babel/runtime@7.29.17", "", {}, "sha512-CvlZdpED5dsu21yK0DfpXksJWt1zeW09lY49hp7P9cA5Qedx/QkwEs1PfluSJjijH9i94oT9LmtgGWlPY8ISzw=="],
 
-    "@get-ouroboros/ouroboros-protocol": ["@get-ouroboros/ouroboros-protocol@4.6.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-protocol/4.6.0/3de649800ae2ea8fa37e6a2a7c46195ca6362ac6", {}, "sha512-NunFR9DJPibD2VqcVHRv6tS5PS7WnV7UvwqLcgkTVVgXiYyw2G2uFIxso4S3QdxWHof/goAgJgtGPJvY6/1eTw=="],
+    "@get-ouroboros/ouroboros-protocol": ["@get-ouroboros/ouroboros-protocol@4.10.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-protocol/4.10.0/416297fbbda539d7c59608161a48f525c9a8d86a", {}, "sha512-WlFJ5vYchTQZD03+mxwzy8jWEBo9VM4oa0pXMUU5X44r0nIt28eegR0cu1m5BLtpshYvbf/1H7lbAayOBCbHgQ=="],
 
-    "@get-ouroboros/ouroboros-server": ["@get-ouroboros/ouroboros-server@4.6.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-server/4.6.0/245b3d0ae72b929a6c23143b1b35145cbd65ed9e", { "dependencies": { "@anthropic-ai/claude-agent-sdk": "^0.3.334", "@get-ouroboros/ouroboros-protocol": "4.6.0", "uqr": "^0.1.3", "zod": "^4.6.7" } }, "sha512-PsqjTBen1Xa63l/l0oGCgwxLbGmZCb+oH+6qUeRSdUgTrKafIgKnrYzV/yNSSbs8J1GpNVF8LGSVa0qKmtzdig=="],
+    "@get-ouroboros/ouroboros-server": ["@get-ouroboros/ouroboros-server@4.10.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-server/4.10.0/da2eb84af40b7aa29d76625d5d040445931a4dc8", { "dependencies": { "@anthropic-ai/claude-agent-sdk": "^0.3.334", "@get-ouroboros/ouroboros-protocol": "4.10.0", "uqr": "^0.1.3", "zod": "^4.6.7" } }, "sha512-a719Eu14xvhPriB8TKdZPv1rmMokaiNf6Osbf0c5zUNPqIqGWw2EsICFdv16jdwo3BNkHtfole/nL15hDzQtIw=="],
 
-    "@get-ouroboros/ouroboros-web": ["@get-ouroboros/ouroboros-web@4.6.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-web/4.6.0/bb41b054022916c03c6431c2bca1a0462e1b7d65", { "dependencies": { "@get-ouroboros/ouroboros-protocol": "4.6.0", "@xterm/addon-fit": "^0.11.0", "@xterm/xterm": "^6.0.0", "markdown-it": "^15.0.3", "uqr": "^0.1.3" } }, "sha512-KWgFaDDEIlZfG5bp2SzOWZdBn6Fcq2IujjevHZN6AQFDtI7sqWu9J4gzhihDQ7d1CCJaRJs3FQgd9uCSfBh51A=="],
+    "@get-ouroboros/ouroboros-web": ["@get-ouroboros/ouroboros-web@4.10.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-web/4.10.0/03488688bf362f70c759ea885c1a5bce7eea1cd5", { "dependencies": { "@get-ouroboros/ouroboros-protocol": "4.10.0", "@xterm/addon-fit": "^0.11.0", "@xterm/xterm": "^6.0.0", "markdown-it": "^15.0.3", "uqr": "^0.1.3" } }, "sha512-lBduVDMZigu/eGAuAUTaC4pJ/COj14BuO1n3gDoSUoh72sYOyDFhxzBHhyX7TyULxZGW7CXhUN/cpYeMSUGvAw=="],
 
     "@hono/node-server": ["@hono/node-server@2.1.11", "", { "peerDependencies": { "hono": "^4 || ^5.0.0-0" } }, "sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog=="],
 
