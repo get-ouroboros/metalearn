@@ -125,6 +125,10 @@ test("a question with parts is answered only when every part is written, and unf
 	const qs = [parts, q({ id: "t" })];
 	expect(answerProgress(qs, { p: JSON.stringify(["90", ""]), t: "x" })).toMatchObject({ answered: 1, total: 2, unfinished: 1 });
 	expect(progressText("exam", qs, { p: JSON.stringify(["90", ""]), t: "x" })).toBe("1 of 2 answered, 1 unfinished");
+	// A single question with parts counts its parts.
+	expect(progressText("question", [parts], { p: "" })).toBe("Answer every part to submit.");
+	expect(progressText("question", [parts], { p: JSON.stringify(["", "yes"]) })).toBe("1 of 2 parts answered");
+	expect(progressText("question", [parts], { p: JSON.stringify(["90", "yes"]) })).toBe("");
 	expect(answerProgress(qs, { p: "junk", t: "" })).toMatchObject({ answered: 0, unfinished: 0 });
 	// A partial answer is still sent, normalised; junk and all-blank drafts go as "".
 	expect(buildAnswers(qs, { p: JSON.stringify(["90", ""]), t: "" })).toEqual({ p: JSON.stringify(["90", ""]), t: "" });
@@ -343,6 +347,7 @@ test("blankMessage names what to do per format", () => {
 	expect(blankMessage(matchQ)).toBe("Place every item first.");
 	expect(blankMessage(orderQ)).toBe("Drag the items into order first.");
 	expect(blankMessage(q({ id: "t" }))).toBe("Write your answer first.");
+	expect(blankMessage(q({ id: "p", parts: ["a?", "b?"] }))).toBe("Answer every part first.");
 });
 
 test("buildAnswers sends partial match and order answers, and counts them as unfinished", () => {

@@ -139,18 +139,23 @@ export function answerProgress(questions: readonly QuestionSpec[], answers: Answ
 /** "3 of 8 answered". */
 const progressLine = (answered: number, total: number) => `${answered} of ${total} answered`;
 
-/** The status line under a widget: an exam's "3 of 5 answered" (", 1 unfinished"); a single question's placement hint, or "" once answered. */
+/** The status line under a widget: an exam's "3 of 5 answered" (", 1 unfinished"); a single question's placement hint
+ *  or parts count ("1 of 2 parts answered"), or "" once answered. */
 export function progressText(kind: Widget["payload"]["kind"], questions: readonly QuestionSpec[], values: Answers): string {
 	const { answered, total, unfinished } = answerProgress(questions, values);
 	if (kind === "exam") return unfinished ? `${progressLine(answered, total)}, ${unfinished} unfinished` : progressLine(answered, total);
 	const q = questions[0]!;
 	if (answered) return "";
+	if (q.parts?.length) {
+		const filled = values[answerKey(q)] === DONT_KNOW ? 0 : filledParts(q.parts, values[answerKey(q)]);
+		return filled ? `${filled} of ${q.parts.length} parts answered` : "Answer every part to submit.";
+	}
 	return q.format === "match" || q.format === "order" ? placementHint(q, values[answerKey(q)]) : "Write your answer to submit.";
 }
 
 /** What to tell the learner who submits a single question that is still blank. */
-export const blankMessage = (q: Pick<QuestionSpec, "format">) =>
-	q.format === "match" ? "Place every item first." : q.format === "order" ? "Drag the items into order first." : "Write your answer first.";
+export const blankMessage = (q: Pick<QuestionSpec, "format"> & Partial<Pick<QuestionSpec, "parts">>) =>
+	q.parts?.length ? "Answer every part first." : q.format === "match" ? "Place every item first." : q.format === "order" ? "Drag the items into order first." : "Write your answer first.";
 
 /**
  * The answers to send: every question's key. "I don't know" stays as it is; a match or order answer is always re-encoded
