@@ -275,6 +275,24 @@ test("resumeSession: a workspace session and a lobby session come back with thei
 	expect(() => resumeSession(deps, sessions, "w1")).toThrow("already open");
 });
 
+test("a /rename survives a resume and a /clear", async () => {
+	const first = setup();
+	const ws = first.store.createWorkspace({ name: "A" });
+	const w = first.sessions.add("w1", undefined, first.store.dirOf(ws.id));
+	await w.session.chat(TUTOR, "teach me");
+	w.session.rename("Eigenvalues");
+	first.deps.stores.flushHistory();
+
+	const deps: SessionDeps = { ...first.deps, stores: new SessionStores() };
+	const sessions = createSessionManager(deps);
+	closers.push(() => sessions.closeAll());
+	resumeSession(deps, sessions, "w1");
+	const a = sessions.get("w1").session;
+	expect(a.title).toBe("Eigenvalues");
+	await a.reset(TUTOR);
+	expect(a.title).toBe("Eigenvalues");
+});
+
 test("/yolo is saved with the session, reaches its tutor, and comes back on resume; a fork does not inherit it", async () => {
 	const first = setup();
 	const ws = first.store.createWorkspace({ name: "A" });

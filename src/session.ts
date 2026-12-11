@@ -179,7 +179,7 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 		restore: resume?.restore && { ...resume.restore, events: redactHistory(resume.restore.events) },
 		peers,
 	});
-	const savedHistory = () => ({ title: session.title, lastTask: session.lastTask, events: session.history() });
+	const savedHistory = () => session.transcript();
 	session.subscribe((e) => {
 		if (e.type === "state")
 			save(deps, () => {
