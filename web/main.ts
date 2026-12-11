@@ -8,7 +8,7 @@
 import "@get-ouroboros/ouroboros-web/src/main.ts";
 // After upstream's stylesheet, so the teal accent wins the cascade.
 import "./brand.css";
-import { setAgentGrouping } from "@get-ouroboros/ouroboros-web/src/extend.ts";
+import { setAgentGrouping, setSessionGroupLabel } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import { initState } from "./state.ts";
 import { initWidgets } from "./widgets.ts";
 import { initWorkspace } from "./workspace.ts";
@@ -22,3 +22,6 @@ initWorkspace();
 initWidgets();
 // One role, the tutor, and it rarely spawns subagents: leave upstream's grouping by type.
 setAgentGrouping((sub) => sub.type);
+// No folder workspaces (the server sends no root), so every chat is in one sidebar group: the lobby and each
+// learning workspace's chats, which run in different folders. Name the group for that, not "Current directory".
+setSessionGroupLabel("Chats");

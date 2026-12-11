@@ -217,8 +217,8 @@ export function sessionBuilder(deps: SessionDeps, sessions: () => SessionManager
 	};
 }
 
-/** The process's session manager. It has no workspace root, so the page shows no folder groups or "Open folder…"
- *  (/open only flashes an error; see HANDOFF.md): sessions go into a learning workspace's folder only through openWorkspace and resumeSession. */
+/** The process's session manager. It has no workspace root, so the page shows no folder groups, "Open folder…" or
+ *  /open: sessions go into a learning workspace's folder only through openWorkspace and resumeSession. */
 export function createSessionManager(deps: SessionDeps): SessionManager {
 	const sessions: SessionManager = new SessionManager(sessionBuilder(deps, () => sessions), newSessionId);
 	sessions.subscribe((e) => {

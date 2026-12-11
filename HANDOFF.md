@@ -1,14 +1,14 @@
 # Handoff: what the ouroboros packages still need for clean reuse
 
-metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouroboros-web` **4.11.0**. This lists only what needs a change in the upstream ouroboros packages.
+metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouroboros-web` **4.12.0**. This lists only what needs a change in the upstream ouroboros packages.
 
 ## Still open
 
-- Folder workspaces fully off without a root. metalearn doesn't use upstream's folder workspaces: `createSessionManager` (`src/session.ts`) builds the `SessionManager` with no root, so the server sends none and the sidebar hides "Open folder…" and its per-folder groups. Two things still show, and the extension points can't hide them cleanly:
-  - The composer still lists `/open` (`panes.ts`'s command list is fixed). Without a root it only flashes "The server has no workspace folder." metalearn leaves it in place for now.
-  - The single group's heading reads "Current directory" (`sidebar.ts`), but metalearn's sessions run in many folders (the lobby plus each learning workspace's), so the label is wrong. metalearn leaves it in place for now.
+None at the moment.
 
-  Upstream change: when the server sends no root, leave `/open` out of the composer's commands, and either drop the lone group's heading or let an app set its label (e.g. a `setSessionGroupLabel` in `extend.ts`).
+## Resolved in 4.12.0
+
+- Folder workspaces fully off without a root. `createSessionManager` (`src/session.ts`) builds the `SessionManager` with no root, so the sidebar shows no per-folder groups or "Open folder…". The composer now leaves `/open` out when the server sends no root, so metalearn needs nothing for it. `web/main.ts` calls the new `setSessionGroupLabel("Chats")` from `extend.ts`, so the sidebar's single group (the lobby and every learning workspace's chats) is no longer headed "Current directory".
 
 ## Resolved in 4.11.0
 
