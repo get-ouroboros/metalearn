@@ -83,7 +83,7 @@ const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: fal
 
 const NEXT_BY_PHASE = {
 	setup: "The learner is adding references and has not started yet. Nothing for you to do until they start the placement quiz.",
-	placement: "Read the references, save the skill map (skill_map_save), then show a placement exam (show_exam purpose placement) covering every subskill. When it is graded, set the starting levels (set_level, at most 4) and move on with set_phase learning. Do not teach yet.",
+	placement: "Read the references, save the skill map (skill_map_save), then show a placement exam (show_exam purpose placement) covering every subskill. When it is graded, set the starting levels (set_level, at most 4) and move on with set_phase learning, then show the first question or exercise (show_question or show_exercise) in the same turn, with where the learner stands at the top of its intro. Do not teach before the placement exam is graded.",
 	learning: "Teach Socratically, one subskill at a time (set_focus), checking with questions and exercises and recording evidence. Raise a level only with set_level once the evidence is there. When every subskill is at the target, show a final exam.",
 	final: "The final exam is out. Grade it; if it is passed call set_phase complete, otherwise set_phase learning and lower the levels of what was missed.",
 	complete: "The course is complete. Answer questions and review if the learner asks.",
@@ -410,7 +410,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 				const lines = [`Graded widget ${w.id}: ${Object.entries(counts).map(([v, n]) => `${n} ${v}`).join(", ")}. Recorded one attempt per question per subskill it tests.`];
 				const ev = evidenceNote(store, workspaceId, [...tested.values()].flat());
 				if (ev && phase !== "placement") lines.push("", "Evidence now standing toward the next level:", ev);
-				if (phase === "placement" && p.kind === "exam") lines.push("", "Now set the starting level of each subskill with set_level (at most 4), then set_phase learning.");
+				if (phase === "placement" && p.kind === "exam") lines.push("", "Now set the starting level of each subskill with set_level (at most 4), set_focus, then set_phase learning. Then, in this same turn, show the first question or exercise on the focus subskill (show_question or show_exercise): open its intro with a few sentences on where the learner stands (prose before the call never reaches them). Do not end the turn on a summary.");
 				else if (p.kind === "exam" && p.purpose === "final") lines.push("", GRADED_FINAL);
 				else lines.push("", GRADED_NEXT);
 				return ok(lines.join("\n"));
@@ -462,8 +462,18 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 			"Move the course on. learning: from placement, once the skill map is saved and the placement exam graded (or back from final after a failed final exam). complete: from final, once the latest final exam is graded and passed. Showing a final exam moves the course to final by itself. Refused with the reason otherwise.",
 			{ phase: z.enum(["learning", "complete"]).describe("learning or complete.") },
 			guarded(({ phase }) => {
+				const from = store.workspace(workspaceId)?.phase;
 				store.setPhase(workspaceId, phase, "tutor");
-				return ok(`The phase is now ${phase}.`);
+				let text = `The phase is now ${phase}.`;
+				if (from === "placement") {
+					const map = store.skillMap(workspaceId);
+					const target = store.workspace(workspaceId)?.target ?? 4;
+					text +=
+						map && map.subskills.every((x) => x.level >= target)
+							? " Every subskill is already at or above the target, so show the final exam (show_exam purpose final) now, in this turn, opening its instructions with where the learner stands."
+							: " Show the first question or exercise (show_question or show_exercise) on the focus subskill now, in this turn, with where the learner stands at the top of its intro.";
+				}
+				return ok(text);
 			}),
 			{ annotations: { title: "Set the phase", ...WRITE } },
 		),

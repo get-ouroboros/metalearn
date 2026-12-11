@@ -92,6 +92,10 @@ test("the prompts carry the method", () => {
 	// Prose followed by a tool call never reaches the learner, so explanations go in a widget's intro.
 	expect(p).toContain("is hidden from them");
 	expect(p).toContain("goes in the `intro` of the widget you show next");
+	// After grading the placement, the tutor starts teaching in the same turn, the standing at the top of the first widget.
+	expect(p).toContain("in the same turn, start the learning loop right away: show the first question or exercise");
+	expect(p).toContain("open the widget's `intro` with a few sentences on where they stand");
+	expect(p).not.toContain("end the turn by saying in a few sentences where the learner stands");
 	expect(PLACEMENT_REQUEST).toContain("In the exam's `instructions`");
 	expect(PLACEMENT_REQUEST).toContain("skill_map_save");
 	expect(PLACEMENT_REQUEST).toContain("show_exam");

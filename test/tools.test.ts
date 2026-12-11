@@ -48,9 +48,12 @@ async function toLearning(s: ReturnType<typeof setup>) {
 	const g = await s.call("grade", { widgetId: wid, grades: ["q1", "q2", "q3"].map((questionId) => ({ questionId, verdict: "partial", feedback: "close" })), summary: "ok" });
 	expect(g.isError).toBe(false);
 	expect(g.text).toContain("set_phase learning");
+	expect(g.text).toContain("in this same turn, show the first question or exercise");
 	expect(g.text).not.toContain("`intro` of the next widget");
 	for (const sub of subs) expect((await s.call("set_level", { subskillId: sub.id, level: 1, reason: "placement" })).isError).toBe(false);
-	expect((await s.call("set_phase", { phase: "learning" })).isError).toBe(false);
+	const learning = await s.call("set_phase", { phase: "learning" });
+	expect(learning.isError).toBe(false);
+	expect(learning.text).toContain("Show the first question or exercise (show_question or show_exercise)");
 	return wid;
 }
 
@@ -235,6 +238,38 @@ test("a final exam through the tools moves the phase and completes the course", 
 	expect(graded.text).not.toContain("next widget");
 	expect((await s.call("set_phase", { phase: "complete" })).isError).toBe(false);
 	expect(s.store.workspace(s.id)?.phase).toBe("complete");
+});
+
+test("set_phase learning from placement points to the final exam when placement already reached the target", async () => {
+	const s = setup();
+	s.store.setPhase(s.id, "placement", "learner");
+	expect((await s.call("skill_map_save", { topic: "LA", technical: false, subskills: subs })).isError).toBe(false);
+	expect((await s.call("show_exam", exam("placement", [qa("q1", ["vectors"]), qa("q2", ["eigen"]), qa("q3", ["eigen", "vectors"])]))).isError).toBe(false);
+	const wid = s.store.listWidgets(s.id)[0]?.id ?? 0;
+	s.store.submitWidget(s.id, wid, { q1: "a", q2: "b", q3: "c" });
+	expect((await s.call("grade", { widgetId: wid, grades: ["q1", "q2", "q3"].map((questionId) => ({ questionId, verdict: "correct", feedback: "yes" })) })).isError).toBe(false);
+	for (const sub of subs) expect((await s.call("set_level", { subskillId: sub.id, level: 4, reason: "aced placement" })).isError).toBe(false);
+	const r = await s.call("set_phase", { phase: "learning" });
+	expect(r.isError).toBe(false);
+	expect(r.text).toContain("show the final exam (show_exam purpose final)");
+	expect(r.text).not.toContain("first question or exercise");
+});
+
+test("set_phase learning back from a failed final exam adds no placement instruction", async () => {
+	const s = setup();
+	await toLearning(s);
+	for (const sub of subs) {
+		for (const lvl of [2, 3, 4]) {
+			await s.call("record_attempt", { subskillId: sub.id, check: "recall", verdict: "correct" });
+			await s.call("record_attempt", { subskillId: sub.id, check: "review", verdict: "correct" });
+			expect((await s.call("set_level", { subskillId: sub.id, level: lvl, reason: "step" })).isError).toBe(false);
+		}
+	}
+	expect((await s.call("show_exam", exam("final", [qa("f1", ["vectors", "eigen"])]))).isError).toBe(false);
+	const wid = s.store.listWidgets(s.id).at(-1)?.id ?? 0;
+	expect((await s.call("grade", { widgetId: wid, grades: [{ questionId: "f1", verdict: "incorrect", feedback: "no" }], summary: "failed" })).isError).toBe(false);
+	const r = await s.call("set_phase", { phase: "learning" });
+	expect(r).toMatchObject({ isError: false, text: "The phase is now learning." });
 });
 
 test("set_target changes the target and points to the final exam", async () => {
