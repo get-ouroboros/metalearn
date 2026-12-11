@@ -197,9 +197,9 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
  * the lobby). Replaces SessionManager.peerNote, whose wording is about coding agents editing and committing files.
  * Every session of a workspace has its name as title, so the peers are told apart by whether they are busy.
  */
-export function peerNote(sessions: Pick<SessionManager, "all" | "root">, id: string): string | undefined {
+export function peerNote(sessions: Pick<SessionManager, "all">, lobby: string, id: string): string | undefined {
 	const self = sessions.all().find((e) => e.id === id);
-	if (!self || self.session.cwd === sessions.root) return undefined;
+	if (!self || self.session.cwd === lobby) return undefined;
 	const peers = sessions.all().filter((e) => e.id !== id && e.session.cwd === self.session.cwd && (e.session.busy || e.session.title));
 	if (!peers.length) return undefined;
 	const busy = peers.filter((e) => e.session.busy).length;
@@ -213,13 +213,14 @@ export function peerNote(sessions: Pick<SessionManager, "all" | "root">, id: str
 export function sessionBuilder(deps: SessionDeps, sessions: () => SessionManager) {
 	return (id: string, _peers: () => string | undefined, cwd?: string, fork?: SessionFork) => {
 		const resume: ResumeState | undefined = fork && { sessionId: fork.resume[TUTOR], restore: fork.restore, role: fork.roles[TUTOR] };
-		return buildSession(deps, id, () => peerNote(sessions(), id), cwd, resume);
+		return buildSession(deps, id, () => peerNote(sessions(), deps.store.workspacesRoot, id), cwd, resume);
 	};
 }
 
-/** The process's session manager, rooted at the workspaces folder; `folders` are the existing workspaces' folders. */
-export function createSessionManager(deps: SessionDeps, folders: Iterable<string> = []): SessionManager {
-	const sessions: SessionManager = new SessionManager(sessionBuilder(deps, () => sessions), newSessionId, deps.store.workspacesRoot, folders);
+/** The process's session manager. It has no workspace root, so the page shows no folder groups or "Open folder…"
+ *  (/open only flashes an error; see HANDOFF.md): sessions go into a learning workspace's folder only through openWorkspace and resumeSession. */
+export function createSessionManager(deps: SessionDeps): SessionManager {
+	const sessions: SessionManager = new SessionManager(sessionBuilder(deps, () => sessions), newSessionId);
 	sessions.subscribe((e) => {
 		if (e.type === "removed") deps.stores.flushHistory(e.id);
 	});
@@ -247,12 +248,12 @@ export function closeSideChatsOnClosedBook(store: LearnStoreApi, sessions: Pick<
 	});
 }
 
-type Sessions = Pick<SessionManager, "all" | "add" | "create" | "root">;
+type Sessions = Pick<SessionManager, "all" | "add">;
 
 /** Re-adds saved session `id` under `dir` (undefined: the lobby) with its tutor's conversation and transcript restored. */
 function addSaved(deps: SessionDeps, sessions: Sessions, id: string, saved: SavedSession, dir: string | undefined): { sessionId: string } {
 	const resume: ResumeState = { sessionId: saved.roles[TUTOR]?.sessionId, costUsd: saved.roles[TUTOR]?.costUsd, restore: loadHistory(id, deps.sessionsDir), role: saved.roles[TUTOR], yolo: saved.yolo };
-	const entry = sessions.add(id, (sid, _peers, cwd) => buildSession(deps, sid, () => peerNote(sessions, sid), cwd, resume), dir);
+	const entry = sessions.add(id, (sid, _peers, cwd) => buildSession(deps, sid, () => peerNote(sessions, deps.store.workspacesRoot, sid), cwd, resume), dir);
 	return { sessionId: entry.id };
 }
 
@@ -290,5 +291,5 @@ export function openWorkspace(deps: SessionDeps, sessions: Sessions, workspaceId
 			deps.onNotice?.(`could not resume the saved session of ${workspaceId}: ${(e as Error).message}`);
 		}
 	}
-	return { sessionId: sessions.create(dir).id };
+	return { sessionId: sessions.add(newSessionId(), undefined, dir).id };
 }

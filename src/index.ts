@@ -147,12 +147,7 @@ const wakeLock = new WakeLock(settings.get());
 settings.subscribe((s) => wakeLock.setSettings(s));
 process.on("exit", () => wakeLock.dispose());
 
-// The folders of the existing workspaces are listed first in the page's folder picker.
-const workspaces = store.listWorkspaces();
-const sessions = createSessionManager(
-	deps,
-	workspaces.map((w) => store.dirOf(w.id)),
-);
+const sessions = createSessionManager(deps);
 sessions.subscribe(() => {
 	// Busy while any session is.
 	wakeLock.setBusy(sessions.busy);
@@ -170,8 +165,11 @@ for (const id of restartInfo.sessions ?? []) {
 		printWarning(`could not resume session ${id}: ${(e as Error).message}`);
 	}
 }
-if (!resumed && workspaces[0]) openWorkspace(deps, sessions, workspaces[0].id);
-else if (!resumed) sessions.add(newSessionId());
+if (!resumed) {
+	const latest = store.listWorkspaces()[0];
+	if (latest) openWorkspace(deps, sessions, latest.id);
+	else sessions.add(newSessionId());
+}
 
 const flushHistory = () => stores.flushHistory();
 const printResumeHint = () => {

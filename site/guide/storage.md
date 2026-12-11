@@ -10,7 +10,7 @@
   sessions/                      saved ouroboros sessions (the conversation and transcript, for resuming)
 ```
 
-Sessions run in their workspace's folder, so the sessions sidebar groups them by workspace. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) only shows the card for creating or opening a workspace.
+Sessions run in their workspace's folder; the sidebar lists them all together, titled with their workspace's name. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) only shows the card for creating or opening a workspace.
 
 ## Privacy
 

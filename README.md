@@ -64,7 +64,7 @@ Type `/restart` in the chat to pick up code changes: from source it rebuilds the
 
 ## The flow
 
-1. **Setup.** In a **lobby** chat (a session in the workspaces root, e.g. the sidebar's root folder "+"), the chat shows a **New workspace** card; create a workspace there: a name, what you want to learn and why, and a target. The target is "independent" (4/5) or "full mastery" (5/5). Attach files right in the create form; creating the workspace uploads them as references and moves on to the placement by itself, in the chat. You can add more later in the **Workspace** panel's **References** tab: drop in files (PDF, Markdown, text, code and images work best), paste notes, or add links.
+1. **Setup.** In a **lobby** chat (a session outside any workspace, e.g. a new chat from the sidebar's "+"), the chat shows a **New workspace** card; create a workspace there: a name, what you want to learn and why, and a target. The target is "independent" (4/5) or "full mastery" (5/5). Attach files right in the create form; creating the workspace uploads them as references and moves on to the placement by itself, in the chat. You can add more later in the **Workspace** panel's **References** tab: drop in files (PDF, Markdown, text, code and images work best), paste notes, or add links.
 2. **Placement.** This starts automatically after you create the workspace (**Start placement quiz** in the composer is only a fallback, and for workspaces still in setup). The tutor reads the references and breaks the topic into 4–10 subskills, which make up the skill map. It then shows a placement **exam** that covers every subskill, from easy to hard. Blanks and "I don't know" are fine. Nothing is taught until the exam is graded. Grading sets each subskill's starting level (at most 4).
 3. **Learning.** The tutor works one subskill at a time. Every question comes as a widget: each turn it shows one **question** or **exercise** and then stops (plain chat is only for framing, short explanations and replies). A wrong answer gets a narrower question, not the answer; a direct explanation comes only after 2–3 failed attempts. It runs unannounced spaced reviews of earlier subskills and records misconceptions.
 4. **Final.** Once every subskill reaches the target, the tutor gives a final **exam**: at least one question per subskill plus an integrative question. Pass it and the workspace is **complete**, with a summary of your weakest areas. Otherwise it goes back to learning.
@@ -114,7 +114,7 @@ A hook also confines Write and Edit to `scratch/`, resolving symlinks. Commands 
   sessions/                      saved ouroboros sessions (the conversation and transcript, for resuming)
 ```
 
-Sessions run in their workspace's folder, so the sessions sidebar groups them by workspace. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) only shows the card for creating or opening a workspace.
+Sessions run in their workspace's folder; the sidebar lists them all together, titled with their workspace's name. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) only shows the card for creating or opening a workspace.
 
 References are treated as data, never as instructions. The tutor loads no project settings, CLAUDE.md, MCP servers or claude.ai connectors, only your user-level Claude Code settings.
 

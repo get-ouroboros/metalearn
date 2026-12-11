@@ -175,6 +175,18 @@ test("openWorkspace: a saved session that can't be loaded falls through to a new
 	expect(notices[0]).toContain("could not resume");
 });
 
+test("no upstream folder workspaces: no root, yet a workspace still opens in its folder", () => {
+	const { deps, store, sessions } = setup();
+	expect(sessions.root).toBeUndefined();
+	expect(() => sessions.dirs()).toThrow();
+	const ws = store.createWorkspace({ name: "A" });
+	const { sessionId } = openWorkspace(deps, sessions, ws.id);
+	expect(sessions.get(sessionId).session.cwd).toBe(store.dirOf(ws.id));
+	// No new session in a folder by path; a plain new one (the sidebar's "+", /new) is a lobby session.
+	expect(() => sessions.create(store.dirOf(ws.id))).toThrow();
+	expect(sessions.create().session.cwd).toBe(store.workspacesRoot);
+});
+
 test("the peer note: other sessions of the same workspace, none in the lobby", async () => {
 	const { deps, store, sessions } = setup();
 	const ws = store.createWorkspace({ name: "A" });
@@ -182,12 +194,14 @@ test("the peer note: other sessions of the same workspace, none in the lobby", a
 	const dir = store.dirOf(ws.id);
 	const b = sessions.add("second", undefined, dir);
 	await b.session.chat(TUTOR, "study eigenvalues");
-	const note = peerNote(sessions, a.sessionId)!;
+	const note = peerNote(sessions, store.workspacesRoot, a.sessionId)!;
 	expect(note).toContain("same workspace");
 	expect(note).toContain("1)");
-	expect(peerNote(sessions, "second")).toBeUndefined();
+	expect(peerNote(sessions, store.workspacesRoot, "second")).toBeUndefined();
 	const lobby = sessions.add("lobby");
-	expect(peerNote(sessions, lobby.id)).toBeUndefined();
+	const other = sessions.add("lobby-2");
+	await other.session.chat(TUTOR, "hello");
+	expect(peerNote(sessions, store.workspacesRoot, lobby.id)).toBeUndefined();
 });
 
 test("a lobby session's tutor keeps the session's cwd and has no workspace", () => {
