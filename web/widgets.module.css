@@ -170,6 +170,12 @@ fieldset.question > legend + * { clear: both; }
 .dontKnow:has(input:disabled) { cursor: default; opacity: 0.6; }
 .input:disabled, .area:disabled { opacity: 0.6; }
 
+/* parts: one labelled input (or read-only answer) per sub-question */
+.parts { display: flex; flex-direction: column; gap: 14px; }
+.part { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.part .qhead, .single .part .qhead { display: flex; gap: 8px; }
+.partTag { flex: none; font-weight: 600; color: var(--muted); font: 600 15px/1.6 var(--sans); }
+
 /* hint */
 .hint { margin-top: 14px; }
 .hint > summary { display: inline-flex; color: var(--text-soft); font-size: 13.5px; padding: 2px 0; border-radius: 4px; }

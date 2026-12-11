@@ -35,11 +35,14 @@ import {
 	decodeMatch,
 	decodeMulti,
 	decodeOrder,
+	decodeParts,
 	dragPlan,
 	draftKey,
 	encodeMatch,
 	encodeMulti,
 	encodeOrder,
+	encodeParts,
+	partLabel,
 	entryStatus,
 	historyStep,
 	isSubmitChord,
@@ -403,7 +406,7 @@ function autosize(area: HTMLTextAreaElement) {
 }
 
 /** What a text question holds when nothing is typed: the starter of code and long answers, else "". */
-const emptyValue = (q: QuestionSpec) => (q.starter && (q.format === "code" || q.format === "long_answer") ? q.starter : "");
+const emptyValue = (q: QuestionSpec) => (q.starter && !q.parts?.length && (q.format === "code" || q.format === "long_answer") ? q.starter : "");
 
 const BULB_ICON = { d: "M6 12h4M6.5 14h3M8 2a4 4 0 0 0-2 7.5V11h4V9.5A4 4 0 0 0 8 2z" };
 /** The questions ("<widget id>:<question id>") whose suggestions were revealed, kept across re-renders of the card. */
@@ -528,6 +531,54 @@ function plainTextInput(q: QuestionSpec, label: string, values: Answers, onChang
 	return wrap;
 }
 
+/**
+ * A question with `parts`: one input per part under the shared statement, each labelled (a), (b), ... The answer is
+ * encodeParts of every part's text. While "I don't know" is on the inputs are disabled and keep what they held.
+ */
+function partsInputs(q: QuestionSpec, legend: string, values: Answers, onChange: () => void, onEnter?: () => void): HTMLElement {
+	const key = answerKey(q);
+	const parts = q.parts ?? [];
+	const isShort = q.format === "short_answer";
+	const texts = decodeParts(values[key], parts.length);
+	const list = el("div", s.parts);
+	const areas: HTMLTextAreaElement[] = [];
+	parts.forEach((text, i) => {
+		const part = list.appendChild(el("div", s.part));
+		const head = part.appendChild(el("div", s.qhead));
+		const tag = head.appendChild(el("span", s.partTag, partLabel(i)));
+		tag.setAttribute("aria-hidden", "true");
+		head.append(markdown(s.prompt, text));
+		const area = part.appendChild(el("textarea", isShort ? s.input : s.area));
+		area.setAttribute("aria-label", `${legend}, part ${partLabel(i)}: your answer`);
+		area.rows = isShort ? 1 : 5;
+		area.value = texts[i]!;
+		area.addEventListener("input", () => {
+			texts[i] = area.value;
+			values[key] = encodeParts(texts);
+			onChange();
+			autosize(area);
+		});
+		if (texts[i]) queueMicrotask(() => autosize(area));
+		const last = i === parts.length - 1;
+		// Enter moves on to the next part; in the last part it sends a single question, and is a plain new line in an
+		// exam (no onEnter), like a one-part answer.
+		if (isShort && (!last || onEnter)) {
+			area.enterKeyHint = last ? "send" : "next";
+			area.addEventListener("keydown", (e) => {
+				if (e.key !== "Enter" || e.shiftKey || e.metaKey || e.ctrlKey || e.isComposing) return;
+				e.preventDefault();
+				if (e.altKey) {
+					area.setRangeText("\n", area.selectionStart, area.selectionEnd, "end");
+					area.dispatchEvent(new Event("input", { bubbles: true }));
+				} else if (!last) areas[i + 1]?.focus();
+				else onEnter!();
+			});
+		}
+		areas.push(area);
+	});
+	return list;
+}
+
 /** Adds the "I don't know" checkbox under a question's inputs; checking it answers DONT_KNOW and disables the inputs. */
 function addDontKnow(q: QuestionSpec, body: HTMLElement, values: Answers, onChange: () => void) {
 	const key = answerKey(q);
@@ -573,6 +624,7 @@ function questionInput(q: QuestionSpec, index: number, numbered: boolean, values
 		}
 	} else if (q.format === "match") body.append(matchInputs(q, `${uid}-q${index}`, values, onChange));
 	else if (q.format === "order") body.append(orderInputs(q, values, onChange));
+	else if (q.parts?.length) body.append(partsInputs(q, legendText(index, numbered), values, onChange, onEnter));
 	else body.append(textInput(q, `${legendText(index, numbered)}: your answer`, values, onChange, onEnter, `${widgetId}:${answerKey(q)}`));
 	addDontKnow(q, body, values, onChange);
 	set.append(body);
@@ -948,9 +1000,30 @@ function lock(entry: Entry) {
 
 // --- read-only widgets: submitted, graded, superseded ---
 
+/** A question's parts as a read-only list, (a), (b), ..., each with the learner's text under it when `texts` is given
+ *  ("Left blank" for an empty one). */
+function partsView(parts: readonly string[], texts?: readonly string[]): HTMLElement {
+	const list = el("div", s.parts);
+	parts.forEach((text, i) => {
+		const part = list.appendChild(el("div", s.part));
+		const head = part.appendChild(el("div", s.qhead));
+		head.append(el("span", s.partTag, partLabel(i)), markdown(s.prompt, text));
+		if (!texts) return;
+		const written = (texts[i] ?? "").trim() !== "";
+		part.append(written ? el("pre", s.answerText, texts[i]!) : el("p", `${s.answerText} ${s.blank}`, "Left blank"));
+	});
+	return list;
+}
+
 function answerView(q: QuestionSpec, value: string | undefined, note = false): HTMLElement {
 	const box = el("div", s.answer);
 	box.append(el("div", s.answerLabel, note ? "Your note to the tutor" : "Your answer"));
+	if (q.parts?.length) {
+		// The parts are the questions, so they show whatever the answer: each with its text, or all above "I don't know".
+		if (value === DONT_KNOW) box.append(partsView(q.parts), el("p", `${s.answerText} ${s.blank}`, "I don't know"));
+		else box.append(partsView(q.parts, decodeParts(value, q.parts.length)));
+		return box;
+	}
 	if (value === DONT_KNOW) {
 		box.append(el("p", `${s.answerText} ${s.blank}`, "I don't know"));
 		return box;
@@ -1049,6 +1122,7 @@ function renderReadOnly(w: Widget, status: Widget["status"]): HTMLElement {
 		const body = set.appendChild(el("div", numbered ? s.indent : undefined));
 		const grade = status === "graded" ? w.grades?.find((g) => g.questionId === answerKey(q)) : undefined;
 		if (status !== "superseded") body.append(responseView(q, w.answers?.[answerKey(q)], grade, terminal));
+		else if (q.parts?.length) body.append(partsView(q.parts));
 	});
 	if (status === "submitted") {
 		const wait = root.appendChild(el("div", s.waiting));

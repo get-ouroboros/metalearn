@@ -2,7 +2,7 @@
 // a session's cwd to a workspace, answer encoding and drafts, scoring, the mapping from tool calls to widgets and the
 // placement of a widget element in the transcript, and the formatting of the skill map and the reference list.
 
-import { choiceLetter, decodeMatch, decodeMulti, decodeOrder, encodeMatch, encodeMulti, encodeOrder } from "../src/answers.ts";
+import { choiceLetter, decodeMatch, decodeMulti, decodeOrder, decodeParts, encodeMatch, encodeMulti, encodeOrder, encodeParts, partLabel } from "../src/answers.ts";
 import {
 	type Answers,
 	DONT_KNOW,
@@ -72,7 +72,7 @@ export const isLobby = (cwd: string | undefined, root: string | undefined) => !!
 // --- widgets: questions, answers, drafts, scores ---
 
 // The answer wire format lives in src/answers.ts, shared with the server; the page imports it from here.
-export { choiceLetter, decodeMatch, decodeMulti, decodeOrder, encodeMatch, encodeMulti, encodeOrder };
+export { choiceLetter, decodeMatch, decodeMulti, decodeOrder, decodeParts, encodeMatch, encodeMulti, encodeOrder, encodeParts, partLabel };
 
 /** The questions a widget asks, in order. An exercise is one question keyed "answer". */
 export function widgetQuestions(w: Pick<Widget, "payload">): QuestionSpec[] {
@@ -85,6 +85,9 @@ export function widgetQuestions(w: Pick<Widget, "payload">): QuestionSpec[] {
 /** The key under which a widget's answer is stored: the question's id (an exercise's is "answer"). */
 export const answerKey = (q: QuestionSpec) => q.id;
 
+/** How many parts of a question with `parts` the value fills with non-blank text (0 for DONT_KNOW and junk). */
+const filledParts = (parts: readonly string[], value: string | undefined) => decodeParts(value, parts.length).filter((t) => t.trim() !== "").length;
+
 /** How many of a match or order question's items the value places (0 for other formats and for DONT_KNOW). */
 function placedCount(q: Pick<QuestionSpec, "format" | "items" | "choices">, value: string | undefined): number {
 	const n = q.items?.length ?? 0;
@@ -93,9 +96,13 @@ function placedCount(q: Pick<QuestionSpec, "format" | "items" | "choices">, valu
 	return 0;
 }
 
-/** Whether a match or order answer is begun but not complete: it is still sent, but counts as unfinished. */
-function isPartial(q: Pick<QuestionSpec, "format" | "items" | "choices">, value: string | undefined): boolean {
+/** Whether a match or order answer, or a question with parts, is begun but not complete: it is still sent, but counts as unfinished. */
+function isPartial(q: Pick<QuestionSpec, "format" | "items" | "choices" | "parts">, value: string | undefined): boolean {
 	if (value === undefined || value === DONT_KNOW) return false;
+	if (q.parts?.length) {
+		const filled = filledParts(q.parts, value);
+		return filled > 0 && filled < q.parts.length;
+	}
 	const placed = placedCount(q, value);
 	return placed > 0 && placed < (q.items?.length ?? 0);
 }
@@ -108,10 +115,11 @@ function placementHint(q: Pick<QuestionSpec, "format" | "items" | "choices">, va
 	return placed ? `${placed} of ${total} placed` : q.format === "order" ? "Drag the items into order to submit." : "Place every item to submit.";
 }
 
-/** Whether the learner has answered: a choice picked, every item placed, or text that differs from the starter and is not blank. */
-export function isAnswered(q: Pick<QuestionSpec, "format" | "starter"> & Partial<Pick<QuestionSpec, "items" | "choices">>, value: string | undefined): boolean {
+/** Whether the learner has answered: a choice picked, every item placed, every part written, or text that differs from the starter and is not blank. */
+export function isAnswered(q: Pick<QuestionSpec, "format" | "starter"> & Partial<Pick<QuestionSpec, "items" | "choices" | "parts">>, value: string | undefined): boolean {
 	if (value === undefined) return false;
 	if (value === DONT_KNOW) return true;
+	if (q.parts?.length) return filledParts(q.parts, value) === q.parts.length;
 	if (q.format === "multiple_choice" || q.format === "multi_select") return value.trim() !== "";
 	if (q.format === "match" || q.format === "order") {
 		const n = q.items?.length ?? 0;
@@ -157,6 +165,7 @@ export function buildAnswers(questions: readonly QuestionSpec[], values: Answers
 		if (v === DONT_KNOW) out[answerKey(q)] = v;
 		else if (q.format === "match") out[answerKey(q)] = encodeMatch(decodeMatch(v, n, q.choices?.length));
 		else if (q.format === "order") out[answerKey(q)] = encodeOrder(decodeOrder(v, n));
+		else if (q.parts?.length) out[answerKey(q)] = encodeParts(decodeParts(v, q.parts.length));
 		else out[answerKey(q)] = isAnswered(q, v) ? v : "";
 	}
 	return out;

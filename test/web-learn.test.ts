@@ -115,6 +115,23 @@ test("answerProgress and buildAnswers: blanks are listed and sent as empty strin
 	expect(buildAnswers(qs, values)).toEqual({ a: "yes", b: "", c: "" });
 });
 
+test("a question with parts is answered only when every part is written, and unfinished when some are", () => {
+	const parts = q({ id: "p", parts: ["Compute it.", "Is it acute?"] });
+	expect(isAnswered(parts, JSON.stringify(["90", "yes"]))).toBe(true);
+	expect(isAnswered(parts, JSON.stringify(["90", " "]))).toBe(false);
+	expect(isAnswered(parts, JSON.stringify(["", ""]))).toBe(false);
+	expect(isAnswered(parts, "junk")).toBe(false);
+	expect(isAnswered(parts, DONT_KNOW)).toBe(true);
+	const qs = [parts, q({ id: "t" })];
+	expect(answerProgress(qs, { p: JSON.stringify(["90", ""]), t: "x" })).toMatchObject({ answered: 1, total: 2, unfinished: 1 });
+	expect(progressText("exam", qs, { p: JSON.stringify(["90", ""]), t: "x" })).toBe("1 of 2 answered, 1 unfinished");
+	expect(answerProgress(qs, { p: "junk", t: "" })).toMatchObject({ answered: 0, unfinished: 0 });
+	// A partial answer is still sent, normalised; junk and all-blank drafts go as "".
+	expect(buildAnswers(qs, { p: JSON.stringify(["90", ""]), t: "" })).toEqual({ p: JSON.stringify(["90", ""]), t: "" });
+	expect(buildAnswers(qs, { p: "junk", t: "" })).toEqual({ p: "", t: "" });
+	expect(buildAnswers(qs, { p: JSON.stringify(["", ""]), t: "" })).toEqual({ p: "", t: "" });
+});
+
 test("drafts: key per workspace and widget; malformed data is dropped; other questions pruned", () => {
 	expect(draftKey("algebra", 7)).not.toBe(draftKey("algebra", 8));
 	expect(draftKey("a", 7)).not.toBe(draftKey("b", 7));
