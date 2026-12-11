@@ -103,12 +103,13 @@ const quoteAll = (questions: string[], max = 120) => questions.map((q) => `"${q.
 export function singleQuestionProblem(prompt: string): string | undefined {
 	const asked = plainQuestions(prompt);
 	if (asked.length < 2) return undefined;
-	return `One question per widget: this prompt asks ${asked.length} questions (${quoteAll(asked, 80)}). Show only the first now and ask the others in later turns, one widget each.`;
+	return `One question per widget: this prompt asks ${asked.length} questions (${quoteAll(asked, 80)}). Show only the first now and ask the others in later turns, one widget each; or, when they are steps on one shared setup that each need a short written answer (compute this, then say that), make it a short_answer or long_answer with \`parts\`, one question per part and the shared setup in \`prompt\`.`;
 }
 
-/** Why show_exam refuses the question `id`: its prompt (or one of its parts) asks two or more questions. undefined when
- *  fine. A question that needs several answers carries them as `parts`, one question each, with the shared setup in the prompt. */
-export function examQuestionProblem(id: string, format: AnswerFormat, prompt: string, parts?: string[]): string | undefined {
+/** Why show_exam refuses the question `id`, and show_question one with parts: its prompt (or one of its parts) asks two
+ *  or more questions. undefined when fine. A question that needs several answers carries them as `parts`, one question
+ *  each, with the shared setup in the prompt. */
+export function multiQuestionProblem(id: string, format: AnswerFormat, prompt: string, parts?: string[]): string | undefined {
 	if (!parts?.length) {
 		const asked = plainQuestions(prompt);
 		if (asked.length < 2) return undefined;

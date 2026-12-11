@@ -632,7 +632,7 @@ test("suggestions are accepted only on an open-book probe short or long answer, 
 	expect(refusal(() => store.showWidget(id, exam("checkpoint", [q("a", ["eigen"], { suggestions: two }), q("b", ["eigen"])])))).toContain("not an exam");
 });
 
-test("parts are accepted only on a short or long answer in an exam, 2 to 6, non-empty, without suggestions", () => {
+test("parts are accepted only on a short or long answer, 2 to 6, non-empty, without suggestions or a starter", () => {
 	const { store } = makeStore();
 	const id = toLearning(store);
 	const two = ["Compute the dot product.", "Is the angle under 90 degrees?"];
@@ -646,8 +646,9 @@ test("parts are accepted only on a short or long answer in an exam, 2 to 6, non-
 	expect(refusal(() => withParts({ format: "code", parts: two }))).toContain("only short_answer and long_answer");
 	expect(refusal(() => withParts({ parts: two, suggestions: ["x", "y"] }))).toContain("both parts and suggestions");
 	expect(refusal(() => withParts({ format: "long_answer", parts: two, starter: "Let..." }))).toContain("both parts and a starter");
+	// A question widget takes parts too.
 	const single = { kind: "question" as const, check: "probe" as const, question: q("h", ["vectors"], { parts: two }) };
-	expect(refusal(() => store.showWidget(id, { payload: single }))).toContain("only an exam question takes them");
+	expect(store.showWidget(id, { payload: single }).payload).toMatchObject({ question: { parts: two } });
 });
 
 test("a parts answer must be a JSON array with one string per part, empty or the don't-know value", () => {

@@ -185,7 +185,7 @@ export const MAX_ITEMS = 10;
 export const SUGGESTION_FORMATS: readonly AnswerFormat[] = ["short_answer", "long_answer"];
 export const MIN_SUGGESTIONS = 2;
 export const MAX_SUGGESTIONS = 5;
-/** Formats that may take `parts` (exam questions only), and how many. */
+/** Formats that may take `parts` (exam and question widgets), and how many. */
 export const PART_FORMATS: readonly AnswerFormat[] = ["short_answer", "long_answer"];
 export const MIN_PARTS = 2;
 export const MAX_PARTS = 6;
@@ -208,7 +208,7 @@ export interface QuestionSpec {
 	 *  memory hook, a mnemonic, an analogy, an example): 2..5 ready-made answers the page offers behind a "Suggest
 	 *  options" button, for a learner who cannot come up with one. Picking one fills the answer box, still editable. */
 	suggestions?: string[];
-	/** short_answer / long_answer in an exam, for a question that needs several separate answers ("compute the dot
+	/** short_answer / long_answer (exam or question widget), for a question that needs several separate answers ("compute the dot
 	 *  product; is the angle under 90°?"): the 2..6 sub-questions, markdown, each with its own answer box. `prompt` is
 	 *  then the shared statement (the setup), and the page labels the parts (a), (b), ... The answer is encodeParts' JSON
 	 *  array, one text per part (see Answers). */

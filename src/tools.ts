@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { answerLines, choiceLetter, decodeParts, partLabel } from "./answers.ts";
 import { terminalLogLines } from "./prompts.ts";
-import { examQuestionProblem, singleQuestionProblem } from "./question-guard.ts";
+import { multiQuestionProblem, singleQuestionProblem } from "./question-guard.ts";
 import {
 	ANSWER_FORMATS,
 	type Attempt,
@@ -166,7 +166,7 @@ function widgetText(w: Widget, key?: Record<string, string>): string {
 		for (const q of p.questions) section(q.id, q.prompt, [...(q.parts?.map((t, i) => `${partLabel(i)} ${t}`) ?? []), `Format: ${q.format}; tests: ${q.subskillIds.join(", ")}${q.difficulty ? `; difficulty ${q.difficulty}` : ""}`, ...choiceLines(q)]);
 	} else if (p.kind === "question") {
 		if (p.intro) lines.push("", `Intro: ${p.intro}`);
-		section(p.question.id, p.question.prompt, [`Format: ${p.question.format}; tests: ${p.question.subskillIds.join(", ")}`, ...choiceLines(p.question), ...suggestionLines(p.question)]);
+		section(p.question.id, p.question.prompt, [...(p.question.parts?.map((t, i) => `${partLabel(i)} ${t}`) ?? []), `Format: ${p.question.format}; tests: ${p.question.subskillIds.join(", ")}`, ...choiceLines(p.question), ...suggestionLines(p.question)]);
 	} else {
 		if (p.intro) lines.push("", `Intro: ${p.intro}`);
 		const log = p.format === "terminal" ? terminalLogLines(w.terminal ?? []) : [];
@@ -344,7 +344,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 			},
 			guarded((a, extra) => {
 				for (const q of a.questions) {
-					const problem = examQuestionProblem(q.id, q.format, q.prompt, q.parts);
+					const problem = multiQuestionProblem(q.id, q.format, q.prompt, q.parts);
 					if (problem) return fail(problem);
 				}
 				const key: Record<string, string> = {};
@@ -355,10 +355,11 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 		),
 		tool(
 			"show_question",
-			"Show one question widget in the chat (learning phase; also the final phase, for a follow-up). Use it for a Socratic check: one question at a time, then end your turn. Every question for the learner goes in a widget. Put any explanation, worked example, table or memory hook in `intro`, not in chat prose. Pick the format that fits: match to classify items into categories, order for a sequence, multiple_choice or multi_select sparingly, short_answer, long_answer or code. Name the subskills it tests and what kind of check it is: probe (prompted, right after teaching), recall (unprompted), review (spaced re-test of an earlier subskill), edge_case, teach_back or devils_advocate. Only unprompted checks (recall, review) count toward raising a level the way the rules require. Set closed_book for an unprompted check: the learner then cannot look back at the conversation while it is open. A prompt that asks two or more questions is refused. For a probe that asks the learner to make something of their own (a memory hook, mnemonic, analogy, example), give 2 to 5 suggestions they can pick from if stuck; never on a question that tests knowledge. The learner's answer comes back as the next message.",
-			{ check: nonExamCheck, question: z.object({ ...questionShape, suggestions: suggestionsField, answer_key: answerKeyField }).describe("The question."), closed_book: closedBookField, intro: introField },
+			"Show one question widget in the chat (learning phase; also the final phase, for a follow-up). Use it for a Socratic check: one question at a time, then end your turn. Every question for the learner goes in a widget. Put any explanation, worked example, table or memory hook in `intro`, not in chat prose. Pick the format that fits: match to classify items into categories, order for a sequence, multiple_choice or multi_select sparingly, short_answer, long_answer or code. Name the subskills it tests and what kind of check it is: probe (prompted, right after teaching), recall (unprompted), review (spaced re-test of an earlier subskill), edge_case, teach_back or devils_advocate. Only unprompted checks (recall, review) count toward raising a level the way the rules require. Set closed_book for an unprompted check: the learner then cannot look back at the conversation while it is open. A prompt that asks two or more questions is refused: ask one now and the rest later, or, for steps on one shared setup that each need a short written answer, use parts (2 to 6, each one question with its own answer box, the setup in prompt). For a probe that asks the learner to make something of their own (a memory hook, mnemonic, analogy, example), give 2 to 5 suggestions they can pick from if stuck; never on a question that tests knowledge. The learner's answer comes back as the next message.",
+			{ check: nonExamCheck, question: z.object({ ...questionShape, parts: partsField, suggestions: suggestionsField, answer_key: answerKeyField }).describe("The question."), closed_book: closedBookField, intro: introField },
 			guarded((a, extra) => {
-				const problem = singleQuestionProblem(a.question.prompt);
+				const q = a.question;
+				const problem = q.parts?.length ? multiQuestionProblem(q.id, q.format, q.prompt, q.parts) : singleQuestionProblem(q.prompt);
 				if (problem) return fail(problem);
 				return show({ kind: "question", check: a.check, ...introPart(a.intro), question: toSpec(a.question), ...(a.closed_book ? { closedBook: true } : {}) }, a.question.answer_key ? { [a.question.id]: a.question.answer_key } : undefined, extra);
 			}),

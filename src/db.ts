@@ -149,10 +149,9 @@ export function missingForRaise(sub: Pick<Subskill, "id" | "level" | "levelChang
 	return missing;
 }
 
-/** Why `q` may not carry parts in `payload` (empty when it may). */
-function partsProblem(q: QuestionSpec, payload: WidgetPayload): string {
+/** Why `q` may not carry parts (empty when it may). */
+function partsProblem(q: QuestionSpec): string {
 	const p = q.parts ?? [];
-	if (payload.kind !== "exam") return "has parts, but only an exam question takes them; a question widget (show_question) asks one thing";
 	if (!PART_FORMATS.includes(q.format)) return `has parts but its format is ${q.format}; only ${PART_FORMATS.join(" and ")} take parts`;
 	if (!Array.isArray(p) || p.length < MIN_PARTS || p.length > MAX_PARTS || p.some((x) => typeof x !== "string" || !x.trim())) return `needs ${MIN_PARTS} to ${MAX_PARTS} non-empty parts`;
 	if (q.suggestions?.length) return "has both parts and suggestions; suggestions are for a single-answer question in a question widget";
@@ -883,7 +882,7 @@ export class LearnStore implements LearnStoreApi {
 				if (why) problems.push(`${label} ${why}`);
 			}
 			if (q.parts !== undefined && (!Array.isArray(q.parts) || q.parts.length > 0)) {
-				const why = partsProblem(q, payload);
+				const why = partsProblem(q);
 				if (why) problems.push(`${label} ${why}`);
 			}
 			testsOf(q, label);

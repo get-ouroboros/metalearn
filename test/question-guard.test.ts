@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { StopHookInput } from "@anthropic-ai/claude-agent-sdk";
-import { askInWidgets, examQuestionProblem, plainAsks, plainQuestions, singleQuestionProblem } from "../src/question-guard.ts";
+import { askInWidgets, multiQuestionProblem, plainAsks, plainQuestions, singleQuestionProblem } from "../src/question-guard.ts";
 import type { LearnStoreApi, Phase } from "../src/types.ts";
 
 /** What askInWidgets reads from the store: the workspace's phase and its open widgets. */
@@ -57,16 +57,16 @@ test("askInWidgets sends the tutor back in learning and final, naming the questi
 	expect(reasonOf(await run(fakeStore("learning"), stop(`${"x".repeat(200)}?`)))).toContain(`"${"x".repeat(119)}…"`);
 });
 
-test("examQuestionProblem asks for parts when a prompt asks two questions, and checks each part", () => {
-	expect(examQuestionProblem("q1", "short_answer", "What is the shape of W?")).toBeUndefined();
-	expect(examQuestionProblem("q1", "short_answer", "Let a = (1, 2).", ["Compute a.a.", "Is it positive?"])).toBeUndefined();
-	const two = examQuestionProblem("q1", "short_answer", "What are the shapes of W and b? How many parameters does the layer have?");
+test("multiQuestionProblem asks for parts when a prompt asks two questions, and checks each part", () => {
+	expect(multiQuestionProblem("q1", "short_answer", "What is the shape of W?")).toBeUndefined();
+	expect(multiQuestionProblem("q1", "short_answer", "Let a = (1, 2).", ["Compute a.a.", "Is it positive?"])).toBeUndefined();
+	const two = multiQuestionProblem("q1", "short_answer", "What are the shapes of W and b? How many parameters does the layer have?");
 	expect(two).toContain('Question "q1": this prompt asks 2 questions');
 	expect(two).toContain("`parts`");
-	expect(examQuestionProblem("q1", "short_answer", "Setup. Is it x? Is it y?", ["Only one?", "Another?"])).toBeUndefined();
-	expect(examQuestionProblem("q1", "short_answer", "Setup.", ["Is it x? Is it y?", "Fine?"])).toContain('part 1: this part asks 2 questions');
+	expect(multiQuestionProblem("q1", "short_answer", "Setup. Is it x? Is it y?", ["Only one?", "Another?"])).toBeUndefined();
+	expect(multiQuestionProblem("q1", "short_answer", "Setup.", ["Is it x? Is it y?", "Fine?"])).toContain('part 1: this part asks 2 questions');
 	// Formats that cannot take parts are told to ask one thing, or to switch to a text format with parts.
-	const code = examQuestionProblem("q1", "code", "Does f handle empty lists? What should it return?");
+	const code = multiQuestionProblem("q1", "code", "Does f handle empty lists? What should it return?");
 	expect(code).toContain("A code question asks one thing");
 	expect(code).toContain("short_answer or long_answer with `parts`");
 });
@@ -75,7 +75,7 @@ test("singleQuestionProblem refuses two or more questions, and nothing else", ()
 	expect(singleQuestionProblem("Are you sure that still holds when the key leaks?")).toBeUndefined();
 	expect(singleQuestionProblem('The auditor says "Is it safe?" Is the auditor right? Explain.')).toBeUndefined();
 	expect(singleQuestionProblem("Which side is DLP on? And what makes the data useless?")).toBe(
-		'One question per widget: this prompt asks 2 questions ("Which side is DLP on?"; "And what makes the data useless?"). Show only the first now and ask the others in later turns, one widget each.',
+		'One question per widget: this prompt asks 2 questions ("Which side is DLP on?"; "And what makes the data useless?"). Show only the first now and ask the others in later turns, one widget each; or, when they are steps on one shared setup that each need a short written answer (compute this, then say that), make it a short_answer or long_answer with `parts`, one question per part and the shared setup in `prompt`.',
 	);
 	expect(singleQuestionProblem(`${"y".repeat(100)}? Z?`)).toContain(`"${"y".repeat(79)}…"`);
 	// `$$` in inline code is not math, so both questions still count

@@ -313,7 +313,7 @@ test("set_focus and misconception tools", async () => {
 	expect((await s.call("workspace_status")).text).not.toContain("general confusion");
 });
 
-test("show_exam refuses a prompt that asks two questions and takes parts instead; show_question takes no parts", async () => {
+test("show_exam refuses a prompt that asks two questions and takes parts instead; show_question takes parts too", async () => {
 	const s = setup();
 	await toLearning(s);
 	const multi = await s.call("show_exam", exam("checkpoint", [qa("m", ["eigen"], { prompt: "What are the shapes of W and b? How many parameters does the layer have?" }), qa("n", ["vectors"])]));
@@ -328,9 +328,13 @@ test("show_exam refuses a prompt that asks two questions and takes parts instead
 	const badPart = await s.call("show_exam", exam("checkpoint", [qa("m", ["eigen"], { parts: ["Is it x? Is it y?", "Fine?"] }), qa("n", ["vectors"])]));
 	expect(badPart.isError).toBe(true);
 	expect(badPart.text).toContain("part 1");
-	const q = await s.call("show_question", { check: "probe", question: { id: "p", prompt: "Compute it.", format: "short_answer", parts: ["a?", "b?"], subskillIds: ["eigen"] } });
-	expect(q.isError).toBe(true);
-	expect(q.text).toContain("only an exam question takes them");
+	const q = await s.call("show_question", { check: "probe", question: { id: "p", prompt: "Let a = (1, 2) and b = (3, -1).", format: "short_answer", parts: ["What is a·b?", "Is the angle under 90°?"], subskillIds: ["eigen"] } });
+	expect(q.isError).toBe(false);
+	const qid = s.store.listWidgets(s.id).at(-1)?.id ?? 0;
+	expect((await s.call("widget_get", { widgetId: qid })).text).toContain("(a) What is a·b?\n(b) Is the angle under 90°?");
+	const qBadPart = await s.call("show_question", { check: "probe", question: { id: "p", prompt: "Setup.", format: "short_answer", parts: ["Is it x? Is it y?", "Fine?"], subskillIds: ["eigen"] } });
+	expect(qBadPart.isError).toBe(true);
+	expect(qBadPart.text).toContain("part 1");
 });
 
 test("widget_get lays out match and order questions and the learner's answers", async () => {
