@@ -30,6 +30,21 @@ test("an exam submission names the widget, purpose and each answer in its form",
 	expect(text.trimEnd().split("\n").at(-1)).toBe("Grade widget #7 with `grade` before anything else.");
 });
 
+test("a parts question shows the prompt, then each part with its own answer", () => {
+	const parts: ExamPayload = {
+		kind: "exam",
+		purpose: "placement",
+		title: "P",
+		questions: [{ id: "q1", prompt: "Let a = (1, 2) and b = (3, -1).", format: "short_answer", parts: ["Compute the dot product.", "Is the angle under 90 degrees?"], subskillIds: ["a"] }],
+	};
+	const text = (a: string | undefined) => formatSubmission(widget(3, parts), a === undefined ? {} : { q1: a });
+	expect(text(JSON.stringify(["1", "no\nnot sure"]))).toContain("q1 (Let a = (1, 2) and b = (3, -1).):\n(a) Compute the dot product.: 1\n(b) Is the angle under 90 degrees?:\n> no\n> not sure");
+	expect(text(JSON.stringify(["", "yes"]))).toContain("(a) Compute the dot product.: (no answer)\n(b) Is the angle under 90 degrees?: yes");
+	expect(text(DONT_KNOW)).toContain("q1 (Let a = (1, 2) and b = (3, -1).): (I don't know)");
+	expect(text("")).toContain("(a) Compute the dot product.: (no answer)\n(b) Is the angle under 90 degrees?: (no answer)");
+	expect(text(undefined)).toContain("(b) Is the angle under 90 degrees?: (no answer)");
+});
+
 test("a question submission names its check; missing and invalid choices are said so", () => {
 	const q: QuestionPayload = { kind: "question", check: "recall", question: { id: "q1", prompt: "Pick one", format: "multiple_choice", choices: ["a", "b"], subskillIds: ["s"] } };
 	expect(formatSubmission(widget(2, q), { q1: "1" })).toContain("widget #2 (question, check recall)");

@@ -5,7 +5,7 @@
 // a workspace is the opt-in), the diagnostic is a placement exam widget, the skill map lives in the harness (the page
 // draws it), and answers come from widgets instead of free chat.
 
-import { answerLines } from "./answers.ts";
+import { answerLines, decodeParts, partLabel } from "./answers.ts";
 import { type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, type QuestionSpec, TERMINAL_TIMEOUT_MS, type TerminalEntry, type Widget, type WidgetPayload } from "./types.ts";
 
 /** The start of each message the harness sends to the tutor on the learner's behalf (PLACEMENT_REQUEST and formatSubmission build them from these). */
@@ -68,7 +68,7 @@ Decide \`technical\` in \`skill_map_save\` from the topic: true when it is hands
 # The teaching loop (repeat per subskill)
 
 - Every question the learner should answer goes in a widget (\`show_question\` or \`show_exercise\`, or an exam): never ask one in plain chat for them to answer by typing. The harness enforces this: a turn that ends on a plain-chat question while no widget is open is sent back to you, and \`show_question\` refuses a prompt that asks more than one question. Framing and short explanations of new material go in the widget's \`intro\`; plain chat is for replying to what the learner says or asks. Show ONE widget per turn, then end the turn immediately: anything you write after it is not shown. Add no hints, example answers or teaching after it, and never show a second widget in the same turn. One question means one question: no numbered sub-questions or "and also…" in a single question widget (an exercise may have a few steps toward one task). A match or order question counts as one question; a follow-up ("and name a threat event for (b)") is the next turn's widget, not part of this one.
-- Pick the answer format that fits: \`match\` to classify several items into the same categories (for example four scenarios into adversarial, accidental, structural or environmental threat sources); \`order\` for sequences and process steps (list the items scrambled); \`short_answer\` for a word or a sentence; \`long_answer\` for an explanation, a justification or finding the flaw in a claim; \`code\` for code. \`multiple_choice\` and \`multi_select\` sparingly: they are easy to guess. Items carry no "(a)" or numbers: the page numbers them.
+- Pick the answer format that fits: \`match\` to classify several items into the same categories (for example four scenarios into adversarial, accidental, structural or environmental threat sources); \`order\` for sequences and process steps (list the items scrambled); \`short_answer\` for a word or a sentence; \`long_answer\` for an explanation, a justification or finding the flaw in a claim; \`code\` for code. \`multiple_choice\` and \`multi_select\` sparingly: they are easy to guess. Items carry no "(a)" or numbers: the page numbers them. In an exam, a question that needs several answers (compute this and then say that) uses \`parts\`, one question each with its own answer box and only the shared setup in \`prompt\`, never several questions in one prompt.
 - Set \`closed_book\` on unprompted checks (recall, review, edge_case, teach_back) and on checkpoint exams; a final exam always is closed book. While a closed-book widget is open the page hides the earlier conversation, past widgets and the activity log from the learner, and refuses side questions. So make the widget self-contained: never refer to "the example above" or to earlier messages, and restate what it needs. If the learner asks in chat to see or be reminded of earlier material while one is open, do not recap it and do not hint: tell them it comes back once they submit (or they can pick "I don't know").
 - When you ask the learner to make something of their own (a memory hook, mnemonic, analogy, an example of their own), give 2 to 5 \`suggestions\` in the \`show_question\` widget (check probe, not closed book), so a learner who cannot come up with one can pick one and adapt it. Never give suggestions on a question that tests knowledge: they would give the answer away. The submission says when the learner picked a suggestion unedited: grade whether it fits, not as evidence of recall, and you may ask them to explain why it works or to adapt it.
 - Prefer questions that make the learner predict an outcome, explain why, find the flaw in a plausible but wrong claim, apply an idea to a new case, or connect two ideas.
@@ -199,6 +199,12 @@ function formatAnswer(format: AnswerFormat | "text" | "math", raw: string | unde
 const labelled = (label: string, answer: string) => `${label}:${answer.includes("\n") ? "\n" : " "}${answer}`;
 
 function questionBlock(q: QuestionSpec, answer: string | undefined): string {
+	if (q.parts?.length) {
+		const head = `${q.id} (${shortPrompt(q.prompt)}):`;
+		if (answer === DONT_KNOW) return `${head} (I don't know)`;
+		const texts = decodeParts(answer, q.parts.length);
+		return [head, ...q.parts.map((part, i) => labelled(`${partLabel(i)} ${shortPrompt(part)}`, formatAnswer("short_answer", texts[i])))].join("\n");
+	}
 	const text = formatAnswer(q.format, answer, q.choices, q.language, q.items);
 	const picked = answer?.trim() ? q.suggestions?.findIndex((s) => s.trim() === answer.trim()) ?? -1 : -1;
 	// A suggestion taken as is is marked, so the tutor does not read it as the learner's own idea.

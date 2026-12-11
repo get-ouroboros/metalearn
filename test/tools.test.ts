@@ -313,6 +313,26 @@ test("set_focus and misconception tools", async () => {
 	expect((await s.call("workspace_status")).text).not.toContain("general confusion");
 });
 
+test("show_exam refuses a prompt that asks two questions and takes parts instead; show_question takes no parts", async () => {
+	const s = setup();
+	await toLearning(s);
+	const multi = await s.call("show_exam", exam("checkpoint", [qa("m", ["eigen"], { prompt: "What are the shapes of W and b? How many parameters does the layer have?" }), qa("n", ["vectors"])]));
+	expect(multi.isError).toBe(true);
+	expect(multi.text).toContain("Split it into `parts`");
+	const partly = await s.call("show_exam", exam("checkpoint", [qa("m", ["eigen"], { prompt: "A layer maps 3 inputs to 2 outputs.", parts: ["What are the shapes of W and b?", "How many trainable parameters does it have?"] }), qa("n", ["vectors"])]));
+	expect(partly.isError).toBe(false);
+	const wid = s.store.listWidgets(s.id).at(-1)?.id ?? 0;
+	expect((await s.call("widget_get", { widgetId: wid })).text).toContain("[m] A layer maps 3 inputs to 2 outputs.\n(a) What are the shapes of W and b?\n(b) How many trainable parameters does it have?");
+	s.store.submitWidget(s.id, wid, { m: JSON.stringify(["W is 2x3, b is 2", ""]) });
+	expect((await s.call("widget_get", { widgetId: wid })).text).toContain("Answer: (a) W is 2x3, b is 2\n(b) (blank)");
+	const badPart = await s.call("show_exam", exam("checkpoint", [qa("m", ["eigen"], { parts: ["Is it x? Is it y?", "Fine?"] }), qa("n", ["vectors"])]));
+	expect(badPart.isError).toBe(true);
+	expect(badPart.text).toContain("part 1");
+	const q = await s.call("show_question", { check: "probe", question: { id: "p", prompt: "Compute it.", format: "short_answer", parts: ["a?", "b?"], subskillIds: ["eigen"] } });
+	expect(q.isError).toBe(true);
+	expect(q.text).toContain("only an exam question takes them");
+});
+
 test("widget_get lays out match and order questions and the learner's answers", async () => {
 	const s = setup();
 	await toLearning(s);

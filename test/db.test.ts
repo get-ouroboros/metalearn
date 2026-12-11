@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LearnStore, ValidationError } from "../src/db.ts";
+import { LearnStore, MAX_ANSWER_CHARS, ValidationError } from "../src/db.ts";
 import { type Check, DONT_KNOW, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, isClosedBook, openClosedBook, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
 
 const homes: string[] = [];
@@ -630,6 +630,36 @@ test("suggestions are accepted only on an open-book probe short or long answer, 
 	expect(ask1("probe", { suggestions: [] }).id).toBeGreaterThan(0);
 	expect(ask1("recall", { suggestions: [] }, true).id).toBeGreaterThan(0);
 	expect(refusal(() => store.showWidget(id, exam("checkpoint", [q("a", ["eigen"], { suggestions: two }), q("b", ["eigen"])])))).toContain("not an exam");
+});
+
+test("parts are accepted only on a short or long answer in an exam, 2 to 6, non-empty, without suggestions", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	const two = ["Compute the dot product.", "Is the angle under 90 degrees?"];
+	const withParts = (extra: Partial<QuestionSpec>) => store.showWidget(id, exam("checkpoint", [q("a", ["eigen"], extra), q("b", ["eigen"])]));
+	expect(withParts({ parts: two }).payload).toMatchObject({ questions: [{ parts: two }, {}] });
+	expect(withParts({ format: "long_answer", parts: ["a", "b", "c", "d", "e", "f"] }).id).toBeGreaterThan(0);
+	expect(withParts({ parts: [] }).id).toBeGreaterThan(0);
+	expect(refusal(() => withParts({ parts: ["only one"] }))).toContain("2 to 6 non-empty parts");
+	expect(refusal(() => withParts({ parts: ["a", "b", "c", "d", "e", "f", "g"] }))).toContain("2 to 6 non-empty parts");
+	expect(refusal(() => withParts({ parts: ["a", " "] }))).toContain("non-empty parts");
+	expect(refusal(() => withParts({ format: "code", parts: two }))).toContain("only short_answer and long_answer");
+	expect(refusal(() => withParts({ parts: two, suggestions: ["x", "y"] }))).toContain("both parts and suggestions");
+	expect(refusal(() => withParts({ format: "long_answer", parts: two, starter: "Let..." }))).toContain("both parts and a starter");
+	const single = { kind: "question" as const, check: "probe" as const, question: q("h", ["vectors"], { parts: two }) };
+	expect(refusal(() => store.showWidget(id, { payload: single }))).toContain("only an exam question takes them");
+});
+
+test("a parts answer must be a JSON array with one string per part, empty or the don't-know value", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	const open = () => store.showWidget(id, exam("checkpoint", [q("a", ["eigen"], { parts: ["one", "two", "three"] }), q("b", ["eigen"])]));
+	const w = open();
+	for (const wrong of ["plain text", '["a","b"]', '["a","b","c","d"]', '["a",2,"c"]', '{"0":"a"}']) expect(refusal(() => store.submitWidget(id, w.id, { a: wrong }))).toContain("JSON array of 3 strings");
+	expect(refusal(() => store.submitWidget(id, w.id, { a: JSON.stringify(["x".repeat(MAX_ANSWER_CHARS), "", ""]) }))).toContain("longer than");
+	const good = JSON.stringify(["1", "", "three"]);
+	expect(store.submitWidget(id, w.id, { a: good }).answers).toEqual({ a: good, b: "" });
+	for (const ok of ["", DONT_KNOW]) expect(store.submitWidget(id, open().id, { a: ok }).answers).toEqual({ a: ok, b: "" });
 });
 
 // --- terminal exercises ---

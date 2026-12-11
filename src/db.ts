@@ -6,6 +6,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { isPartsAnswer } from "./answers.ts";
 import {
 	ANSWER_FORMATS,
 	CHOICE_FORMATS,
@@ -26,6 +27,9 @@ import {
 	MAX_CHOICES,
 	MAX_ITEMS,
 	MAX_NOTE_CHARS,
+	MAX_PARTS,
+	MIN_PARTS,
+	PART_FORMATS,
 	MAX_REFERENCE_BYTES,
 	MAX_REFERENCES,
 	DONT_KNOW,
@@ -143,6 +147,17 @@ export function missingForRaise(sub: Pick<Subskill, "id" | "level" | "levelChang
 		if (!e.teachBack) missing.push("a correct teach_back check");
 	}
 	return missing;
+}
+
+/** Why `q` may not carry parts in `payload` (empty when it may). */
+function partsProblem(q: QuestionSpec, payload: WidgetPayload): string {
+	const p = q.parts ?? [];
+	if (payload.kind !== "exam") return "has parts, but only an exam question takes them; a question widget (show_question) asks one thing";
+	if (!PART_FORMATS.includes(q.format)) return `has parts but its format is ${q.format}; only ${PART_FORMATS.join(" and ")} take parts`;
+	if (!Array.isArray(p) || p.length < MIN_PARTS || p.length > MAX_PARTS || p.some((x) => typeof x !== "string" || !x.trim())) return `needs ${MIN_PARTS} to ${MAX_PARTS} non-empty parts`;
+	if (q.suggestions?.length) return "has both parts and suggestions; suggestions are for a single-answer question in a question widget";
+	if (q.starter?.trim()) return "has both parts and a starter; a question with parts has one answer box per part, so drop the starter";
+	return "";
 }
 
 /** Why `q` may not carry suggestions in `payload` (empty when it may). */
@@ -867,6 +882,10 @@ export class LearnStore implements LearnStoreApi {
 				const why = suggestionsProblem(q, payload);
 				if (why) problems.push(`${label} ${why}`);
 			}
+			if (q.parts !== undefined && (!Array.isArray(q.parts) || q.parts.length > 0)) {
+				const why = partsProblem(q, payload);
+				if (why) problems.push(`${label} ${why}`);
+			}
 			testsOf(q, label);
 		}
 		if (payload.kind === "exam") {
@@ -1015,6 +1034,7 @@ export class LearnStore implements LearnStoreApi {
 			if (v.length > MAX_ANSWER_CHARS) problems.push(`The answer to "${k}" is longer than ${MAX_ANSWER_CHARS} characters`);
 			const q = specs.get(k);
 			const n = q?.choices?.length ?? 0;
+			if (q?.parts?.length && v !== "" && v !== DONT_KNOW && !isPartsAnswer(v, q.parts.length)) problems.push(`The answer to "${k}" must be a JSON array of ${q.parts.length} strings, one per part in order (empty for a part left blank), the don't-know value, or empty`);
 			if (q?.format === "multiple_choice" && v !== "" && v !== DONT_KNOW && !(/^\d+$/.test(v) && Number(v) < n)) problems.push(`The answer to "${k}" must be one choice index from 0 to ${n - 1}, the don't-know value, or empty`);
 			if (q?.format === "multi_select" && v !== "" && v !== DONT_KNOW) {
 				const parts = v.split(",");

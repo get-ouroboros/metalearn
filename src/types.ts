@@ -185,6 +185,10 @@ export const MAX_ITEMS = 10;
 export const SUGGESTION_FORMATS: readonly AnswerFormat[] = ["short_answer", "long_answer"];
 export const MIN_SUGGESTIONS = 2;
 export const MAX_SUGGESTIONS = 5;
+/** Formats that may take `parts` (exam questions only), and how many. */
+export const PART_FORMATS: readonly AnswerFormat[] = ["short_answer", "long_answer"];
+export const MIN_PARTS = 2;
+export const MAX_PARTS = 6;
 
 /** One question, as the page shows it (the answer key never reaches the page). Markdown in prompt, choices and items. */
 export interface QuestionSpec {
@@ -204,6 +208,11 @@ export interface QuestionSpec {
 	 *  memory hook, a mnemonic, an analogy, an example): 2..5 ready-made answers the page offers behind a "Suggest
 	 *  options" button, for a learner who cannot come up with one. Picking one fills the answer box, still editable. */
 	suggestions?: string[];
+	/** short_answer / long_answer in an exam, for a question that needs several separate answers ("compute the dot
+	 *  product; is the angle under 90°?"): the 2..6 sub-questions, markdown, each with its own answer box. `prompt` is
+	 *  then the shared statement (the setup), and the page labels the parts (a), (b), ... The answer is encodeParts' JSON
+	 *  array, one text per part (see Answers). */
+	parts?: string[];
 	/** The subskills it tests (exam questions may test several; an integrative question at least two). */
 	subskillIds: string[];
 	/** 1 easy .. 5 hard. */
@@ -290,7 +299,9 @@ export type WidgetStatus = (typeof WIDGET_STATUSES)[number];
  *  ("2,0,,3"); no item placed at all is "";
  *  order: the item indexes in the learner's sequence, joined with ",", each at most once ("2,0,3,1"); a prefix when not
  *  every item is placed yet ("2,0"); none placed is "";
- *  others: the text. Any format may also be DONT_KNOW. */
+ *  a question with `parts`: a JSON array of strings, one per part in order ("" for a part left blank), as encodeParts
+ *  makes it; nothing written at all is "";
+ *  others: the text. Any format may also be DONT_KNOW (for a question with parts: the whole question). */
 export type Answers = Record<string, string>;
 
 /** The answer a learner submits with the widget's "I don't know" option, for any question format. */

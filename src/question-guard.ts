@@ -2,7 +2,7 @@
  *  question widget that asks several things (singleQuestionProblem), and a Stop hook that sends the tutor back when a
  *  turn ends on a plain-chat question while the learner has no open widget to answer in (askInWidgets). */
 import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
-import type { LearnStoreApi } from "./types.ts";
+import { type AnswerFormat, type LearnStoreApi, PART_FORMATS } from "./types.ts";
 
 const blank = (s: string) => " ".repeat(s.length);
 
@@ -104,6 +104,23 @@ export function singleQuestionProblem(prompt: string): string | undefined {
 	const asked = plainQuestions(prompt);
 	if (asked.length < 2) return undefined;
 	return `One question per widget: this prompt asks ${asked.length} questions (${quoteAll(asked, 80)}). Show only the first now and ask the others in later turns, one widget each.`;
+}
+
+/** Why show_exam refuses the question `id`: its prompt (or one of its parts) asks two or more questions. undefined when
+ *  fine. A question that needs several answers carries them as `parts`, one question each, with the shared setup in the prompt. */
+export function examQuestionProblem(id: string, format: AnswerFormat, prompt: string, parts?: string[]): string | undefined {
+	if (!parts?.length) {
+		const asked = plainQuestions(prompt);
+		if (asked.length < 2) return undefined;
+		const head = `Question "${id}": this prompt asks ${asked.length} questions (${quoteAll(asked, 80)}) but has one answer.`;
+		if (PART_FORMATS.includes(format)) return `${head} Split it into \`parts\`, one question per part (2 to 6), and keep only the shared setup in \`prompt\`; or ask only one thing.`;
+		return `${head} A ${format} question asks one thing: drop the others, or make it a short_answer or long_answer with \`parts\` (one question per part, the shared setup in \`prompt\`) if they need separate written answers.`;
+	}
+	for (const [i, part] of parts.entries()) {
+		const asked = plainQuestions(part);
+		if (asked.length >= 2) return `Question "${id}", part ${i + 1}: this part asks ${asked.length} questions (${quoteAll(asked, 80)}). Each part is one question with one answer box; split it into more parts.`;
+	}
+	return undefined;
 }
 
 /** What the tutor is told when its turn ends on plain-chat questions or tasks with no widget open. */

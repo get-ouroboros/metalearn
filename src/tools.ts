@@ -8,9 +8,9 @@ import { toolUseIdOf } from "@get-ouroboros/ouroboros-server/backends/tool-calle
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { answerLines, choiceLetter } from "./answers.ts";
+import { answerLines, choiceLetter, decodeParts, partLabel } from "./answers.ts";
 import { terminalLogLines } from "./prompts.ts";
-import { singleQuestionProblem } from "./question-guard.ts";
+import { examQuestionProblem, singleQuestionProblem } from "./question-guard.ts";
 import {
 	ANSWER_FORMATS,
 	type Attempt,
@@ -120,6 +120,7 @@ const answerText = (w: Widget, id: string): string => {
 	if (a === DONT_KNOW) return '(the learner chose "I don\'t know")';
 	if (a === "") return "(blank: the learner left it empty)";
 	const q = w.payload.kind === "exam" ? w.payload.questions.find((x) => x.id === id) : w.payload.kind === "question" ? w.payload.question : undefined;
+	if (q?.parts?.length) return decodeParts(a, q.parts.length).map((t, i) => `${partLabel(i)} ${t.trim() ? t : "(blank)"}`).join("\n");
 	return (q && answerLines(q, a)?.join("\n")) ?? a;
 };
 
@@ -162,7 +163,7 @@ function widgetText(w: Widget, key?: Record<string, string>): string {
 	};
 	if (p.kind === "exam") {
 		if (p.instructions) lines.push(`Instructions: ${p.instructions}`);
-		for (const q of p.questions) section(q.id, q.prompt, [`Format: ${q.format}; tests: ${q.subskillIds.join(", ")}${q.difficulty ? `; difficulty ${q.difficulty}` : ""}`, ...choiceLines(q)]);
+		for (const q of p.questions) section(q.id, q.prompt, [...(q.parts?.map((t, i) => `${partLabel(i)} ${t}`) ?? []), `Format: ${q.format}; tests: ${q.subskillIds.join(", ")}${q.difficulty ? `; difficulty ${q.difficulty}` : ""}`, ...choiceLines(q)]);
 	} else if (p.kind === "question") {
 		if (p.intro) lines.push("", `Intro: ${p.intro}`);
 		section(p.question.id, p.question.prompt, [`Format: ${p.question.format}; tests: ${p.question.subskillIds.join(", ")}`, ...choiceLines(p.question), ...suggestionLines(p.question)]);
@@ -243,7 +244,11 @@ const questionShape = {
 };
 const closedBookField = z.boolean().optional().describe("Closed book: while the widget is open the learner sees only this turn (the earlier conversation, past widgets and the activity log are hidden, and side questions are refused) until they submit it. Use it for unprompted checks (recall, review, edge_case, teach_back) and checkpoint exams; a final exam is always closed book. Make the widget self-contained: never refer to earlier messages.");
 const answerKeyField = z.string().optional().describe("Your private model answer or grading notes. The learner never sees it; read it back with widget_get when grading.");
-const examQuestion = z.object({ ...questionShape, answer_key: answerKeyField });
+const partsField = z
+	.array(z.string())
+	.optional()
+	.describe("For a short_answer or long_answer that needs two or more separate answers (\"compute the dot product\" and \"is the angle under 90 degrees\"; \"the shapes of W and b\" and \"the parameter count\"): 2 to 6 sub-questions, each one question with its own answer box. `prompt` then holds only the shared setup (the data, the scenario), and each part is one question. No \"(a)\" labels in the text: the page labels them. Never put several questions in one prompt; split them into parts. Markdown. Omit for a question with one answer.");
+const examQuestion = z.object({ ...questionShape, parts: partsField, answer_key: answerKeyField });
 const nonExamCheck = z.enum(CHECKS).describe("What kind of check this is (probe, recall, review, edge_case, teach_back or devils_advocate; placement and final come only from exams).");
 
 const suggestionsField = z
@@ -259,6 +264,7 @@ const toSpec = (q: z.infer<typeof examQuestion> & { suggestions?: string[] }): Q
 	...(q.language ? { language: q.language } : {}),
 	...(q.starter ? { starter: q.starter } : {}),
 	...(q.suggestions?.length ? { suggestions: q.suggestions } : {}),
+	...(q.parts?.length ? { parts: q.parts } : {}),
 	subskillIds: q.subskillIds,
 	...(q.difficulty ? { difficulty: q.difficulty } : {}),
 });
@@ -328,7 +334,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 		),
 		tool(
 			"show_exam",
-			"Show an exam widget in the chat. purpose placement (placement phase, after the skill map): 3 to 15 questions covering every subskill, to find the starting levels. checkpoint (learning phase): 2 to 10 questions as a spaced review. final (learning or final phase, only when every subskill is at the target): up to 20 questions covering every subskill with at least one integrative question testing two or more. Question ids are unique. Formats: multiple_choice, multi_select, match (sort items into categories), order (arrange items into a sequence), short_answer, long_answer, code; choices (2 to 8) are for multiple_choice, multi_select and match, items (2 to 10) for match and order. Give each question an answer_key for your own grading. Set closed_book for a checkpoint exam (a final exam always is closed book). After this call, end your turn: the learner answers on screen and their answers come back as the next message.",
+			"Show an exam widget in the chat. purpose placement (placement phase, after the skill map): 3 to 15 questions covering every subskill, to find the starting levels. checkpoint (learning phase): 2 to 10 questions as a spaced review. final (learning or final phase, only when every subskill is at the target): up to 20 questions covering every subskill with at least one integrative question testing two or more. Question ids are unique. Formats: multiple_choice, multi_select, match (sort items into categories), order (arrange items into a sequence), short_answer, long_answer, code; choices (2 to 8) are for multiple_choice, multi_select and match, items (2 to 10) for match and order. A question that needs several separate answers takes parts (2 to 6, each one question with its own answer box) with only the shared setup in prompt; a prompt that asks two or more questions without parts is refused. Give each question an answer_key for your own grading. Set closed_book for a checkpoint exam (a final exam always is closed book). After this call, end your turn: the learner answers on screen and their answers come back as the next message.",
 			{
 				purpose: z.enum(EXAM_PURPOSES).describe("placement, checkpoint or final."),
 				title: z.string().describe("The exam's title."),
@@ -337,6 +343,10 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 				closed_book: closedBookField,
 			},
 			guarded((a, extra) => {
+				for (const q of a.questions) {
+					const problem = examQuestionProblem(q.id, q.format, q.prompt, q.parts);
+					if (problem) return fail(problem);
+				}
 				const key: Record<string, string> = {};
 				for (const q of a.questions) if (q.answer_key) key[q.id] = q.answer_key;
 				return show({ kind: "exam", purpose: a.purpose, title: a.title, ...(a.instructions ? { instructions: a.instructions } : {}), questions: a.questions.map(toSpec), ...(a.closed_book ? { closedBook: true } : {}) }, key, extra);

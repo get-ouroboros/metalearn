@@ -8,6 +8,9 @@ import { DONT_KNOW, type QuestionSpec } from "./types.ts";
 /** A choice letter: 0 -> A. */
 export const choiceLetter = (index: number) => String.fromCharCode(65 + index);
 
+/** A part's label: 0 -> (a). */
+export const partLabel = (index: number) => `(${String.fromCharCode(97 + index)})`;
+
 /** multi_select answers: the chosen indexes, ascending, joined with ",". */
 export const encodeMulti = (indexes: Iterable<number>) => [...new Set(indexes)].toSorted((a, b) => a - b).join(",");
 
@@ -81,4 +84,29 @@ export function answerLines(q: Pick<QuestionSpec, "format" | "choices" | "items"
 		return lines;
 	}
 	return undefined;
+}
+
+/** The answer to a question with `parts`: a JSON array of the texts, one per part. Nothing written at all is "". */
+export const encodeParts = (texts: readonly string[]) => (texts.every((t) => !t.trim()) ? "" : JSON.stringify(texts));
+
+/** The text of each of `parts` parts in an answer (missing, junk and non-string entries are ""). */
+export function decodeParts(value: string | undefined, parts: number): string[] {
+	let parsed: unknown;
+	try {
+		parsed = value && value !== DONT_KNOW ? JSON.parse(value) : [];
+	} catch {
+		parsed = [];
+	}
+	const list = Array.isArray(parsed) ? parsed : [];
+	return Array.from({ length: parts }, (_, i) => (typeof list[i] === "string" ? list[i] : ""));
+}
+
+/** Whether `value` is a well-formed parts answer for `parts` parts: a JSON array of exactly that many strings. */
+export function isPartsAnswer(value: string, parts: number): boolean {
+	try {
+		const v: unknown = JSON.parse(value);
+		return Array.isArray(v) && v.length === parts && v.every((x) => typeof x === "string");
+	} catch {
+		return false;
+	}
 }
