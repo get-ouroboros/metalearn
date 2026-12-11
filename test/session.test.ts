@@ -187,6 +187,14 @@ test("no upstream folder workspaces: no root, yet a workspace still opens in its
 	expect(sessions.create().session.cwd).toBe(store.workspacesRoot);
 });
 
+test("opening a workspace whose folder was deleted recreates it and opens there", () => {
+	const { deps, store, sessions } = setup();
+	const ws = store.createWorkspace({ name: "A" });
+	rmSync(store.dirOf(ws.id), { recursive: true, force: true });
+	const { sessionId } = openWorkspace(deps, sessions, ws.id);
+	expect(store.workspaceByDir(sessions.get(sessionId).session.cwd)?.id).toBe(ws.id);
+});
+
 test("the peer note: other sessions of the same workspace, none in the lobby", async () => {
 	const { deps, store, sessions } = setup();
 	const ws = store.createWorkspace({ name: "A" });

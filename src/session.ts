@@ -277,6 +277,8 @@ export function resumeSession(deps: SessionDeps, sessions: Sessions, id: string)
 export function openWorkspace(deps: SessionDeps, sessions: Sessions, workspaceId: string): { sessionId: string } {
 	if (!deps.store.workspace(workspaceId)) throw new Error(`There is no workspace "${workspaceId}".`);
 	const dir = deps.store.dirOf(workspaceId);
+	// A deleted folder comes back empty, so the session is recognised as the workspace's (workspaceByDir needs it).
+	mkdirSync(dir, { recursive: true });
 	const live = sessions.all().find((e) => deps.store.workspaceByDir(e.session.cwd)?.id === workspaceId);
 	if (live) return { sessionId: live.id };
 
