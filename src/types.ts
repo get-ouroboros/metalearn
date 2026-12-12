@@ -45,8 +45,10 @@ export type Phase = (typeof PHASES)[number];
 
 /** A learning workspace. Its folder is <home>/workspaces/<id>/ (the sessions' cwd), references in references/. */
 export interface WorkspaceSummary {
-	/** The folder name: a slug of the name, unique ("linear-algebra", "linear-algebra-2"). */
+	/** The folder name: a slug of the name, unique across all owners ("linear-algebra", "linear-algebra-2"). */
 	id: string;
+	/** Who owns it (an opaque user id) when metalearn serves several users; absent in single-user use. */
+	owner?: string;
 	name: string;
 	/** What the learner wants to learn and why, in their words (may be empty). */
 	goal: string;
@@ -392,6 +394,8 @@ export interface PlannedSubskill {
 export interface CoursePlan {
 	/** The lobby session it is drafted in. */
 	sessionId: string;
+	/** Who drafts it (an opaque user id); the workspace made from it gets the same owner. Absent in single-user use. */
+	owner?: string;
 	/** The workspace name it will get. */
 	name: string;
 	/** What the learner wants to learn and why, in their words as far as possible. */
@@ -523,14 +527,19 @@ export interface LearnStoreApi {
 	readonly workspacesRoot: string;
 	close(): void;
 
-	listWorkspaces(): WorkspaceSummary[];
+	/** The folder holding an owner's workspaces (and serving as their lobby); created on demand. No owner: `workspacesRoot`. */
+	rootOf(owner?: string): string;
+	/** `{}` when `dir` is `workspacesRoot`, `{ owner }` when it is an owner's root, undefined for any other folder. */
+	lobbyOwner(dir: string): { owner?: string } | undefined;
+	/** One owner's workspaces; without an owner, all of them. */
+	listWorkspaces(owner?: string): WorkspaceSummary[];
 	workspace(id: string): WorkspaceSummary | undefined;
 	/** The workspace whose folder is `dir` (a session's cwd), if any. */
 	workspaceByDir(dir: string): WorkspaceSummary | undefined;
 	dirOf(id: string): string;
 	/** <dirOf(id)>/scratch: where the tutor runs code and terminal exercises run. */
 	scratchDir(id: string): string;
-	createWorkspace(input: { name: string; goal?: string; target?: Level }): WorkspaceSummary;
+	createWorkspace(input: { name: string; goal?: string; target?: Level; owner?: string }): WorkspaceSummary;
 	updateWorkspace(id: string, patch: { name?: string; goal?: string; target?: Level }): WorkspaceSummary;
 	/** Change the target level (4 or 5) in the placement or learning phase; refused otherwise. */
 	setTarget(id: string, target: TargetLevel): WorkspaceSummary;
@@ -579,25 +588,25 @@ export interface LearnStoreApi {
 	resolveMisconception(id: string, misconceptionId: number): void;
 
 	/** Called after every write, with the workspace id (undefined for a change to the workspace list only). */
-	subscribe(fn: (workspaceId: string | undefined) => void): () => void;
+	subscribe(fn: (workspaceId: string | undefined, owner?: string) => void): () => void;
 
 	// course plans (lobby sessions; a session id must match /^[A-Za-z0-9_-]{1,100}$/, else these throw)
 	plan(sessionId: string): CoursePlan | undefined;
 	/** Saves a revision (validated like a skill map: MIN..MAX_SUBSKILLS, unique slug ids; target 4 or 5); refused once
 	 *  created. */
-	savePlan(sessionId: string, input: { name: string; goal: string; target: TargetLevel; topic: string; technical: boolean; subskills: PlannedSubskill[]; notes?: string }): CoursePlan;
+	savePlan(sessionId: string, input: { name: string; goal: string; target: TargetLevel; topic: string; technical: boolean; subskills: PlannedSubskill[]; notes?: string }, owner?: string): CoursePlan;
 	/** <home>/drafts/<sessionId>. */
 	draftDir(sessionId: string): string;
 	listDraftFiles(sessionId: string): DraftFile[];
 	/** Refused once the plan was created, past MAX_REFERENCES files, or over MAX_REFERENCE_BYTES. A name already taken
 	 *  gets a numbered one ("notes-2.md"). */
-	addDraftFile(sessionId: string, input: { name: string; data: Uint8Array }): DraftFile;
-	removeDraftFile(sessionId: string, name: string): void;
+	addDraftFile(sessionId: string, input: { name: string; data: Uint8Array }, owner?: string): DraftFile;
+	removeDraftFile(sessionId: string, name: string, owner?: string): void;
 	planSnapshot(sessionId: string): PlanSnapshot;
 	/** Creates the workspace from the plan (name, goal, target; the subskills as its skill map with `technical`; the
 	 *  draft files as file references, then the draft folder is removed) and records its id on the plan. Phase stays
 	 *  setup. Refused without a plan or when it was already created. */
 	createFromPlan(sessionId: string): WorkspaceSummary;
 	/** Called after every change to a lobby session's plan or draft files, with its session id. */
-	subscribePlans(fn: (sessionId: string) => void): () => void;
+	subscribePlans(fn: (sessionId: string, owner?: string) => void): () => void;
 }

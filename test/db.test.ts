@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync as mkdir, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { LearnStore, MAX_ANSWER_CHARS, ValidationError } from "../src/db.ts";
 import { type Check, DONT_KNOW, MAX_REFERENCE_BYTES, MAX_REFERENCES, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, isClosedBook, openClosedBook, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
 
@@ -689,7 +689,7 @@ test("a database from before terminal exercises and plans migrates", () => {
 	const id = store.createWorkspace({ name: "Old" }).id;
 	store.close();
 	const raw = new Database(join(home, "metalearn.db"));
-	raw.exec("DROP TABLE plans; DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; PRAGMA user_version = 1");
+	raw.exec("DROP TABLE plans; DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; ALTER TABLE workspaces DROP COLUMN owner; PRAGMA user_version = 1");
 	raw.close();
 	const again = new LearnStore(home);
 	stores.push(again);
@@ -864,4 +864,112 @@ test("createFromPlan leaves nothing half-made when a step fails", () => {
 	store.listDraftFiles = real;
 	expect(store.listDraftFiles("s1")).toHaveLength(1);
 	expect(store.createFromPlan("s1").referenceCount).toBe(1);
+});
+
+// --- owners ---
+
+test("owners: workspaces live in the owner's root; ids stay unique across owners; listWorkspaces filters", () => {
+	const { store } = makeStore();
+	const none = store.createWorkspace({ name: "Chess" });
+	const a = store.createWorkspace({ name: "Chess", owner: "alice" });
+	const b = store.createWorkspace({ name: "Chess", owner: "bob" });
+	expect(none.owner).toBeUndefined();
+	expect("owner" in none).toBe(false);
+	expect(a.owner).toBe("alice");
+	expect(new Set([none.id, a.id, b.id]).size).toBe(3);
+	expect(store.dirOf(none.id)).toBe(join(store.workspacesRoot, none.id));
+	expect(store.dirOf(a.id)).toBe(join(store.workspacesRoot, "@alice", a.id));
+	expect(existsSync(join(store.dirOf(a.id), "references"))).toBe(true);
+	expect(store.rootOf()).toBe(store.workspacesRoot);
+	expect(store.listWorkspaces().length).toBe(3);
+	expect(store.listWorkspaces("alice").map((w) => w.id)).toEqual([a.id]);
+	expect(store.listWorkspaces("nobody")).toEqual([]);
+	expect(store.workspaceByDir(store.dirOf(b.id))?.id).toBe(b.id);
+	expect(store.workspaceByDir(store.rootOf("alice"))).toBeUndefined();
+});
+
+test("owners: lobbyOwner recognises the root and owner roots, encoding odd ids as hex", () => {
+	const { store } = makeStore();
+	const odd = "auth0|user/1 é";
+	const dir = store.rootOf(odd);
+	expect(basename(dir)).toBe(`@~${Buffer.from(odd).toString("hex")}`);
+	expect(store.lobbyOwner(dir)).toEqual({ owner: odd });
+	expect(store.lobbyOwner(store.rootOf("alice"))).toEqual({ owner: "alice" });
+	expect(store.lobbyOwner(store.workspacesRoot)).toEqual({});
+	const ws = store.createWorkspace({ name: "X", owner: odd });
+	expect(store.dirOf(ws.id)).toBe(join(dir, ws.id));
+	expect(store.lobbyOwner(store.dirOf(ws.id))).toBeUndefined();
+	expect(store.lobbyOwner(tmpdir())).toBeUndefined();
+});
+
+test("owners: ids differing only in case get their own roots (case-insensitive file systems)", () => {
+	const { store } = makeStore();
+	const upper = store.rootOf("Alice");
+	const lower = store.rootOf("alice");
+	expect(upper).not.toBe(lower);
+	expect(store.lobbyOwner(upper)).toEqual({ owner: "Alice" });
+	expect(store.lobbyOwner(lower)).toEqual({ owner: "alice" });
+	const ws = store.createWorkspace({ name: "Mine", owner: "alice" });
+	expect(store.workspaceByDir(store.dirOf(ws.id))?.owner).toBe("alice");
+});
+
+test("owners: an empty owner id is an owner like any other", () => {
+	const { store } = makeStore();
+	const ws = store.createWorkspace({ name: "E", owner: "" });
+	expect(store.workspace(ws.id)?.owner).toBe("");
+	expect(store.listWorkspaces("").map((w) => w.id)).toEqual([ws.id]);
+	expect(store.savePlan("lobby-e", plan(), "").owner).toBe("");
+	expect(store.createFromPlan("lobby-e").owner).toBe("");
+});
+
+test("owners: draft file changes before any plan carry the given owner", () => {
+	const { store } = makeStore();
+	const seen: [string, string | undefined][] = [];
+	store.subscribePlans((sid, owner) => seen.push([sid, owner]));
+	store.addDraftFile("lobby-d", { name: "a.txt", data: new TextEncoder().encode("hi") }, "alice");
+	store.removeDraftFile("lobby-d", "a.txt", "alice");
+	expect(seen).toEqual([
+		["lobby-d", "alice"],
+		["lobby-d", "alice"],
+	]);
+});
+
+test("owners: a plan keeps its owner and createFromPlan hands it to the workspace", () => {
+	const { store } = makeStore();
+	const p = store.savePlan("lobby-o", plan(), "alice");
+	expect(p.owner).toBe("alice");
+	expect(store.savePlan("lobby-o", plan({ name: "again" })).owner).toBe("alice");
+	const ws = store.createFromPlan("lobby-o");
+	expect(ws.owner).toBe("alice");
+	expect(store.dirOf(ws.id)).toBe(join(store.workspacesRoot, "@alice", ws.id));
+	expect(store.savePlan("lobby-p", plan()).owner).toBeUndefined();
+});
+
+test("owners: subscribe and subscribePlans pass the owner along", () => {
+	const { store } = makeStore();
+	const seen: [string | undefined, string | undefined][] = [];
+	const plans: [string, string | undefined][] = [];
+	store.subscribe((id, owner) => seen.push([id, owner]));
+	store.subscribePlans((sid, owner) => plans.push([sid, owner]));
+	const ws = store.createWorkspace({ name: "Go", owner: "alice" });
+	store.updateWorkspace(ws.id, { goal: "win" });
+	expect(seen).toEqual([[ws.id, "alice"], [ws.id, "alice"]]);
+	store.savePlan("lobby-s", plan(), "bob");
+	expect(plans).toEqual([["lobby-s", "bob"]]);
+});
+
+test("migration: a database created before owners gets the owner columns", () => {
+	const home = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-db-")));
+	homes.push(home);
+	const first = new LearnStore(home);
+	first.createWorkspace({ name: "Old" });
+	first.close();
+	const raw = new Database(join(home, "metalearn.db"));
+	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
+	raw.exec(`ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE plans DROP COLUMN owner; PRAGMA user_version = ${v - 1}`);
+	raw.close();
+	const store = new LearnStore(home);
+	stores.push(store);
+	expect(store.listWorkspaces().map((w) => w.owner)).toEqual([undefined]);
+	expect(store.createWorkspace({ name: "New", owner: "alice" }).owner).toBe("alice");
 });

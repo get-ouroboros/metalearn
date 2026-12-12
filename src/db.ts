@@ -5,7 +5,7 @@
 
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isPartsAnswer } from "./answers.ts";
 import {
 	ANSWER_FORMATS,
@@ -218,6 +218,7 @@ interface WsRow {
 	created_at: string;
 	updated_at: string;
 	last_session: string | null;
+	owner: string | null;
 }
 interface RefRow {
 	id: number;
@@ -457,7 +458,19 @@ CREATE TABLE plans (
 	updated_at TEXT NOT NULL
 );
 `,
+	// owners: several users on one metalearn; null keeps the single-user behaviour
+	`
+ALTER TABLE workspaces ADD COLUMN owner TEXT;
+ALTER TABLE plans ADD COLUMN owner TEXT;
+`,
 ];
+
+/** Owner ids that are safe folder names stay as they are; any other is "~" + lowercase hex of its UTF-8, which cannot
+ *  clash ("~" is not a plain character). Both forms are lowercase only, so ids differing in case ("Alice", "alice") get
+ *  distinct folders on case-insensitive file systems (macOS, Windows). */
+const PLAIN_OWNER_RE = /^[a-z0-9_-]{1,64}$/;
+export const encodeOwner = (owner: string): string => (PLAIN_OWNER_RE.test(owner) ? owner : `~${Buffer.from(owner, "utf8").toString("hex")}`);
+const decodeOwner = (name: string): string => (name.startsWith("~") ? Buffer.from(name.slice(1).toLowerCase(), "hex").toString("utf8") : name.toLowerCase());
 
 /** Lobby session ids are used as folder names, so they stay plain. */
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
@@ -473,9 +486,11 @@ interface PlanRow {
 	revision: number;
 	workspace_id: string | null;
 	updated_at: string;
+	owner: string | null;
 }
 const planOf = (r: PlanRow): CoursePlan => ({
 	sessionId: r.session_id,
+	...(r.owner !== null ? { owner: r.owner } : {}),
 	name: r.name,
 	goal: r.goal,
 	target: r.target as TargetLevel,
@@ -505,8 +520,8 @@ function numbered(name: string, n: number): string {
 export class LearnStore implements LearnStoreApi {
 	readonly workspacesRoot: string;
 	private readonly db: Database;
-	private readonly listeners = new Set<(id: string | undefined) => void>();
-	private readonly planListeners = new Set<(sessionId: string) => void>();
+	private readonly listeners = new Set<(id: string | undefined, owner?: string) => void>();
+	private readonly planListeners = new Set<(sessionId: string, owner?: string) => void>();
 	private lastStamp = 0;
 
 	constructor(readonly home: string) {
@@ -541,34 +556,73 @@ export class LearnStore implements LearnStoreApi {
 
 	private emit(id: string | undefined): void {
 		if (this.quiet) return;
+		const owner = id === undefined ? undefined : this.ownerOf(id);
 		for (const fn of this.listeners) {
 			try {
-				fn(id);
+				fn(id, owner);
 			} catch {
 				// a listener's failure must not break the write
 			}
 		}
 	}
 
-	subscribe(fn: (workspaceId: string | undefined) => void): () => void {
+	subscribe(fn: (workspaceId: string | undefined, owner?: string) => void): () => void {
 		this.listeners.add(fn);
 		return () => void this.listeners.delete(fn);
 	}
 
-	private emitPlan(sessionId: string): void {
+	/** `given`: the owner of a lobby chat that has no saved plan yet (its draft files changed). */
+	private emitPlan(sessionId: string, given?: string): void {
 		if (this.quiet) return;
+		const owner = this.plan(sessionId)?.owner ?? given;
 		for (const fn of this.planListeners) {
 			try {
-				fn(sessionId);
+				fn(sessionId, owner);
 			} catch {
 				// a listener's failure must not break the write
 			}
 		}
 	}
 
-	subscribePlans(fn: (sessionId: string) => void): () => void {
+	subscribePlans(fn: (sessionId: string, owner?: string) => void): () => void {
 		this.planListeners.add(fn);
 		return () => void this.planListeners.delete(fn);
+	}
+
+	private ownerOf(id: string): string | undefined {
+		const r = this.db.query("SELECT owner FROM workspaces WHERE id = ?").get(id) as { owner: string | null } | null;
+		return r?.owner ?? undefined;
+	}
+
+	/** Where an owner's workspaces live (and their lobby cwd): `workspacesRoot` for no owner, else `workspacesRoot/@<enc>`. "@" never starts a workspace id, so ids and owner roots cannot clash. Created on demand. */
+	rootOf(owner?: string): string {
+		const dir = this.ownerDir(owner);
+		if (owner !== undefined) mkdirSync(dir, { recursive: true });
+		return dir;
+	}
+
+	/** rootOf without creating it, for lookups that must not touch the disk. */
+	private ownerDir(owner?: string): string {
+		return owner === undefined ? this.workspacesRoot : join(this.workspacesRoot, `@${encodeOwner(owner)}`);
+	}
+
+	lobbyOwner(dir: string): { owner?: string } | undefined {
+		let real: string;
+		try {
+			real = realpathSync(dir);
+		} catch {
+			real = resolve(dir);
+		}
+		let root = this.workspacesRoot;
+		try {
+			root = realpathSync(root);
+		} catch {
+			// not created yet: compare unresolved
+		}
+		if (real === root) return {};
+		const name = basename(real);
+		if (real !== join(root, name) || !name.startsWith("@") || name.length < 2) return undefined;
+		return { owner: decodeOwner(name.slice(1)) };
 	}
 
 	private touch(id: string, at = this.now()): void {
@@ -587,6 +641,7 @@ export class LearnStore implements LearnStoreApi {
 		const { n } = this.db.query("SELECT COUNT(*) AS n FROM refs WHERE workspace_id = ?").get(r.id) as { n: number };
 		return {
 			id: r.id,
+			...(r.owner !== null ? { owner: r.owner } : {}),
 			name: r.name,
 			goal: r.goal,
 			target: r.target as Level,
@@ -601,8 +656,10 @@ export class LearnStore implements LearnStoreApi {
 
 	// --- workspaces ---
 
-	listWorkspaces(): WorkspaceSummary[] {
-		const rows = this.db.query("SELECT * FROM workspaces ORDER BY updated_at DESC, created_at DESC").all() as WsRow[];
+	listWorkspaces(owner?: string): WorkspaceSummary[] {
+		const rows = (owner === undefined
+			? this.db.query("SELECT * FROM workspaces ORDER BY updated_at DESC, created_at DESC").all()
+			: this.db.query("SELECT * FROM workspaces WHERE owner = ? ORDER BY updated_at DESC, created_at DESC").all(owner)) as WsRow[];
 		return rows.map((r) => this.summaryOf(r));
 	}
 
@@ -612,7 +669,7 @@ export class LearnStore implements LearnStoreApi {
 	}
 
 	dirOf(id: string): string {
-		return join(this.workspacesRoot, id);
+		return join(this.ownerDir(this.ownerOf(id)), id);
 	}
 
 	scratchDir(id: string): string {
@@ -626,17 +683,14 @@ export class LearnStore implements LearnStoreApi {
 		} catch {
 			return undefined;
 		}
-		for (const w of this.listWorkspaces()) {
-			try {
-				if (realpathSync(this.dirOf(w.id)) === real) return w;
-			} catch {
-				// folder gone: cannot match
-			}
-		}
-		return undefined;
+		// A workspace folder is <owner root>/<id>, so its parent names the owner and its name the workspace.
+		const lobby = this.lobbyOwner(dirname(real));
+		if (!lobby) return undefined;
+		const ws = this.workspace(basename(real));
+		return ws && ws.owner === lobby.owner ? ws : undefined;
 	}
 
-	createWorkspace(input: { name: string; goal?: string; target?: Level }): WorkspaceSummary {
+	createWorkspace(input: { name: string; goal?: string; target?: Level; owner?: string }): WorkspaceSummary {
 		const name = input.name.trim();
 		const target = input.target ?? DEFAULT_TARGET;
 		const problems: string[] = [];
@@ -645,12 +699,14 @@ export class LearnStore implements LearnStoreApi {
 		if (!LEVELS.includes(target) || target < 1) problems.push("The target level must be an integer from 1 to 5");
 		if (problems.length) throw new ValidationError(problems);
 		const base = slugify(name, 40, "workspace");
+		const root = this.rootOf(input.owner);
 		let id = base;
-		for (let n = 2; this.workspace(id) || existsSync(this.dirOf(id)); n++) id = `${base.slice(0, 40 - `-${n}`.length).replace(/-+$/, "")}-${n}`;
+		// ids are unique across owners (the primary key), so a taken id is skipped even when its folder is elsewhere
+		for (let n = 2; this.workspace(id) || existsSync(join(root, id)); n++) id = `${base.slice(0, 40 - `-${n}`.length).replace(/-+$/, "")}-${n}`;
 		const at = this.now();
-		mkdirSync(join(this.dirOf(id), "references"), { recursive: true });
+		mkdirSync(join(root, id, "references"), { recursive: true });
 		this.db.transaction(() => {
-			this.db.query("INSERT INTO workspaces (id, name, goal, target, phase, created_at, updated_at) VALUES (?, ?, ?, ?, 'setup', ?, ?)").run(id, name, (input.goal ?? "").trim(), target, at, at);
+			this.db.query("INSERT INTO workspaces (id, name, goal, target, phase, created_at, updated_at, owner) VALUES (?, ?, ?, ?, 'setup', ?, ?, ?)").run(id, name, (input.goal ?? "").trim(), target, at, at, input.owner ?? null);
 			this.db.query("INSERT INTO phase_history (workspace_id, phase, by, at) VALUES (?, 'setup', 'learner', ?)").run(id, at);
 		})();
 		this.emit(id);
@@ -899,7 +955,7 @@ export class LearnStore implements LearnStoreApi {
 		return r ? planOf(r) : undefined;
 	}
 
-	savePlan(sessionId: string, input: { name: string; goal: string; target: TargetLevel; topic: string; technical: boolean; subskills: PlannedSubskill[]; notes?: string }): CoursePlan {
+	savePlan(sessionId: string, input: { name: string; goal: string; target: TargetLevel; topic: string; technical: boolean; subskills: PlannedSubskill[]; notes?: string }, owner?: string): CoursePlan {
 		this.sessionId(sessionId);
 		const prev = this.plan(sessionId);
 		const problems: string[] = [];
@@ -920,9 +976,9 @@ export class LearnStore implements LearnStoreApi {
 		const revision = (prev?.revision ?? 0) + 1;
 		this.db
 			.query(
-				"INSERT INTO plans (session_id, name, goal, target, topic, technical, subskills, notes, revision, workspace_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) ON CONFLICT(session_id) DO UPDATE SET name = excluded.name, goal = excluded.goal, target = excluded.target, topic = excluded.topic, technical = excluded.technical, subskills = excluded.subskills, notes = excluded.notes, revision = excluded.revision, updated_at = excluded.updated_at",
+				"INSERT INTO plans (session_id, name, goal, target, topic, technical, subskills, notes, revision, workspace_id, updated_at, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?) ON CONFLICT(session_id) DO UPDATE SET name = excluded.name, goal = excluded.goal, target = excluded.target, topic = excluded.topic, technical = excluded.technical, subskills = excluded.subskills, notes = excluded.notes, revision = excluded.revision, updated_at = excluded.updated_at, owner = COALESCE(plans.owner, excluded.owner)",
 			)
-			.run(sessionId, name, goal, input.target, topic, input.technical ? 1 : 0, JSON.stringify(clean), notes || null, revision, this.now());
+			.run(sessionId, name, goal, input.target, topic, input.technical ? 1 : 0, JSON.stringify(clean), notes || null, revision, this.now(), owner ?? null);
 		this.emitPlan(sessionId);
 		return this.plan(sessionId) as CoursePlan;
 	}
@@ -951,7 +1007,8 @@ export class LearnStore implements LearnStoreApi {
 		return files.toSorted((a, b) => a.addedAt.localeCompare(b.addedAt) || a.name.localeCompare(b.name));
 	}
 
-	addDraftFile(sessionId: string, input: { name: string; data: Uint8Array }): DraftFile {
+	/** `owner`: the lobby chat's user, so the change reaches them before any plan (which records the owner) is saved. */
+	addDraftFile(sessionId: string, input: { name: string; data: Uint8Array }, owner?: string): DraftFile {
 		const dir = this.draftDir(sessionId);
 		const plan = this.plan(sessionId);
 		if (plan?.workspaceId) refuse("The course was already created from this chat; files can no longer be attached");
@@ -963,16 +1020,16 @@ export class LearnStore implements LearnStoreApi {
 		let name = wanted;
 		for (let n = 2; existsSync(join(dir, name)); n++) name = numbered(wanted, n);
 		writeFileSync(join(dir, name), input.data);
-		this.emitPlan(sessionId);
+		this.emitPlan(sessionId, owner);
 		return this.listDraftFiles(sessionId).find((f) => f.name === name) as DraftFile;
 	}
 
-	removeDraftFile(sessionId: string, name: string): void {
+	removeDraftFile(sessionId: string, name: string, owner?: string): void {
 		const dir = this.draftDir(sessionId);
 		if (this.plan(sessionId)?.workspaceId) refuse("The course was already created from this chat; its files can no longer change");
 		if (!name || name !== basename(name) || name === "." || name === ".." || !existsSync(join(dir, name))) refuse(`There is no attached file "${name}"`);
 		rmSync(join(dir, name), { force: true });
-		this.emitPlan(sessionId);
+		this.emitPlan(sessionId, owner);
 	}
 
 	planSnapshot(sessionId: string): PlanSnapshot {
@@ -988,15 +1045,16 @@ export class LearnStore implements LearnStoreApi {
 		let ws: WorkspaceSummary;
 		this.quiet++;
 		try {
-			ws = this.createWorkspace({ name: plan.name, goal: plan.goal, target: plan.target });
+			ws = this.createWorkspace({ name: plan.name, goal: plan.goal, target: plan.target, ...(plan.owner !== undefined ? { owner: plan.owner } : {}) });
 			try {
 				this.storeSkillMap(ws.id, { topic: plan.topic, technical: plan.technical, subskills: plan.subskills });
 				for (const f of files) this.addFile(ws.id, { name: f.name, data: new Uint8Array(readFileSync(f.path)) });
 				this.db.query("UPDATE plans SET workspace_id = ? WHERE session_id = ?").run(ws.id, sessionId);
 			} catch (e) {
 				// leave nothing half-created: the plan stays open and the workspace goes (nothing was broadcast)
+				const dir = this.dirOf(ws.id); // before the row goes: the folder depends on the owner
 				this.db.query("DELETE FROM workspaces WHERE id = ?").run(ws.id);
-				rmSync(this.dirOf(ws.id), { recursive: true, force: true });
+				rmSync(dir, { recursive: true, force: true });
 				throw e;
 			}
 		} finally {
