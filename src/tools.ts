@@ -580,7 +580,7 @@ export function planText(store: LearnStoreApi, sessionId: string): string {
 }
 
 /** The Planner's tool definitions for one lobby session. */
-export function planTools(store: LearnStoreApi, sessionId: string): SdkMcpToolDefinition<any>[] {
+export function planTools(store: LearnStoreApi, sessionId: string, owner?: string): SdkMcpToolDefinition<any>[] {
 	return [
 		tool(
 			"plan_get",
@@ -611,7 +611,7 @@ export function planTools(store: LearnStoreApi, sessionId: string): SdkMcpToolDe
 				notes: z.string().optional().describe(`Short markdown note on approach, scope, order or what is left out (at most ${MAX_PLAN_NOTES_CHARS} characters).`),
 			},
 			guarded((a) => {
-				const plan = store.savePlan(sessionId, a);
+				const plan = store.savePlan(sessionId, a, owner);
 				return ok(`Saved the plan as revision ${plan.revision}. ${planMarker(plan.revision)} The learner sees it as a card in the chat; do not repeat it, say in a sentence or two what changed.`);
 			}),
 			{ annotations: { title: "Save the course plan", ...WRITE } },
@@ -620,6 +620,6 @@ export function planTools(store: LearnStoreApi, sessionId: string): SdkMcpToolDe
 }
 
 /** An in-process MCP server with the Planner's tools for one lobby session. One per query(). */
-export function createPlanServer(store: LearnStoreApi, sessionId: string): McpSdkServerConfigWithInstance {
-	return createSdkMcpServer({ name: PLAN_SERVER, version: "1.0.0", alwaysLoad: true, tools: planTools(store, sessionId) });
+export function createPlanServer(store: LearnStoreApi, sessionId: string, owner?: string): McpSdkServerConfigWithInstance {
+	return createSdkMcpServer({ name: PLAN_SERVER, version: "1.0.0", alwaysLoad: true, tools: planTools(store, sessionId, owner) });
 }

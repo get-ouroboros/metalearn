@@ -202,14 +202,14 @@ test("the peer note: other sessions of the same workspace, none in the lobby", a
 	const dir = store.dirOf(ws.id);
 	const b = sessions.add("second", undefined, dir);
 	await b.session.chat(TUTOR, "study eigenvalues");
-	const note = peerNote(sessions, store.workspacesRoot, a.sessionId)!;
+	const note = peerNote(sessions, store, a.sessionId)!;
 	expect(note).toContain("same workspace");
 	expect(note).toContain("1)");
-	expect(peerNote(sessions, store.workspacesRoot, "second")).toBeUndefined();
+	expect(peerNote(sessions, store, "second")).toBeUndefined();
 	const lobby = sessions.add("lobby");
 	const other = sessions.add("lobby-2");
 	await other.session.chat(TUTOR, "hello");
-	expect(peerNote(sessions, store.workspacesRoot, lobby.id)).toBeUndefined();
+	expect(peerNote(sessions, store, lobby.id)).toBeUndefined();
 });
 
 test("a lobby session's tutor keeps the session's cwd and has no workspace", () => {
@@ -427,4 +427,124 @@ test("opening a closed-book test closes the side chats of the workspace's live s
 	store.showWidget(ws.id, { payload: exam(true) });
 	expect(closed).toEqual(["a1", "a2", "a1", "a2"]);
 	off();
+});
+
+test("env and forceTutor: the owner reaches the callbacks and the backends' options", async () => {
+	const owners: (string | undefined)[] = [];
+	let forced: { model?: string; effort?: "low" | "high" } = { model: "forced-1", effort: "low" };
+	const { deps, store, tutors } = setup({
+		env: (o) => (owners.push(o), { ANTHROPIC_BASE_URL: `http://meter/${o}` }),
+		forceTutor: (o) => (owners.push(o), forced),
+	});
+	const ws = store.createWorkspace({ name: "A" });
+	const dir = store.dirOf(ws.id);
+	// a chat saved with another model: the forced one wins in the role the page shows and in what the store saves
+	const s = buildSession(deps, "s1", () => undefined, dir, { role: { spec: "claude:saved", effort: "high" } }, "alice");
+	closers.push(() => s.close());
+	expect(s.snapshot().roles[TUTOR]).toMatchObject({ spec: "claude:forced-1", effort: "low" });
+	expect(owners).toContain("alice");
+	const opts = tutors[0]!.opts;
+	expect(opts.forced!()).toEqual(forced);
+	expect(opts.env).toBeInstanceOf(Function);
+	expect((opts.env as () => Record<string, string>)()).toEqual({ ANTHROPIC_BASE_URL: "http://meter/alice" });
+	// a later change is picked up by the next query, not frozen at build time
+	forced = { effort: "high" };
+	expect(opts.forced!()).toEqual({ effort: "high" });
+	// side chats get them too
+	const create = backendFactory(deps, "s1", dir, deps.stores.get("s1")!, undefined, "bob");
+	create("claude", { role: TUTOR, model: "m", effort: "low", side: true, askPermission: async () => true, askQuestion: async () => undefined });
+	expect(tutors.at(-1)!.opts.side).toBe(true);
+	expect(tutors.at(-1)!.opts.forced!()).toEqual(forced);
+	expect(owners.at(-1)).toBe("bob");
+	// a plain record is passed as is
+	const { deps: d2, tutors: t2, store: st2 } = setup({ env: { A: "b" } });
+	const s2 = buildSession(d2, "s2", () => undefined, st2.dirOf(st2.createWorkspace({ name: "B" }).id));
+	closers.push(() => s2.close());
+	expect(t2[0]!.opts.env).toEqual({ A: "b" });
+	expect(t2[0]!.opts.forced).toBeUndefined();
+	expect(s2.snapshot().roles[TUTOR]).toMatchObject({ spec: "claude:claude-opus-5-5", effort: "medium" });
+});
+
+test("without env or forceTutor a saved role is restored and the backend gets neither", () => {
+	const { deps, tutors } = setup();
+	const s = buildSession(deps, "s1", () => undefined, undefined, { role: { spec: "claude:saved", effort: "high" } });
+	closers.push(() => s.close());
+	expect(s.snapshot().roles[TUTOR]).toMatchObject({ spec: "claude:saved", effort: "high" });
+	expect("env" in tutors[0]!.opts).toBe(false);
+	expect("forced" in tutors[0]!.opts).toBe(false);
+});
+
+test("an owner's lobby session defaults to their own folder and its tutor is told the owner", () => {
+	const { deps, store, sessions, tutors } = setup();
+	const a = sessions.add("a", undefined, undefined, undefined, "alice");
+	expect(a.session.cwd).toBe(store.rootOf("alice"));
+	expect(a.owner).toBe("alice");
+	expect(tutors[0]!.opts.owner).toBe("alice");
+	expect(sessions.add("none").session.cwd).toBe(store.workspacesRoot);
+	expect(buildSession(deps, "x", () => undefined, undefined, undefined, "bob").cwd).toBe(store.rootOf("bob"));
+	closers.push(() => sessions.closeAll());
+});
+
+test("openWorkspace gives the session the workspace's owner, and finds only that owner's live session", () => {
+	const { deps, store, sessions } = setup();
+	const mine = store.createWorkspace({ name: "Mine", owner: "alice" });
+	const open = openWorkspace(deps, sessions, mine.id, "alice");
+	expect(sessions.ownerOf(open.sessionId)).toBe("alice");
+	expect(sessions.get(open.sessionId).session.cwd).toBe(store.dirOf(mine.id));
+	expect(openWorkspace(deps, sessions, mine.id, "alice").sessionId).toBe(open.sessionId);
+	// another user's workspace is "not found", and a session of someone else in the same folder is not reused
+	expect(() => openWorkspace(deps, sessions, mine.id, "bob")).toThrow(`There is no workspace "${mine.id}".`);
+	const unowned = store.createWorkspace({ name: "Shared" });
+	const foreign = sessions.add("foreign", undefined, store.dirOf(unowned.id), undefined, "alice");
+	expect(() => openWorkspace(deps, sessions, unowned.id, "alice")).toThrow("There is no workspace");
+	const own = openWorkspace(deps, sessions, unowned.id).sessionId;
+	expect(own).not.toBe(foreign.id);
+	expect(sessions.ownerOf(own)).toBeUndefined();
+});
+
+test("resumeSession restores an owner's lobby session and a workspace session under their owner", async () => {
+	const { deps, store, sessions } = setup();
+	const lobby = sessions.add("lobby-a", undefined, undefined, undefined, "alice");
+	await lobby.session.chat(TUTOR, "hello");
+	const ws = store.createWorkspace({ name: "W", owner: "bob" });
+	const w = openWorkspace(deps, sessions, ws.id, "bob");
+	await sessions.get(w.sessionId).session.chat(TUTOR, "hi");
+	deps.stores.flushHistory();
+	await sessions.closeAll();
+	const again = createSessionManager(deps);
+	closers.push(() => again.closeAll());
+	expect(resumeSession(deps, again, "lobby-a")).toEqual({ sessionId: "lobby-a" });
+	expect(again.ownerOf("lobby-a")).toBe("alice");
+	expect(again.get("lobby-a").session.cwd).toBe(store.rootOf("alice"));
+	resumeSession(deps, again, w.sessionId);
+	expect(again.ownerOf(w.sessionId)).toBe("bob");
+});
+
+test("the peer note does not cross owners", async () => {
+	const { store, sessions } = setup();
+	const dir = store.dirOf(store.createWorkspace({ name: "A" }).id);
+	const a = sessions.add("a", undefined, dir, undefined, "alice");
+	const b = sessions.add("b", undefined, dir, undefined, "bob");
+	await b.session.chat(TUTOR, "study");
+	expect(peerNote(sessions, store, a.id)).toBeUndefined();
+	const a2 = sessions.add("a2", undefined, dir, undefined, "alice");
+	await a2.session.chat(TUTOR, "study");
+	expect(peerNote(sessions, store, a.id)).toContain("same workspace");
+	// an owner's lobby is a lobby
+	const l1 = sessions.add("l1", undefined, store.rootOf("alice"), undefined, "alice");
+	const l2 = sessions.add("l2", undefined, store.rootOf("alice"), undefined, "alice");
+	await l2.session.chat(TUTOR, "hello");
+	expect(peerNote(sessions, store, l1.id)).toBeUndefined();
+});
+
+test("feedbackFor serves the sessions that have an owner, feedback the others", () => {
+	const mk = (name: string) => ({ add: (r: unknown) => void added.push(`${name}:${(r as { sessionId: string }).sessionId}`), list: () => [] as never }) as never;
+	const added: string[] = [];
+	const { deps, store, tutors } = setup({ feedback: mk("shared"), feedbackFor: (o) => mk(o) });
+	const dir = store.rootOf();
+	buildSession(deps, "u", () => undefined, dir);
+	buildSession(deps, "o", () => undefined, store.rootOf("alice"), undefined, "alice");
+	const report = { title: "t", details: "d", category: "bug" } as never;
+	for (const t of tutors) void t.opts.onFeedback?.(report);
+	expect(added).toEqual(["shared:u", "alice:o"]);
 });

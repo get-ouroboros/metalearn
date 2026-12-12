@@ -62,6 +62,7 @@
     "./session": "./src/session.ts",
     "./page": "./src/page.ts",
     "./tools": "./src/tools.ts",
+    "./tutor-backend": "./src/tutor-backend.ts",
     "./types": "./src/types.ts",
     "./terminal": "./src/terminal.ts",
     "./web": "./web/embed.ts",

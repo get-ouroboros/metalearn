@@ -34,10 +34,15 @@ export const MAX_ANSWER_CHARS = 50_000;
 
 /** What the page bridge needs besides the store. */
 export interface LearnPageOptions {
-	/** The live sessions (SessionManager): looked up by id for startPlacement and submit. */
-	sessions: { all(): { id: string; session: Pick<Session, "cwd" | "after" | "busy"> }[] };
-	/** Opens the workspace's session (session.ts, openWorkspace); throws a sentence when it can't. */
-	openWorkspace: (workspaceId: string) => { sessionId: string };
+	/** The live sessions (SessionManager): looked up by id for startPlacement and submit. With a principal, `all` returns
+	 *  only that user's. */
+	sessions: { all(principal?: string): { id: string; owner?: string; session: Pick<Session, "cwd" | "after" | "busy"> }[] };
+	/** Opens the workspace's session (session.ts, openWorkspace); throws a sentence when it can't, or when the workspace
+	 *  is not the principal's. */
+	openWorkspace: (workspaceId: string, principal?: string) => { sessionId: string };
+	/** True when users sign in (startServer's `authenticate`): a change to data without an owner is then published to
+	 *  nobody, so legacy unowned workspaces never reach a signed-in user. Default: single-user, changes go to everyone. */
+	multiUser?: boolean;
 	/** Where a failed background turn is reported. Default: console.error. */
 	onError?: (e: Error) => void;
 	/** The learner's shells for terminal exercises; undefined turns them off (--no-run-code). */
@@ -46,13 +51,14 @@ export interface LearnPageOptions {
 
 export interface LearnPage {
 	/** For startServer's onConnect: sends the client the workspace list and its session's workspace, if any. */
-	onConnect: (send: (msg: unknown) => void, ctx: { sessionId: string; session: Pick<Session, "cwd"> }) => void;
+	onConnect: (send: (msg: unknown) => void, ctx: { sessionId: string; session: Pick<Session, "cwd">; principal?: string }) => void;
 	/** For startServer's onMessage: handles the `learn.*` messages (throwing a readable sentence when one is refused,
 	 *  which upstream sends back as `rejected`, echoing the request id); false for any other type. */
-	onMessage: (msg: CustomMessage, ctx: Pick<MessageContext, "reply">) => boolean;
-	/** Publishes the workspace list, and the snapshot of a changed workspace, through `publish` (startServer's, to
-	 *  every client) after every change to the store. Returns a function that stops it. */
-	publishTo: (publish: (msg: LearnServerMessage) => void) => () => void;
+	onMessage: (msg: CustomMessage, ctx: Pick<MessageContext, "reply" | "principal">) => boolean;
+	/** Publishes the workspace list, and the snapshot of a changed workspace, through `publish` (startServer's) after every
+	 *  change to the store: to the owner's clients only when the data has an owner, else to every client (to nobody with
+	 *  `multiUser`). Plan changes go to the plan's owner. Returns a function that stops it. */
+	publishTo: (publish: (msg: LearnServerMessage, principal?: string) => void) => () => void;
 }
 
 // --- field checks: each throws a sentence naming what is wrong ---
@@ -145,27 +151,40 @@ const snapshotMessage = (snapshot: WorkspaceSnapshot): LearnServerMessage => ({ 
 
 export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPage {
 	const onError = opts.onError ?? ((e: Error) => console.error(`metalearn: ${e.message}`));
-	const workspacesMessage = (): LearnServerMessage => ({ type: "learn.workspaces", workspaces: store.listWorkspaces(), root: store.workspacesRoot });
+	// The page compares a session's cwd with `root` to tell the lobby, so it is the principal's own root.
+	const workspacesMessage = (principal?: string): LearnServerMessage => ({ type: "learn.workspaces", workspaces: store.listWorkspaces(principal), root: store.rootOf(principal) });
 
-	const existing = (id: string) => {
-		if (!store.workspace(id)) throw new Error(`There is no workspace "${id}".`);
-		return id;
+	/** A workspace the principal owns; another user's is reported exactly like an unknown id. */
+	const owned = (id: string, principal?: string) => {
+		const ws = store.workspace(id);
+		if (!ws || (principal !== undefined && ws.owner !== principal)) throw new Error(`There is no workspace "${id}".`);
+		return ws;
 	};
+	const existing = (id: string, principal?: string) => owned(id, principal).id;
 
 	/** The live session `id`, which must be in workspace `wid`'s folder: the learner is talking to that workspace's tutor. */
-	const sessionOf = (wid: string, id: string) => {
-		const entry = opts.sessions.all().find((e) => e.id === id);
+	const sessionOf = (wid: string, id: string, principal?: string) => {
+		const entry = opts.sessions.all(principal).find((e) => e.id === id);
 		if (!entry) throw new Error("That session is not open any more; reopen the workspace.");
 		if (store.workspaceByDir(entry.session.cwd)?.id !== wid) throw new Error("That session belongs to another workspace; reopen this workspace.");
 		return entry.session;
 	};
 
+	/** Unowned data is legacy single-user data once users sign in: no signed-in user may see it. */
+	const hidden = (owner: string | undefined) => owner === undefined && opts.multiUser;
+
+	/** Whether `cwd` is the lobby of `principal` (the workspaces root without one). */
+	const isLobby = (cwd: string, principal?: string) => {
+		const lobby = store.lobbyOwner(cwd);
+		return lobby !== undefined && lobby.owner === principal;
+	};
+
 	/** The `sessionId` of a message: a live session in the lobby (the workspaces root), where courses are planned. */
-	const lobbySession = (msg: Msg): string => {
+	const lobbySession = (msg: Msg, principal?: string): string => {
 		const id = sessionId(msg);
-		const entry = opts.sessions.all().find((e) => e.id === id);
+		const entry = opts.sessions.all(principal).find((e) => e.id === id);
 		if (!entry) throw new Error("That session is not open any more; start a new chat.");
-		if (entry.session.cwd !== store.workspacesRoot) throw new Error("Courses are planned in the lobby chat; this session belongs to a workspace.");
+		if (!isLobby(entry.session.cwd, principal)) throw new Error("Courses are planned in the lobby chat; this session belongs to a workspace.");
 		return id;
 	};
 
@@ -180,51 +199,51 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 
 	return {
 		onConnect: (send, ctx) => {
-			send(workspacesMessage());
+			send(workspacesMessage(ctx.principal));
 			const ws = store.workspaceByDir(ctx.session.cwd);
-			if (ws) send(snapshotMessage(store.snapshot(ws.id)));
-			else if (ctx.session.cwd === store.workspacesRoot) send(planMessage(store.planSnapshot(ctx.sessionId)));
+			if (ws && (ctx.principal === undefined || ws.owner === ctx.principal)) send(snapshotMessage(store.snapshot(ws.id)));
+			else if (isLobby(ctx.session.cwd, ctx.principal)) send(planMessage(store.planSnapshot(ctx.sessionId)));
 		},
 		onMessage: (raw, ctx) => {
 			if (!raw.type.startsWith("learn.")) return false;
 			const msg = raw as LearnClientMessage & Msg;
 			switch (msg.type) {
 				case "learn.list":
-					ctx.reply(workspacesMessage());
+					ctx.reply(workspacesMessage(ctx.principal));
 					return true;
 				case "learn.get": {
-					const id = existing(workspaceId(msg));
+					const id = existing(workspaceId(msg), ctx.principal);
 					ctx.reply(snapshotMessage(store.snapshot(id)));
 					return true;
 				}
 				case "learn.getPlan": {
-					const id = lobbySession(msg);
+					const id = lobbySession(msg, ctx.principal);
 					ctx.reply(planMessage(store.planSnapshot(id)));
 					return true;
 				}
 				case "learn.addDraftFile": {
-					const id = lobbySession(msg);
+					const id = lobbySession(msg, ctx.principal);
 					const name = fileName(msg);
 					const data = decodeBase64(msg.data);
 					if (!data.byteLength) throw new Error("The file is empty.");
-					store.addDraftFile(id, { name, data });
+					store.addDraftFile(id, { name, data }, ctx.principal);
 					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
 					return true;
 				}
 				case "learn.removeDraftFile": {
-					const id = lobbySession(msg);
-					store.removeDraftFile(id, fileName(msg));
+					const id = lobbySession(msg, ctx.principal);
+					store.removeDraftFile(id, fileName(msg), ctx.principal);
 					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
 					return true;
 				}
 				case "learn.createFromPlan": {
-					const id = lobbySession(msg);
+					const id = lobbySession(msg, ctx.principal);
 					const ws = store.createFromPlan(id);
-					ctx.reply({ type: "learn.opened", workspaceId: ws.id, sessionId: opts.openWorkspace(ws.id).sessionId } satisfies LearnServerMessage);
+					ctx.reply({ type: "learn.opened", workspaceId: ws.id, sessionId: opts.openWorkspace(ws.id, ctx.principal).sessionId } satisfies LearnServerMessage);
 					return true;
 				}
 				case "learn.update": {
-					const id = existing(workspaceId(msg));
+					const id = existing(workspaceId(msg), ctx.principal);
 					const name = text(msg, "name", { max: MAX_NAME_CHARS, required: msg.name !== undefined })?.trim();
 					const goal = text(msg, "goal", { max: MAX_GOAL_CHARS })?.trim();
 					const level = target(msg);
@@ -234,12 +253,12 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					return true;
 				}
 				case "learn.open": {
-					const id = existing(workspaceId(msg));
-					ctx.reply({ type: "learn.opened", workspaceId: id, sessionId: opts.openWorkspace(id).sessionId } satisfies LearnServerMessage);
+					const id = existing(workspaceId(msg), ctx.principal);
+					ctx.reply({ type: "learn.opened", workspaceId: id, sessionId: opts.openWorkspace(id, ctx.principal).sessionId } satisfies LearnServerMessage);
 					return true;
 				}
 				case "learn.addFile": {
-					const id = existing(workspaceId(msg));
+					const id = existing(workspaceId(msg), ctx.principal);
 					const name = fileName(msg);
 					const mimeType = text(msg, "mimeType", { max: 200, label: "file type" });
 					const data = decodeBase64(msg.data);
@@ -249,7 +268,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					return true;
 				}
 				case "learn.addNote": {
-					const id = existing(workspaceId(msg));
+					const id = existing(workspaceId(msg), ctx.principal);
 					const title = text(msg, "title", { max: MAX_TITLE_CHARS, required: true, label: "note title" })!.trim();
 					const body = text(msg, "text", { max: MAX_NOTE_CHARS, required: true, label: "note" })!;
 					store.addNote(id, { title, text: body });
@@ -257,7 +276,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					return true;
 				}
 				case "learn.addLink": {
-					const id = existing(workspaceId(msg));
+					const id = existing(workspaceId(msg), ctx.principal);
 					const url = httpUrl(text(msg, "url", { max: MAX_URL_CHARS, required: true, label: "link" })!);
 					const title = text(msg, "title", { max: MAX_TITLE_CHARS, label: "link title" })?.trim();
 					store.addLink(id, { url, ...(title && { title }) });
@@ -265,7 +284,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					return true;
 				}
 				case "learn.removeReference": {
-					const id = existing(workspaceId(msg));
+					const id = existing(workspaceId(msg), ctx.principal);
 					const referenceId = whole(msg, "referenceId", "reference id");
 					if (!store.listReferences(id).some((r) => r.id === referenceId)) throw new Error(`There is no reference #${referenceId} in this workspace.`);
 					store.removeReference(id, referenceId);
@@ -273,9 +292,9 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					return true;
 				}
 				case "learn.startPlacement": {
-					const id = existing(workspaceId(msg));
-					const session = sessionOf(id, sessionId(msg));
-					const ws = store.workspace(id)!;
+					const ws = owned(workspaceId(msg), ctx.principal);
+					const id = ws.id;
+					const session = sessionOf(id, sessionId(msg), ctx.principal);
 					// A course created from a plan arrives with its skill map (agreed while planning): the tutor keeps it. In a
 					// retry, a map means the same (the planned one, or what the failed turn saved).
 					const request = store.skillMap(id) ? PLANNED_PLACEMENT_REQUEST : PLACEMENT_REQUEST;
@@ -285,7 +304,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 						// A retry: the first turn failed before the placement exam was shown. A skill map it saved may be overwritten.
 						if (ws.phase !== "placement" || store.listWidgets(id).some(isPlacementExam)) throw new Error(`The placement can only start from setup; this workspace is in the ${ws.phase} phase.`);
 						// Any chat of the workspace may be running the first placement turn, not only the one asking.
-						if (opts.sessions.all().some((e) => e.session.busy && store.workspaceByDir(e.session.cwd)?.id === id)) throw new Error("The tutor is still working on the placement; wait for it to finish or stop it.");
+						if (opts.sessions.all(ctx.principal).some((e) => e.session.busy && store.workspaceByDir(e.session.cwd)?.id === id)) throw new Error("The tutor is still working on the placement; wait for it to finish or stop it.");
 					}
 					// The turn is the tutor's to run; nothing here waits on it. Errors show in the session's own chat too.
 					session.after(TUTOR, request, undefined, undefined, { hidden: true }).catch(onError);
@@ -293,9 +312,9 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					return true;
 				}
 				case "learn.submit": {
-					const id = existing(workspaceId(msg));
+					const id = existing(workspaceId(msg), ctx.principal);
 					const widgetId = whole(msg, "widgetId", "widget id");
-					const session = sessionOf(id, sessionId(msg));
+					const session = sessionOf(id, sessionId(msg), ctx.principal);
 					const given = answers(msg);
 					const before = store.widget(id, widgetId);
 					if (!before) throw new Error(`There is no widget #${widgetId} in this workspace.`);
@@ -306,7 +325,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					return true;
 				}
 				case "learn.run": {
-					const id = existing(workspaceId(msg));
+					const id = existing(workspaceId(msg), ctx.principal);
 					const widgetId = whole(msg, "widgetId", "widget id");
 					const command = text(msg, "command", { max: MAX_COMMAND_CHARS, required: true })!;
 					if (!terminal) throw new Error("Terminal exercises are off in this session (--no-run-code).");
@@ -330,18 +349,23 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 			}
 		},
 		publishTo: (publish) => {
-			const stopWorkspaces = store.subscribe((id) => {
-				publish(workspacesMessage());
+			// Owned data goes to its owner's clients only. Unowned data goes to everyone, unless users sign in: then it is
+			// legacy single-user data that no signed-in user may see.
+			const stopWorkspaces = store.subscribe((id, owner) => {
+				if (hidden(owner)) return;
+				const to = (msg: LearnServerMessage) => publish(msg, owner);
+				to(workspacesMessage(owner));
 				if (id === undefined) return;
 				try {
-					publish(snapshotMessage(store.snapshot(id)));
+					to(snapshotMessage(store.snapshot(id)));
 				} catch {
 					// the workspace is gone; the list above already says so
 				}
 			});
-			const stopPlans = store.subscribePlans((sid) => {
+			const stopPlans = store.subscribePlans((sid, owner) => {
+				if (hidden(owner)) return;
 				try {
-					publish(planMessage(store.planSnapshot(sid)));
+					publish(planMessage(store.planSnapshot(sid)), owner);
 				} catch {
 					// not a plannable session id
 				}

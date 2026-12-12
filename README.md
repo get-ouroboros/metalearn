@@ -70,9 +70,25 @@ console.log(ml.url);
 await ml.stop();
 ```
 
-`startMetalearn` takes `home`, `port` (default 0, a free port), `host`, `token`, `model`, `effort`, `code` (`"sandbox"`, `"open"` or `"off"`), `yolo`, `terminal`, `webDir` (default the package's prebuilt `web/dist`) and `onWarning`, and returns `{ url, host, port, token, store, sessions, stop() }`. It runs the server without the CLI, terminal keys, restart, self-update or remote control, and never calls `process.exit`. `host` is the page's `<label>.localhost` name (the server always listens on 127.0.0.1). The building blocks are importable as `@get-ouroboros/metalearn/db`, `/session`, `/page`, `/tools`, `/types` and `/terminal`.
+`startMetalearn` takes `home`, `port` (default 0, a free port), `host`, `token`, `model`, `effort`, `code` (`"sandbox"`, `"open"` or `"off"`), `yolo`, `terminal`, `webDir` (default the package's prebuilt `web/dist`), `onWarning` and the host hooks below, and returns `{ url, host, port, token, store, sessions, stop() }`. It runs the server without the CLI, terminal keys, restart, self-update or remote control, and never calls `process.exit`. `host` is the page's `<label>.localhost` name (the server always listens on 127.0.0.1). The building blocks are importable as `@get-ouroboros/metalearn/db`, `/session`, `/page`, `/tools`, `/tutor-backend`, `/types` and `/terminal`.
 
-For a page built on `@get-ouroboros/ouroboros-web`, import upstream's `@get-ouroboros/ouroboros-web/src/main.ts`, then call `initMetalearn()` from `@get-ouroboros/metalearn/web` to register the lobby and plan cards, Workspace panels and widgets. Import `@get-ouroboros/metalearn/web/brand.css` after upstream's stylesheet for metalearn's teal accent. On the server side, pass `learnPage`'s `onConnect` and `onMessage` to `startServer`, then call `page.publishTo((msg) => server.publish(msg))` so store changes reach the page.
+Host hooks, for an app that meters or governs the tutor:
+
+- `env`: extra environment for every query of the tutor and its side chats, idle ones (the model list) included, e.g. `{ ANTHROPIC_BASE_URL: "http://127.0.0.1:9000" }`. It is merged over `process.env` (the Agent SDK would otherwise replace it). A function `(owner) => env` is asked at each query.
+- `tutor`: `(owner) => ({ model, effort })`, read at every real query. What it returns wins over the session's own model and effort, including a chat saved earlier with another model, and the page shows it for new and resumed sessions. `model` is `claude:<id>` or a bare id. A change applies from the next turn; a chat that is already open keeps showing the old pick until it is reopened.
+- `createTutor`: makes the tutor's backends from the options metalearn built. `createTutorBackend` and `tutorBackendOptions` (from `@get-ouroboros/metalearn/tutor-backend`, also re-exported by the main entry) let you wrap its `configure` or change the backend.
+
+`owner` is the user a session belongs to (undefined without `authenticate`).
+
+### Many users in one process
+
+Pass `authenticate: (req) => userId | undefined` (upstream's option: undefined answers 401, the access token is not used) and one process serves many users, each seeing only their own workspaces, chats, plans, settings and feedback.
+
+- No session is opened at start. When a user first connects, `onFirstSession` opens their newest workspace's session, else a new chat in their own lobby (a folder under the workspaces root named for them). Pass `userDir: (userId) => dir` to choose where each user's `settings.json` and `feedback.jsonl` live; the default is `<home>/users/<id as a folder name>`. The wake lock stays shared.
+- The handle has `open(workspaceId, userId?)`, which opens (or reuses) a workspace's session for its owner and throws "There is no workspace" for someone else's, and `publish(msg, userId?)`, which sends a message to one user's clients or to all.
+- A host builds courses and reads progress through `store` with owners: `store.savePlan(sessionId, plan, userId)` then `store.createFromPlan(sessionId)` makes a workspace owned by `userId`, and `store.listWorkspaces(userId)` lists theirs. Store changes are published to the owner only; data without an owner (made before `authenticate` was used) is shown to nobody.
+
+For a page built on `@get-ouroboros/ouroboros-web`, import upstream's `@get-ouroboros/ouroboros-web/src/main.ts`, then call `initMetalearn()` from `@get-ouroboros/metalearn/web` to register the lobby and plan cards, Workspace panels and widgets. Import `@get-ouroboros/metalearn/web/brand.css` after upstream's stylesheet for metalearn's teal accent. On the server side, pass `learnPage`'s `onConnect` and `onMessage` to `startServer`, then call `page.publishTo((msg, principal) => server.publish(msg, principal))` (and pass `multiUser: true` to `learnPage` when you use `authenticate`) so store changes reach the page.
 
 ## Remote access
 

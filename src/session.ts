@@ -21,7 +21,7 @@ import {
 } from "@get-ouroboros/ouroboros-server";
 import { TUTOR } from "./defaults.ts";
 import { redactHistory, redacting, withSend } from "./redact.ts";
-import { type CodeMode, createTutorBackend, scratchDir, type TutorBackendOptions } from "./tutor-backend.ts";
+import { type CodeMode, createTutorBackend, forcedModelId, scratchDir, type TutorBackendOptions } from "./tutor-backend.ts";
 import { type LearnStoreApi, openClosedBook } from "./types.ts";
 
 /** The title of a session outside any workspace. */
@@ -48,8 +48,16 @@ export interface SessionDeps {
 	/** Where the tutor's feedback about the harness goes, and where list_feedback reads it back. Without it the tutor
 	 *  gets no feedback tool. */
 	feedback?: Pick<FeedbackStore, "add" | "list">;
+	/** The feedback store of a user, used instead of `feedback` for the sessions they own (multi-user hosts). */
+	feedbackFor?: (owner: string) => Pick<FeedbackStore, "add" | "list">;
 	/** Makes the tutor's backends (tests). Default: createTutorBackend. */
 	createTutor?: (opts: TutorBackendOptions) => Backend;
+	/** Added to the environment of every query of the tutor and its side chats. A function is asked at each query, with
+	 *  the session's owner (undefined in single-user use). */
+	env?: Record<string, string> | ((owner: string | undefined) => Record<string, string> | undefined);
+	/** The model and effort the tutor must use for `owner`, read at every real query: they win over the session's own
+	 *  (saved or chosen on the page). `model` is `claude:<id>` or a bare id. (`tutor` above is the default config.) */
+	forceTutor?: (owner: string | undefined) => { model?: string; effort?: Effort } | undefined;
 }
 
 /** The saved-session stores of every session built (closed ones too), so their transcripts can be flushed on removal,
@@ -101,10 +109,17 @@ export function save(deps: Pick<SessionDeps, "onSaveError">, fn: () => void) {
 	}
 }
 
-/** The tutor role from the config, or from a saved session's role when it is a Claude model. */
-export function tutorRole(config: TutorConfig, saved?: ResumeState["role"]): RoleOption {
+/** The tutor role from the config, or from a saved session's role when it is a Claude model; a forced model or effort
+ *  wins over both, so the page shows what the tutor will use. */
+export function tutorRole(config: TutorConfig, saved?: ResumeState["role"], forced?: { model?: string; effort?: Effort }): RoleOption {
 	const useSaved = saved && parseModelSpec(saved.spec).kind === "claude";
-	return { id: TUTOR, label: "Tutor", spec: useSaved ? saved.spec : config.spec, effort: (useSaved ? saved.effort : undefined) ?? config.effort };
+	const model = forcedModelId(forced?.model);
+	return {
+		id: TUTOR,
+		label: "Tutor",
+		spec: model ? `claude:${model}` : useSaved ? saved.spec : config.spec,
+		effort: forced?.effort ?? (useSaved ? saved.effort : undefined) ?? config.effort,
+	};
 }
 
 /** Sent as the error of a /btw question asked during a closed-book test. */
@@ -121,21 +136,27 @@ function pausedDuringClosedBook<B extends Backend>(backend: B, closedBookOpen: (
 
 /** The backend factory upstream's Session calls for the tutor and its side chats. The resumed session (id and cost) goes to the first
  *  tutor backend only; the tutor's cumulative cost is saved as it changes (a side chat's is not). Other kinds are refused; the session declares kinds: ["claude"], so the model list never asks. */
-export function backendFactory(deps: SessionDeps, id: string, cwd: string, store: SessionStore, resume?: Pick<ResumeState, "sessionId" | "costUsd">): BackendFactory {
+export function backendFactory(deps: SessionDeps, id: string, cwd: string, store: SessionStore, resume?: Pick<ResumeState, "sessionId" | "costUsd">, owner?: string): BackendFactory {
 	const make = deps.createTutor ?? createTutorBackend;
 	// A workspace session's tutor runs in <workspace>/scratch (the sandbox makes its cwd writable), whatever the code
 	// mode, so the Claude transcript folder stays the same when flags change. The lobby keeps the session's cwd.
 	const workspaceId = deps.store.workspaceByDir(cwd)?.id;
 	const backendCwd = workspaceId ? scratchDir(cwd) : cwd;
-	const { feedback } = deps;
+	const feedback = owner !== undefined && deps.feedbackFor ? deps.feedbackFor(owner) : deps.feedback;
 	// Tutor turns only, not side chats. A failed save throws, so the agent is told its feedback was not recorded.
 	const onFeedback: TutorBackendOptions["onFeedback"] = feedback && ((report) => void feedback.add({ ...report, sessionId: id, cwd }));
 	const listFeedback: TutorBackendOptions["listFeedback"] = feedback && (() => feedback.list());
+	const { env, forceTutor } = deps;
+	// Asked at each query, so the owner's current values apply from the next one.
+	const host: Pick<TutorBackendOptions, "env" | "forced"> = {
+		...(env && { env: typeof env === "function" ? () => env(owner) : env }),
+		...(forceTutor && { forced: () => forceTutor(owner) }),
+	};
 	let first = true;
 	return (kind, { side, ...o }) => {
 		if (kind !== "claude") throw new Error(`metalearn runs Claude models only, so "${kind}:${o.model}" can't be used for the tutor.`);
 		if (workspaceId) mkdirSync(backendCwd, { recursive: true });
-		const common = { ...o, cwd: backendCwd, workspaceId, store: deps.store, sessionId: id, onNotice: deps.onNotice };
+		const common = { ...o, cwd: backendCwd, workspaceId, owner, store: deps.store, sessionId: id, onNotice: deps.onNotice, ...host };
 		if (side) return pausedDuringClosedBook(redacting(make({ ...common, side: true })), () => !!workspaceId && !!openClosedBook(deps.store.listWidgets(workspaceId, { status: "open" })));
 		const resumed = first ? resume : undefined;
 		first = false;
@@ -158,16 +179,18 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 
 /**
  * A session with its saved-session store (written as it changes) and transcript saving. `cwd` is the workspace folder
- * (default: the workspaces root, the lobby). `resume` only to continue a saved session or a fork.
+ * (default: the owner's lobby, the workspaces root without an owner). `resume` only to continue a saved session or a fork.
  * Its builder signature is upstream's SessionBuilder with the resume state in place of a fork.
  */
-export function buildSession(deps: SessionDeps, id: string, peers: () => string | undefined, cwd: string = deps.store.workspacesRoot, resume?: ResumeState): Session {
-	const role = tutorRole(deps.tutor, resume?.role);
+export function buildSession(deps: SessionDeps, id: string, peers: () => string | undefined, cwd?: string, resume?: ResumeState, owner?: string): Session {
+	// The lobby is the owner's own folder, so users never share a cwd.
+	cwd ??= deps.store.rootOf(owner);
+	const role = tutorRole(deps.tutor, resume?.role, deps.forceTutor?.(owner));
 	// --yolo for every session, or a resumed session's own /yolo.
 	const yolo = deps.yolo || !!resume?.yolo;
 	const store = new SessionStore({ id, cwd, yolo, roles: { [TUTOR]: { spec: role.spec, effort: role.effort, sessionId: resume?.sessionId, costUsd: resume?.costUsd } } }, deps.sessionsDir);
 	const session = new Session({
-		create: backendFactory(deps, id, cwd, store, resume),
+		create: backendFactory(deps, id, cwd, store, resume, owner),
 		parseSpec: parseModelSpec,
 		cwd,
 		roles: [role],
@@ -197,10 +220,10 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
  * the lobby). Replaces SessionManager.peerNote, whose wording is about coding agents editing and committing files.
  * Every session of a workspace has its name as title, so the peers are told apart by whether they are busy.
  */
-export function peerNote(sessions: Pick<SessionManager, "all">, lobby: string, id: string): string | undefined {
+export function peerNote(sessions: Pick<SessionManager, "all">, store: Pick<LearnStoreApi, "lobbyOwner">, id: string): string | undefined {
 	const self = sessions.all().find((e) => e.id === id);
-	if (!self || self.session.cwd === lobby) return undefined;
-	const peers = sessions.all().filter((e) => e.id !== id && e.session.cwd === self.session.cwd && (e.session.busy || e.session.title));
+	if (!self || store.lobbyOwner(self.session.cwd) !== undefined) return undefined;
+	const peers = sessions.all().filter((e) => e.id !== id && e.owner === self.owner && e.session.cwd === self.session.cwd && (e.session.busy || e.session.title));
 	if (!peers.length) return undefined;
 	const busy = peers.filter((e) => e.session.busy).length;
 	return (
@@ -211,9 +234,9 @@ export function peerNote(sessions: Pick<SessionManager, "all">, lobby: string, i
 
 /** upstream's SessionBuilder for a manager: forks continue the source's conversation. */
 export function sessionBuilder(deps: SessionDeps, sessions: () => SessionManager) {
-	return (id: string, _peers: () => string | undefined, cwd?: string, fork?: SessionFork) => {
+	return (id: string, _peers: () => string | undefined, cwd?: string, fork?: SessionFork, owner?: string) => {
 		const resume: ResumeState | undefined = fork && { sessionId: fork.resume[TUTOR], restore: fork.restore, role: fork.roles[TUTOR] };
-		return buildSession(deps, id, () => peerNote(sessions(), deps.store.workspacesRoot, id), cwd, resume);
+		return buildSession(deps, id, () => peerNote(sessions(), deps.store, id), cwd, resume, owner);
 	};
 }
 
@@ -250,10 +273,10 @@ export function closeSideChatsOnClosedBook(store: LearnStoreApi, sessions: Pick<
 
 type Sessions = Pick<SessionManager, "all" | "add">;
 
-/** Re-adds saved session `id` under `dir` (undefined: the lobby) with its tutor's conversation and transcript restored. */
-function addSaved(deps: SessionDeps, sessions: Sessions, id: string, saved: SavedSession, dir: string | undefined): { sessionId: string } {
+/** Re-adds saved session `id` for `owner` under `dir` (undefined: the owner's lobby) with its tutor's conversation and transcript restored. */
+function addSaved(deps: SessionDeps, sessions: Sessions, id: string, saved: SavedSession, dir: string | undefined, owner: string | undefined): { sessionId: string } {
 	const resume: ResumeState = { sessionId: saved.roles[TUTOR]?.sessionId, costUsd: saved.roles[TUTOR]?.costUsd, restore: loadHistory(id, deps.sessionsDir), role: saved.roles[TUTOR], yolo: saved.yolo };
-	const entry = sessions.add(id, (sid, _peers, cwd) => buildSession(deps, sid, () => peerNote(sessions, deps.store.workspacesRoot, sid), cwd, resume), dir);
+	const entry = sessions.add(id, (sid, _peers, cwd, _fork, o) => buildSession(deps, sid, () => peerNote(sessions, deps.store, sid), cwd, resume, o), dir, undefined, owner);
 	return { sessionId: entry.id };
 }
 
@@ -264,22 +287,26 @@ function addSaved(deps: SessionDeps, sessions: Sessions, id: string, saved: Save
 export function resumeSession(deps: SessionDeps, sessions: Sessions, id: string): { sessionId: string } {
 	if (sessions.all().some((e) => e.id === id)) throw new Error(`session ${id} is already open`);
 	const saved = loadSaved(id, deps.sessionsDir, [TUTOR]);
-	if (saved.cwd === deps.store.workspacesRoot) return addSaved(deps, sessions, id, saved, undefined);
+	// Any owner's lobby: the owner is the one whose folder it is.
+	const lobby = deps.store.lobbyOwner(saved.cwd);
+	if (lobby) return addSaved(deps, sessions, id, saved, undefined, lobby.owner);
 	const ws = deps.store.workspaceByDir(saved.cwd);
 	if (!ws) throw new Error(`saved session ${id} belongs to ${saved.cwd}, which is not a workspace`);
-	return addSaved(deps, sessions, id, saved, deps.store.dirOf(ws.id));
+	return addSaved(deps, sessions, id, saved, deps.store.dirOf(ws.id), ws.owner);
 }
 
 /**
  * Opens a workspace's session: its live one, else the latest saved one (its tutor's conversation and transcript
- * restored), else a new one in the workspace folder. Throws a sentence when the workspace does not exist.
+ * restored), else a new one in the workspace folder. Throws a sentence when the workspace does not exist (or, with `principal`, is not theirs).
  */
-export function openWorkspace(deps: SessionDeps, sessions: Sessions, workspaceId: string): { sessionId: string } {
-	if (!deps.store.workspace(workspaceId)) throw new Error(`There is no workspace "${workspaceId}".`);
+export function openWorkspace(deps: SessionDeps, sessions: Sessions, workspaceId: string, principal?: string): { sessionId: string } {
+	const ws = deps.store.workspace(workspaceId);
+	// Someone else's workspace is reported like a missing one, so ids can't be probed.
+	if (!ws || (principal !== undefined && ws.owner !== principal)) throw new Error(`There is no workspace "${workspaceId}".`);
 	const dir = deps.store.dirOf(workspaceId);
 	// A deleted folder comes back empty, so the session is recognised as the workspace's (workspaceByDir needs it).
 	mkdirSync(dir, { recursive: true });
-	const live = sessions.all().find((e) => deps.store.workspaceByDir(e.session.cwd)?.id === workspaceId);
+	const live = sessions.all().find((e) => e.owner === ws.owner && deps.store.workspaceByDir(e.session.cwd)?.id === workspaceId);
 	if (live) return { sessionId: live.id };
 
 	const last = deps.store.lastSession(workspaceId);
@@ -287,11 +314,11 @@ export function openWorkspace(deps: SessionDeps, sessions: Sessions, workspaceId
 		try {
 			const saved = loadSaved(last, deps.sessionsDir, [TUTOR]);
 			if (deps.store.workspaceByDir(saved.cwd)?.id !== workspaceId) throw new Error(`saved session ${last} belongs to ${saved.cwd}`);
-			return addSaved(deps, sessions, last, saved, dir);
+			return addSaved(deps, sessions, last, saved, dir, ws.owner);
 		} catch (e) {
 			// An unreadable or mismatched saved session must not stop the workspace from opening.
 			deps.onNotice?.(`could not resume the saved session of ${workspaceId}: ${(e as Error).message}`);
 		}
 	}
-	return { sessionId: sessions.add(newSessionId(), undefined, dir).id };
+	return { sessionId: sessions.add(newSessionId(), undefined, dir, undefined, ws.owner).id };
 }

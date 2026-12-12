@@ -445,3 +445,149 @@ test("run: a widget submitted while the command ran is rejected, not logged", as
 	expect(reply.type).toBe("rejected");
 	expect(store.terminalLog(ws.id, w.id)).toHaveLength(0);
 });
+
+// --- several users ---
+
+function multiSetup(multiUser = true) {
+	const base = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-page-multi-")));
+	dirs.push(base);
+	const store = new LearnStore(join(base, "home"));
+	stores.push(store);
+	const live = new Map<string, { cwd: string; owner?: string }>();
+	const calls: string[] = [];
+	const session = (id: string, cwd: string) => ({ cwd, busy: false, after: async () => void calls.push(id) });
+	const sessions = {
+		all: (principal?: string) => [...live].filter(([, s]) => principal === undefined || s.owner === principal).map(([id, s]) => ({ id, owner: s.owner, session: session(id, s.cwd) })),
+	};
+	const opened: [string, string | undefined][] = [];
+	const page = learnPage(store, { sessions, openWorkspace: (id, p) => (opened.push([id, p]), { sessionId: `session-${id}` }), multiUser, onError: () => {} });
+	const replies: any[] = [];
+	const as = (principal: string | undefined) => (msg: Record<string, unknown>) => page.onMessage(msg as never, { reply: (m) => void replies.push(m), principal });
+	const alice = store.createWorkspace({ name: "Alice course", owner: "alice" });
+	const bob = store.createWorkspace({ name: "Bob course", owner: "bob" });
+	live.set("sa", { cwd: store.dirOf(alice.id), owner: "alice" });
+	live.set("sb", { cwd: store.dirOf(bob.id), owner: "bob" });
+	live.set("la", { cwd: store.rootOf("alice"), owner: "alice" });
+	live.set("lb", { cwd: store.rootOf("bob"), owner: "bob" });
+	return { store, page, as, replies, alice, bob, opened, calls, live };
+}
+
+test("a principal's list holds only their workspaces and their own root", () => {
+	const { as, replies, store, alice, page } = multiSetup();
+	as("alice")({ type: "learn.list" });
+	expect(replies[0].workspaces.map((w: any) => w.id)).toEqual([alice.id]);
+	expect(replies[0].root).toBe(store.rootOf("alice"));
+	const sent: any[] = [];
+	page.onConnect((m) => sent.push(m), { sessionId: "la", session: { cwd: store.rootOf("alice") }, principal: "alice" });
+	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces", "learn.plan"]);
+	expect(sent[0].root).toBe(store.rootOf("alice"));
+	const inWs: any[] = [];
+	page.onConnect((m) => inWs.push(m), { sessionId: "sa", session: { cwd: store.dirOf(alice.id) }, principal: "alice" });
+	expect(inWs.map((m) => m.type)).toEqual(["learn.workspaces", "learn.workspace"]);
+});
+
+test("another user's workspace is refused like an unknown id, by every handler", () => {
+	const { as, bob, alice } = multiSetup();
+	const send = as("alice");
+	const unknown = (type: string, extra: Record<string, unknown> = {}) => {
+		const a = refused(send, { type, workspaceId: "nope", sessionId: "sa", ...extra });
+		const b = refused(send, { type, workspaceId: bob.id, sessionId: "sa", ...extra });
+		expect(b).toBe(a.replace("nope", bob.id));
+		expect(b).toContain("There is no workspace");
+	};
+	unknown("learn.get");
+	unknown("learn.update", { name: "x" });
+	unknown("learn.open");
+	unknown("learn.addFile", { name: "a.txt", data: "" });
+	unknown("learn.addNote", { title: "t", text: "x" });
+	unknown("learn.addLink", { url: "https://example.com" });
+	unknown("learn.removeReference", { referenceId: 1 });
+	unknown("learn.startPlacement");
+	unknown("learn.submit", { widgetId: 1, answers: {} });
+	unknown("learn.run", { widgetId: 1, command: "ls" });
+	expect(send({ type: "learn.get", workspaceId: alice.id })).toBe(true);
+});
+
+test("sessions of another user can't be used: submit/placement need the principal's own session, planning their own lobby", () => {
+	const { as, alice, calls } = multiSetup();
+	const send = as("alice");
+	// bob's session in alice's workspace folder is invisible to alice
+	expect(refused(send, { type: "learn.startPlacement", workspaceId: alice.id, sessionId: "sb" })).toContain("not open any more");
+	expect(send({ type: "learn.startPlacement", workspaceId: alice.id, sessionId: "sa" })).toBe(true);
+	expect(calls).toEqual(["sa"]);
+	expect(refused(send, { type: "learn.getPlan", sessionId: "lb" })).toContain("not open any more");
+	expect(refused(send, { type: "learn.getPlan", sessionId: "sa" })).toContain("lobby");
+	expect(send({ type: "learn.getPlan", sessionId: "la" })).toBe(true);
+	// a lobby of another owner is not alice's lobby even when the session is hers
+	const { as: as2, live, store } = multiSetup();
+	live.set("odd", { cwd: store.rootOf("bob"), owner: "alice" });
+	expect(refused(as2("alice"), { type: "learn.getPlan", sessionId: "odd" })).toContain("lobby");
+});
+
+test("opening and creating a course pass the principal on", () => {
+	const { as, alice, opened, store, replies } = multiSetup();
+	as("alice")({ type: "learn.open", workspaceId: alice.id });
+	expect(opened).toEqual([[alice.id, "alice"]]);
+	store.savePlan("la", { name: "Plan", goal: "g", target: 4, topic: "t", technical: false, subskills: [{ id: "a", name: "A", description: "d" }, { id: "b", name: "B", description: "d" }] }, "alice");
+	as("alice")({ type: "learn.createFromPlan", sessionId: "la" });
+	const made = replies.at(-1);
+	expect(store.workspace(made.workspaceId)?.owner).toBe("alice");
+	expect(opened.at(-1)).toEqual([made.workspaceId, "alice"]);
+});
+
+test("publishTo sends an owner's changes to that owner only", () => {
+	const { page, store, alice, bob } = multiSetup();
+	const sent: [any, string | undefined][] = [];
+	const stop = page.publishTo((m, p) => void sent.push([m, p]));
+	store.addNote(alice.id, { title: "t", text: "x" });
+	expect(sent.map(([m, p]) => [m.type, p])).toEqual([["learn.workspaces", "alice"], ["learn.workspace", "alice"]]);
+	expect(sent[0]![0].workspaces.map((w: any) => w.id)).toEqual([alice.id]);
+	sent.length = 0;
+	store.addNote(bob.id, { title: "t", text: "x" });
+	expect(sent.map(([, p]) => p)).toEqual(["bob", "bob"]);
+	sent.length = 0;
+	store.savePlan("la", { name: "P", goal: "g", target: 4, topic: "t", technical: false, subskills: [{ id: "a", name: "A", description: "d" }, { id: "b", name: "B", description: "d" }] }, "alice");
+	expect(sent.map(([m, p]) => [m.type, p])).toEqual([["learn.plan", "alice"]]);
+	stop();
+	sent.length = 0;
+	store.addNote(alice.id, { title: "u", text: "x" });
+	expect(sent).toEqual([]);
+});
+
+test("publishTo: unowned changes reach everyone, but not in multiUser mode", () => {
+	for (const multiUser of [false, true]) {
+		const { page, store } = multiSetup(multiUser);
+		const legacy = store.createWorkspace({ name: "Legacy" });
+		const sent: [any, string | undefined][] = [];
+		page.publishTo((m, p) => void sent.push([m, p]));
+		store.addNote(legacy.id, { title: "t", text: "x" });
+		store.savePlan("some-session", { name: "P", goal: "g", target: 4, topic: "t", technical: false, subskills: [{ id: "a", name: "A", description: "d" }, { id: "b", name: "B", description: "d" }] });
+		if (multiUser) expect(sent).toEqual([]);
+		else {
+			expect(sent.map(([m, p]) => [m.type, p])).toEqual([["learn.workspaces", undefined], ["learn.workspace", undefined], ["learn.plan", undefined]]);
+			// the full list, every owner's included
+			expect(sent[0]![0].workspaces).toHaveLength(3);
+		}
+	}
+});
+
+test("publishTo: draft files attached before any plan reach their owner in multiUser mode", () => {
+	const { page, as, replies } = multiSetup();
+	const sent: [any, string | undefined][] = [];
+	page.publishTo((m, p) => void sent.push([m, p]));
+	as("alice")({ type: "learn.addDraftFile", sessionId: "la", name: "notes.md", data: b64("hello") });
+	expect(replies.at(-1).type).toBe("learn.ok");
+	expect(sent.map(([m, p]) => [m.type, p])).toEqual([["learn.plan", "alice"]]);
+	expect(sent[0]![0].snapshot.files.map((f: any) => f.name)).toEqual(["notes.md"]);
+	sent.length = 0;
+	as("alice")({ type: "learn.removeDraftFile", sessionId: "la", name: "notes.md" });
+	expect(sent.map(([m, p]) => [m.type, p])).toEqual([["learn.plan", "alice"]]);
+	expect(sent[0]![0].snapshot.files).toEqual([]);
+});
+
+test("onConnect sends no snapshot of a workspace the principal doesn't own", () => {
+	const { page, store, bob } = multiSetup();
+	const sent: any[] = [];
+	page.onConnect((m) => sent.push(m), { sessionId: "x", session: { cwd: store.dirOf(bob.id) }, principal: "alice" });
+	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces"]);
+});

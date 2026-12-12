@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startMetalearn, type Metalearn } from "../src/embed.ts";
@@ -64,4 +64,152 @@ test("a failed start releases the store, so the next start on the same home work
 	const m = await startMetalearn({ home, onWarning: () => {}, createTutor: (o) => new FakeTutor(o) });
 	running.push(m);
 	expect(m.store.listWorkspaces()).toEqual([]);
+});
+
+test("env and tutor options reach the tutor's backend options", async () => {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	const seen: FakeTutor[] = [];
+	const m = await startMetalearn({
+		home: join(base, "home"),
+		onWarning: () => {},
+		createTutor: (o) => (seen.push(new FakeTutor(o)), seen.at(-1)!),
+		env: { ANTHROPIC_BASE_URL: "http://meter" },
+		tutor: () => ({ model: "claude:forced", effort: "low" }),
+	});
+	running.push(m);
+	const o = seen[0]!.opts;
+	expect(o.env).toEqual({ ANTHROPIC_BASE_URL: "http://meter" });
+	expect(o.forced!()).toEqual({ model: "claude:forced", effort: "low" });
+	expect(m.sessions.all()[0]!.session.snapshot().roles.tutor).toMatchObject({ spec: "claude:forced", effort: "low" });
+});
+
+test("createTutorBackend and tutorBackendOptions are exported", async () => {
+	const api = await import("../src/embed.ts");
+	expect(typeof api.createTutorBackend).toBe("function");
+	expect(typeof api.tutorBackendOptions).toBe("function");
+});
+
+// --- several users ---
+
+const seen: FakeTutor[] = [];
+async function startMulti() {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	const m = await startMetalearn({
+		home: join(base, "home"),
+		onWarning: () => {},
+		createTutor: (o) => (seen.push(new FakeTutor(o)), seen.at(-1)!),
+		// the host's own sign-in: here a header names the user
+		authenticate: (req) => req.headers.get("x-user") ?? undefined,
+	});
+	running.push(m);
+	return { m, base };
+}
+
+/** A page's websocket as the user `user`: every message it gets, and a wait for one. */
+async function connect(m: Metalearn, user: string, session?: string) {
+	const ws = new WebSocket(`ws://127.0.0.1:${m.port}/ws${session ? `?session=${session}` : ""}`, { headers: { "x-user": user, origin: `http://127.0.0.1:${m.port}` } } as never);
+	const got: any[] = [];
+	ws.onmessage = (e) => void got.push(JSON.parse(String(e.data)));
+	await new Promise<void>((res, rej) => {
+		ws.onopen = () => res();
+		ws.onerror = () => rej(new Error("websocket failed"));
+	});
+	const waitFor = async (pred: (m: any) => boolean) => {
+		for (let i = 0; i < 200; i++) {
+			const found = got.find(pred);
+			if (found) return found;
+			await Bun.sleep(10);
+		}
+		throw new Error(`no message: ${JSON.stringify(got.map((g) => g.type))}`);
+	};
+	return { ws, got, waitFor, close: () => ws.close() };
+}
+
+test("with authenticate nothing is open at start, and each user gets their own lobby and workspaces", async () => {
+	const { m } = await startMulti();
+	expect(m.sessions.all()).toHaveLength(0);
+	const course = m.store.createWorkspace({ name: "Bob's course", owner: "bob" });
+	const a = await connect(m, "alice");
+	const b = await connect(m, "bob");
+	try {
+		const listA = await a.waitFor((x) => x.type === "learn.workspaces");
+		const listB = await b.waitFor((x) => x.type === "learn.workspaces");
+		// alice has none: a new chat in her lobby
+		expect(listA.workspaces).toEqual([]);
+		expect(listA.root).toBe(m.store.rootOf("alice"));
+		const sa = m.sessions.all("alice");
+		expect(sa).toHaveLength(1);
+		expect(sa[0]!.session.cwd).toBe(m.store.rootOf("alice"));
+		// bob's newest workspace is opened for him
+		expect(listB.workspaces.map((w: any) => w.id)).toEqual([course.id]);
+		const sb = m.sessions.all("bob");
+		expect(sb.map((e) => e.session.cwd)).toEqual([m.store.dirOf(course.id)]);
+		await b.waitFor((x) => x.type === "learn.workspace" && x.snapshot.workspace.id === course.id);
+		// a change to bob's workspace reaches bob only
+		a.got.length = 0;
+		b.got.length = 0;
+		m.store.addNote(course.id, { title: "t", text: "x" });
+		await b.waitFor((x) => x.type === "learn.workspace");
+		expect(a.got.filter((x) => x.type.startsWith("learn."))).toEqual([]);
+		// host helpers: open for a principal, refuse another's workspace, publish to one user
+		expect(m.open(course.id, "bob").sessionId).toBe(sb[0]!.id);
+		expect(() => m.open(course.id, "alice")).toThrow("There is no workspace");
+		m.publish({ type: "hello" }, "alice");
+		await a.waitFor((x) => x.type === "hello");
+		expect(b.got.some((x) => x.type === "hello")).toBe(false);
+	} finally {
+		a.close();
+		b.close();
+	}
+	// unauthenticated requests are refused
+	const denied = await fetch(`http://127.0.0.1:${m.port}/ws`, { headers: { origin: `http://127.0.0.1:${m.port}` } });
+	expect(denied.status).toBe(401);
+});
+
+test("settings and feedback are kept per user under userDir (default <home>/users/<encoded id>)", async () => {
+	const { m, base } = await startMulti();
+	const a = await connect(m, "alice");
+	const odd = await connect(m, "bob@example.com");
+	try {
+		await a.waitFor((x) => x.type === "settings");
+		a.ws.send(JSON.stringify({ type: "setSettings", settings: { checkUpdates: false } }));
+		await Bun.sleep(200);
+		const alice = join(base, "home", "users", "alice");
+		const bob = join(base, "home", "users", `~${Buffer.from("bob@example.com").toString("hex")}`);
+		expect(existsSync(join(alice, "settings.json"))).toBe(true);
+		expect(existsSync(join(bob, "settings.json"))).toBe(false);
+		// an id that is not a plain folder name gets its hex-encoded folder
+		await odd.waitFor((x) => x.type === "settings");
+		odd.ws.send(JSON.stringify({ type: "setSettings", settings: { checkUpdates: false } }));
+		await Bun.sleep(200);
+		expect(existsSync(join(bob, "settings.json"))).toBe(true);
+		expect(existsSync(join(base, "home", "settings.json"))).toBe(false);
+		// the tutor's feedback of a user's session goes to that user's file, and the page's store lists it back
+		await seen.find((t) => t.opts.sessionId === m.sessions.all("alice")[0]!.id)!.opts.onFeedback!({ title: "t", details: "d", category: "bug" } as never);
+		await a.waitFor((x) => x.type === "feedback" && x.entries.length === 1);
+		expect(existsSync(join(alice, "feedback.jsonl"))).toBe(true);
+		expect(existsSync(join(base, "home", "feedback.jsonl"))).toBe(false);
+	} finally {
+		a.close();
+		odd.close();
+	}
+});
+
+test("userDir chooses where a user's files go", async () => {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	const m = await startMetalearn({ home: join(base, "home"), onWarning: () => {}, createTutor: (o) => new FakeTutor(o), authenticate: (req) => req.headers.get("x-user") ?? undefined, userDir: (p) => join(base, "elsewhere", p) });
+	running.push(m);
+	const a = await connect(m, "alice");
+	try {
+		await a.waitFor((x) => x.type === "settings");
+		a.ws.send(JSON.stringify({ type: "setSettings", settings: { checkUpdates: false } }));
+		await Bun.sleep(200);
+		expect(existsSync(join(base, "elsewhere", "alice", "settings.json"))).toBe(true);
+		expect(existsSync(join(base, "home", "users"))).toBe(false);
+	} finally {
+		a.close();
+	}
 });

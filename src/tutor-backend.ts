@@ -4,7 +4,7 @@
 import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
-import { ClaudeBackend, type ClaudeBackendOptions, FEEDBACK_LIST_NOTE, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER } from "@get-ouroboros/ouroboros-server";
+import { ClaudeBackend, type ClaudeBackendOptions, type Effort, FEEDBACK_LIST_NOTE, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, parseModelSpec } from "@get-ouroboros/ouroboros-server";
 import { TASK_WAIT_MS } from "./defaults.ts";
 import { FEEDBACK_NOTE, lobbySidePrompt, plannerPrompt, SIDE_APPEND, tutorPrompt } from "./prompts.ts";
 import { askInWidgets } from "./question-guard.ts";
@@ -50,12 +50,47 @@ export interface TutorBackendConfig {
 	/** The workspace it tutors; absent for the lobby. The backend's cwd is the workspace's scratch folder, so the
 	 *  workspace cannot be derived from it. */
 	workspaceId?: string;
+	/** The user the session is for (the plans it saves get this owner); absent in single-user use. */
+	owner?: string;
 	/** Whether the tutor runs code: "sandbox" (default): Bash, Write and Edit, Bash inside the SDK sandbox; "open": the
 	 *  same without the sandbox (--no-sandbox); "off": no Bash, Write or Edit (--no-run-code). */
 	code?: CodeMode;
+	/** Added to the environment of every query, idle ones (model list, plan usage) included: for a host that routes the
+	 *  tutor's API calls elsewhere (ANTHROPIC_BASE_URL). A function is called at each query, so a change applies from the
+	 *  next one. The Agent SDK's `env` replaces the subprocess environment, so these are merged over process.env and any
+	 *  env already in the options; undefined values are dropped. */
+	env?: Record<string, string> | (() => Record<string, string> | undefined);
+	/** A model (`claude:<id>` or a bare id) and effort that win over the session's own at every real (non-idle) query,
+	 *  read each time so a change applies from the next turn. For a host whose admins choose them. */
+	forced?: () => { model?: string; effort?: Effort } | undefined;
 }
 
 export type CodeMode = "sandbox" | "open" | "off";
+
+/** The bare model id of a forced model: `claude:<id>` or `<id>`; undefined for another kind or an empty one. */
+export function forcedModelId(model: string | undefined): string | undefined {
+	if (!model?.trim()) return undefined;
+	const { kind, model: id } = parseModelSpec(model.trim());
+	return kind === "claude" && id ? id : undefined;
+}
+
+/** The host's additions to a query's options: env merged (not replaced) and, for a real query, the forced model/effort. */
+function hostOptions(options: Options, idle: boolean, env: TutorBackendConfig["env"], forced: TutorBackendConfig["forced"]): Options {
+	let out = options;
+	const extra = typeof env === "function" ? env() : env;
+	if (extra && Object.keys(extra).length) {
+		const merged: Record<string, string> = {};
+		for (const [k, v] of Object.entries({ ...process.env, ...out.env, ...extra })) if (v !== undefined) merged[k] = v;
+		out = { ...out, env: merged };
+	}
+	if (!idle) {
+		const f = forced?.();
+		const model = forcedModelId(f?.model);
+		if (model) out = { ...out, model };
+		if (f?.effort) out = { ...out, effort: f.effort };
+	}
+	return out;
+}
 
 /** Upstream's options (`side`: a /btw side chat, read-only) and ours. */
 export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnly" | "configure" | "taskNote" | "taskWaitMs" | "reviewers" | "readOnlyBash" | "readOnlySandbox" | "preToolText">, TutorBackendConfig {}
@@ -81,8 +116,8 @@ export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnl
  *  is a coding agent's read-only investigation prompt, and readOnly already leaves setResearch off, so the page never
  *  offers /research. */
 export function tutorBackendOptions(opts: TutorBackendOptions): ClaudeBackendOptions {
-	const { store, sessionId, workspaceId, code, outstandingQuestions: _questions, suggestSessions: _suggest, research: _research, ...upstream } = opts;
-	const config: TutorBackendConfig = { store, sessionId, workspaceId, code };
+	const { store, sessionId, workspaceId, code, owner, env, forced, outstandingQuestions: _questions, suggestSessions: _suggest, research: _research, ...upstream } = opts;
+	const config: TutorBackendConfig = { store, sessionId, workspaceId, code, owner };
 	return {
 		...upstream,
 		readOnly: true,
@@ -92,7 +127,7 @@ export function tutorBackendOptions(opts: TutorBackendOptions): ClaudeBackendOpt
 		taskNote: false,
 		taskWaitMs: TASK_WAIT_MS,
 		preToolText: "narration",
-		configure: (options, { idle, side }) => (idle ? { ...options, ...isolation() } : tutorOptions(config, options, side)),
+		configure: (options, { idle, side }) => hostOptions(idle ? { ...options, ...isolation() } : tutorOptions(config, options, side), idle, env, forced),
 	};
 }
 
@@ -273,7 +308,7 @@ export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean):
 		// The Planner: its tools read and save the course plan, Read/Grep/Glob reach only the chat's attached files.
 		// The folder may not exist (nothing attached, or the course was created): it is never created here.
 		const drafts = realTarget(o.store.draftDir(o.sessionId)) ?? o.store.draftDir(o.sessionId);
-		options.mcpServers = { ...up.mcpServers, [PLAN_SERVER]: createPlanServer(o.store, o.sessionId) };
+		options.mcpServers = { ...up.mcpServers, [PLAN_SERVER]: createPlanServer(o.store, o.sessionId, o.owner) };
 		options.tools = [...PLANNER_BUILTIN_TOOLS];
 		options.settings = { ...iso.settings, permissions: { allow: [...PLAN_TOOLS.map(planTool), readRule(drafts)] } };
 		options.hooks = { ...options.hooks, PreToolUse: [...upPre, { matcher: "Read|Grep|Glob", hooks: [draftsOnly(o.store.draftDir(o.sessionId))] }] };

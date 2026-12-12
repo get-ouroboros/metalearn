@@ -8,17 +8,17 @@ import {
 	type Effort,
 	FeedbackStore,
 	feedbackPath,
-	newSessionId,
 	parseModelSpec,
 	sessionsDir as appSessionsDir,
 	type SessionManager,
 	SettingsStore,
 	settingsPath,
 	startServer,
+	type ServerOptions,
 	WakeLock,
 } from "@get-ouroboros/ouroboros-server";
 import { APP_NAME, DEFAULTS } from "./defaults.ts";
-import { LearnStore } from "./db.ts";
+import { encodeOwner, LearnStore } from "./db.ts";
 import { learnPage } from "./page.ts";
 import { createSessionManager, openWorkspace, type SessionDeps, SessionStores } from "./session.ts";
 import { createTerminalRunner } from "./terminal.ts";
@@ -29,7 +29,7 @@ export { LearnStore } from "./db.ts";
 export { learnPage, type LearnPage, type LearnPageOptions } from "./page.ts";
 export { backendFactory, buildSession, createSessionManager, openWorkspace, resumeSession, type SessionDeps, SessionStores, type TutorConfig } from "./session.ts";
 export { createTerminalRunner, type TerminalRunner } from "./terminal.ts";
-export type { CodeMode, TutorBackendOptions } from "./tutor-backend.ts";
+export { type CodeMode, createTutorBackend, type TutorBackendConfig, type TutorBackendOptions, tutorBackendOptions } from "./tutor-backend.ts";
 export * from "./types.ts";
 
 /** The built page (`bun run build`) inside this package. */
@@ -60,8 +60,25 @@ export interface MetalearnOptions {
 	webDir?: string;
 	/** Where non-fatal problems go (a session that could not be saved, a failed background turn). Default: console.warn. */
 	onWarning?: (message: string) => void;
-	/** Makes the tutor's backends. For tests; default: the Claude-backed tutor. */
+	/** Makes the tutor's backends (and its side chats'), given the options metalearn built: a supported way to customise
+	 *  them, e.g. `(o) => new ClaudeBackend({ ...tutorBackendOptions(o), configure: wrap(tutorBackendOptions(o).configure) })`,
+	 *  or a fake in tests. Default: createTutorBackend (the Claude-backed tutor). */
 	createTutor?: SessionDeps["createTutor"];
+	/** Added to the environment of every query of the tutor and its side chats, idle ones (model list) included, merged
+	 *  over process.env. A function is asked at each query with the session's owner (undefined in single-user use). */
+	env?: SessionDeps["env"];
+	/** The model and effort the tutor must use for the owner, read at every real query: they win over the session's own,
+	 *  saved or chosen on the page, and over `model` and `effort`. `model` is `claude:<id>` or a bare id. */
+	tutor?: SessionDeps["forceTutor"];
+	/** Signs users in: maps a request to a user id (the principal), or undefined to refuse it (401). With it one process
+	 *  serves many users, each seeing only their own workspaces, chats, plans, settings and feedback, and the access token
+	 *  is not used. Without it metalearn is single-user. A host that builds courses or reads progress for a user goes
+	 *  through `store` with that owner (`savePlan(sessionId, input, owner)` then `createFromPlan(sessionId)`,
+	 *  `listWorkspaces(owner)`), opens their session with `open` and pushes messages with `publish`. */
+	authenticate?: ServerOptions["authenticate"];
+	/** With `authenticate`: the folder holding a user's settings.json and feedback.jsonl. Default:
+	 *  <home>/users/<the user id as a folder name, as under the workspaces root>. */
+	userDir?: (principal: string) => string;
 }
 
 export interface Metalearn {
@@ -72,12 +89,18 @@ export interface Metalearn {
 	token: string;
 	store: LearnStore;
 	sessions: SessionManager;
+	/** Opens (or reuses) the session of workspace `workspaceId` for `principal` (undefined in single-user use); throws a
+	 *  sentence when the workspace is not theirs. */
+	open(workspaceId: string, principal?: string): { sessionId: string };
+	/** Sends a message to every connected client, or with `principal` to that user's clients only. */
+	publish(msg: { type: string }, principal?: string): void;
 	/** Closes the server, the learner's shells and every session, saves the transcripts and releases the wake lock and
 	 *  the store. Safe to call more than once. */
 	stop(): Promise<void>;
 }
 
-/** Starts metalearn: opens the store, the first session (the newest workspace's, else a new lobby) and the server. */
+/** Starts metalearn: opens the store, the first session (the newest workspace's, else a new lobby) and the server. With
+ *  `authenticate` no session is opened at start: each user's first connection opens their own the same way. */
 export async function startMetalearn(options: MetalearnOptions = {}): Promise<Metalearn> {
 	const warn = options.onWarning ?? ((m: string) => console.warn(m));
 	const code = options.code ?? "sandbox";
@@ -95,6 +118,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 	const store = new LearnStore(home);
 	const stores = new SessionStores((e) => warn(`could not save the session: ${e.message}`));
 	const terminal = (options.terminal ?? code !== "off") ? createTerminalRunner() : undefined;
+	const authenticate = options.authenticate;
 	const settings = new SettingsStore(paths.settings);
 	const wakeLock = new WakeLock(settings.get());
 	settings.subscribe((s) => wakeLock.setSettings(s));
@@ -115,6 +139,15 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 
 	try {
 		const feedback = new FeedbackStore(paths.feedback);
+		// One settings and one feedback store per user, made on first use: the server's and the tutor's feedback must be
+		// the same instance, so a report is listed back at once.
+		const userDir = options.userDir ?? ((p: string) => join(home, "users", encodeOwner(p)));
+		const users = new Map<string, { settings: SettingsStore; feedback: FeedbackStore }>();
+		const userOf = (p: string) => {
+			let u = users.get(p);
+			if (!u) users.set(p, (u = { settings: new SettingsStore(join(userDir(p), "settings.json")), feedback: new FeedbackStore(join(userDir(p), "feedback.jsonl")) }));
+			return u;
+		};
 		const deps: SessionDeps = {
 			store,
 			tutor: { spec: `claude:${spec}`, effort: options.effort ?? DEFAULTS.tutor.effort },
@@ -125,14 +158,21 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			onNotice: warn,
 			onSaveError: (e) => warn(`could not save the session: ${e.message}`),
 			feedback,
+			...(authenticate && { feedbackFor: (p: string) => userOf(p).feedback }),
 			createTutor: options.createTutor,
+			env: options.env,
+			forceTutor: options.tutor,
 		};
 		const manager = (sessions = createSessionManager(deps));
 		manager.subscribe(() => wakeLock.setBusy(manager.busy));
-		const latest = store.listWorkspaces()[0];
-		if (latest) openWorkspace(deps, manager, latest.id);
-		else manager.add(newSessionId());
-		const page = learnPage(store, { sessions: manager, terminal, openWorkspace: (id) => openWorkspace(deps, manager, id), onError: (e) => warn(e.message) });
+		// A user's first session: their newest workspace's, else a new chat in their own lobby.
+		const openFirst = (principal?: string) => {
+			const latest = store.listWorkspaces(principal)[0];
+			if (latest) openWorkspace(deps, manager, latest.id, principal);
+			else manager.create(undefined, principal);
+		};
+		if (!authenticate) openFirst();
+		const page = learnPage(store, { sessions: manager, terminal, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), multiUser: !!authenticate, onError: (e) => warn(e.message) });
 		const s = (server = startServer({
 			sessions: manager,
 			port: options.port ?? 0,
@@ -141,13 +181,24 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			settings,
 			wakeLock,
 			feedback,
+			...(authenticate && { authenticate, onFirstSession: (p: string) => openFirst(p), settingsFor: (p: string) => userOf(p).settings, feedbackFor: (p: string) => userOf(p).feedback }),
 			webDir: options.webDir ?? defaultWebDir,
 			appName: APP_NAME,
 			onConnect: page.onConnect,
 			onMessage: page.onMessage,
 		}));
-		unpublish = page.publishTo((msg) => s.publish(msg));
-		return { url: s.url, host: s.host, port: s.port, token: s.token, store, sessions: manager, stop };
+		unpublish = page.publishTo((msg, principal) => s.publish(msg, principal));
+		return {
+			url: s.url,
+			host: s.host,
+			port: s.port,
+			token: s.token,
+			store,
+			sessions: manager,
+			open: (workspaceId, principal) => openWorkspace(deps, manager, workspaceId, principal),
+			publish: (msg, principal) => s.publish(msg, principal),
+			stop,
+		};
 	} catch (e) {
 		await stop();
 		throw e;

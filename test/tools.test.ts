@@ -492,3 +492,14 @@ test("plan tools: plan_get shows the plan and the files, plan_save validates and
 	expect(refused.text).toContain("already turned into a course");
 	expect(createPlanServer(store, "lobby-1").name).toBe("plan");
 });
+
+test("plan tools: plan_save records the session's owner on the plan", async () => {
+	const home = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-plan-owner-")));
+	homes.push(home);
+	const store = new LearnStore(home);
+	stores.push(store);
+	const save = planTools(store, "lobby-1", "alice").find((t) => t.name === "plan_save")!;
+	await save.handler({ name: "LA", goal: "PCA", target: 5, topic: "Linear algebra", technical: false, subskills: subs } as never, {});
+	expect(store.plan("lobby-1")?.owner).toBe("alice");
+	expect(store.createFromPlan("lobby-1").owner).toBe("alice");
+});

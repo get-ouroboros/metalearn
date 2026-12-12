@@ -1,10 +1,14 @@
 # Handoff: what the ouroboros packages still need for clean reuse
 
-metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouroboros-web` **4.12.0**. This lists only what needs a change in the upstream ouroboros packages.
+metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouroboros-web` **4.14.0**. This lists only what needs a change in the upstream ouroboros packages.
 
 ## Still open
 
 None at the moment.
+
+## Resolved in 4.14.0
+
+- One server for several users (asked for by metalearn-enterprise, which embeds metalearn): `startServer`'s `authenticate` replaces the token check and gives every connection a principal, `SessionManager` records each session's owner, and the server sends each user only their own sessions, settings (`settingsFor`) and feedback (`feedbackFor`) on a per-user topic, with `publish(msg, principal)` for one user and `onFirstSession` to open a new user's first chat. `startMetalearn` (`src/embed.ts`) passes `authenticate` through, builds the per-user stores under `userDir`, and opens a user's newest workspace or their own lobby in `onFirstSession`. `learnPage` (`src/page.ts`) answers with `ctx.principal`'s workspaces only and publishes store changes to the owner's topic.
 
 ## Resolved in 4.12.0
 

@@ -407,3 +407,49 @@ test("the Planner's read hook: only the draft folder; no folder, no reads, and n
 	expect(await readVerdict(o, "Glob", { path: store.workspacesRoot }, drafts)).toBe("deny");
 	expect(await readVerdict(o, "Grep", { path: join(drafts, "..", ".."), pattern: "x" }, drafts)).toBe("deny");
 });
+
+test("configure: env is merged over process.env (and the options' own), for idle queries too", () => {
+	const { store, dir } = setup();
+	process.env.ML_TEST_KEEP = "kept";
+	process.env.ML_TEST_OVER = "old";
+	try {
+		let extra: Record<string, string> | undefined = { ML_TEST_OVER: "new", ANTHROPIC_BASE_URL: "http://meter" };
+		const opts = tutorBackendOptions({ role: "tutor", cwd: dir, model: "m", store, env: () => extra });
+		for (const idle of [true, false]) {
+			const out = opts.configure!({ cwd: dir, env: { OWN: "1", ML_TEST_OVER: "own", GONE: undefined } }, { idle, side: false });
+			expect(out.env).toMatchObject({ ML_TEST_KEEP: "kept", ML_TEST_OVER: "new", ANTHROPIC_BASE_URL: "http://meter", OWN: "1" });
+			expect("GONE" in out.env!).toBe(false);
+		}
+		extra = { ANTHROPIC_BASE_URL: "http://other" };
+		expect(opts.configure!({ cwd: dir }, { idle: true, side: false }).env!.ANTHROPIC_BASE_URL).toBe("http://other");
+		const plain = tutorBackendOptions({ role: "tutor", cwd: dir, model: "m", store, env: { A: "b" } });
+		expect(plain.configure!({ cwd: dir }, { idle: true, side: true }).env).toMatchObject({ A: "b", ML_TEST_KEEP: "kept" });
+	} finally {
+		delete process.env.ML_TEST_KEEP;
+		delete process.env.ML_TEST_OVER;
+	}
+});
+
+test("configure: a forced model and effort win at real queries only, and are read each time", () => {
+	const { store, dir } = setup();
+	let forced: { model?: string; effort?: "low" | "high" } | undefined = { model: "claude:forced-1", effort: "low" };
+	const opts = tutorBackendOptions({ role: "tutor", cwd: dir, model: "m", store, forced: () => forced });
+	const q = (idle: boolean) => opts.configure!({ cwd: dir, model: "own", effort: "high" }, { idle, side: false });
+	expect(q(false)).toMatchObject({ model: "forced-1", effort: "low" });
+	expect(q(true)).toMatchObject({ model: "own", effort: "high" });
+	forced = { model: "bare-2" };
+	expect(q(false)).toMatchObject({ model: "bare-2", effort: "high" });
+	forced = undefined;
+	expect(q(false)).toMatchObject({ model: "own", effort: "high" });
+	// an agy model is not a Claude model: ignored
+	forced = { model: "agy:x" };
+	expect(q(false).model).toBe("own");
+});
+
+test("configure: without env or forced, nothing changes", () => {
+	const { store, dir } = setup();
+	const opts = tutorBackendOptions({ role: "tutor", cwd: dir, model: "m", store });
+	const out = opts.configure!({ cwd: dir, model: "own", effort: "high" }, { idle: false, side: false });
+	expect(out).toMatchObject({ model: "own", effort: "high" });
+	expect(out.env).toBeUndefined();
+});
