@@ -53,6 +53,27 @@ Type `/restart` in the chat to pick up code changes: from source it rebuilds the
 
 `$METALEARN_HOME` (default `~/.metalearn`) holds the database, the workspaces, the saved sessions, the settings and `feedback.jsonl`.
 
+## Embedding
+
+The package is published to GitHub Packages as `@get-ouroboros/metalearn`, so another Bun app can run metalearn in its own process. It ships TypeScript sources and needs Bun 1.4 or later. Add the registry to `bunfig.toml` (the token needs `read:packages`, as in "Running from source"), then `bun add @get-ouroboros/metalearn`:
+
+```toml
+[install.scopes]
+"@get-ouroboros" = { url = "https://npm.pkg.github.com", token = "$GITHUB_TOKEN" }
+```
+
+```ts
+import { startMetalearn } from "@get-ouroboros/metalearn";
+
+const ml = await startMetalearn({ home: "/data/metalearn" });
+console.log(ml.url);
+await ml.stop();
+```
+
+`startMetalearn` takes `home`, `port` (default 0, a free port), `host`, `token`, `model`, `effort`, `code` (`"sandbox"`, `"open"` or `"off"`), `yolo`, `terminal`, `webDir` (default the package's prebuilt `web/dist`) and `onWarning`, and returns `{ url, host, port, token, store, sessions, stop() }`. It runs the server without the CLI, terminal keys, restart, self-update or remote control, and never calls `process.exit`. `host` is the page's `<label>.localhost` name (the server always listens on 127.0.0.1). The building blocks are importable as `@get-ouroboros/metalearn/db`, `/session`, `/page`, `/tools`, `/types` and `/terminal`.
+
+For a page built on `@get-ouroboros/ouroboros-web`, import upstream's `@get-ouroboros/ouroboros-web/src/main.ts`, then call `initMetalearn()` from `@get-ouroboros/metalearn/web` to register the lobby and plan cards, Workspace panels and widgets. Import `@get-ouroboros/metalearn/web/brand.css` after upstream's stylesheet for metalearn's teal accent. On the server side, pass `learnPage`'s `onConnect` and `onMessage` to `startServer`, then call `page.publishTo((msg) => server.publish(msg))` so store changes reach the page.
+
 ## Remote access
 
 `metalearn --remote` (or `metalearn rc`, `metalearn remote-control`) also serves the page to your tailnet over HTTPS through `tailscale serve`, so you can use it from a phone. It prints a Phone URL (`https://<machine>.<tailnet>.ts.net:<port>/?token=...`, on the same port as the local server) and a QR code. Without the flag, press `r` in the terminal or send `/rc` (or `/remote-control`) in the chat to turn it on while metalearn runs. A `/restart` or an installed update keeps it on.
@@ -131,7 +152,7 @@ bun run compile:linux-x64  # the same for Linux x86_64 (glibc), into dist/linux-
 bun run site:dev    # the website (site/), with hot reload
 ```
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`: it tests, sets the version from the tag, compiles and smoke-tests the executable on macOS (arm64) and Linux (x86_64), and publishes `metalearn-<tag>-darwin-arm64.tar.gz` and `metalearn-<tag>-linux-x64.tar.gz` (each with its `.sha256`) as one GitHub release, from which the installer and the in-page updater pick the build for their platform. Pushing changes under `site/` to `main` deploys the website, including `site/public/install.sh`, to GitHub Pages (`.github/workflows/pages.yml`).
+Pushing a `v*` tag runs `.github/workflows/release.yml`: it tests, sets the version from the tag, compiles and smoke-tests the executable on macOS (arm64) and Linux (x86_64), and publishes `metalearn-<tag>-darwin-arm64.tar.gz` and `metalearn-<tag>-linux-x64.tar.gz` (each with its `.sha256`) as one GitHub release, and publishes the npm package at the tag's version (`bun run publish:package`; `--dry-run` checks it). The release is where the installer and the in-page updater pick the build for their platform. Pushing changes under `site/` to `main` deploys the website, including `site/public/install.sh`, to GitHub Pages (`.github/workflows/pages.yml`).
 
 | Path | What |
 | --- | --- |

@@ -25,6 +25,7 @@ export default defineConfig({
 						{ text: "CLI options", link: "/guide/cli" },
 						{ text: "Remote access", link: "/guide/remote-access" },
 						{ text: "Storage & privacy", link: "/guide/storage" },
+						{ text: "Embedding in another app", link: "/guide/embedding" },
 					],
 				},
 			],
