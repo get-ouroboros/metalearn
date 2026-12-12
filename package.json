@@ -1,8 +1,11 @@
 {
-  "name": "metalearn",
+  "name": "@get-ouroboros/metalearn",
   "version": "0.1.0",
-  "private": true,
   "description": "Socratic learning harness built on the ouroboros packages: learning workspaces with uploaded references, a placement quiz, then tutoring with exam, question and exercise widgets in the chat",
+  "homepage": "https://get-ouroboros.github.io/metalearn/",
+  "bugs": {
+    "url": "https://github.com/get-ouroboros/metalearn/issues"
+  },
   "repository": "github:get-ouroboros/metalearn",
   "type": "module",
   "scripts": {
@@ -17,7 +20,8 @@
     "compile:linux-x64": "bun run build && bun scripts/compile-entry.ts linux-x64 && bun build --compile --minify --target=bun-linux-x64 build/entry.ts --outfile dist/linux-x64/metalearn",
     "version:set": "bun scripts/set-version.ts",
     "site:dev": "bun run --cwd site dev",
-    "site:build": "bun run --cwd site build"
+    "site:build": "bun run --cwd site build",
+    "publish:package": "bun scripts/publish-package.ts"
   },
   "license": "Apache-2.0",
   "bin": {
@@ -25,6 +29,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.341",
+    "@get-ouroboros/ouroboros-protocol": "^4.12.0",
     "@get-ouroboros/ouroboros-server": "^4.12.0",
     "@get-ouroboros/ouroboros-web": "^4.12.0",
     "zod": "^4.6.7"
@@ -34,5 +39,34 @@
     "oxlint": "^1.96.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.1"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "engines": {
+    "bun": ">=1.4"
+  },
+  "files": [
+    "src",
+    "web/*.ts",
+    "!web/vite.config.ts",
+    "web/*.css",
+    "web/dist",
+    "third_party",
+    "LICENSE",
+    "README.md"
+  ],
+  "exports": {
+    ".": "./src/embed.ts",
+    "./db": "./src/db.ts",
+    "./session": "./src/session.ts",
+    "./page": "./src/page.ts",
+    "./tools": "./src/tools.ts",
+    "./types": "./src/types.ts",
+    "./terminal": "./src/terminal.ts",
+    "./web": "./web/embed.ts",
+    "./web/brand.css": "./web/brand.css",
+    "./web/dist/*": "./web/dist/*",
+    "./package.json": "./package.json"
   }
 }
