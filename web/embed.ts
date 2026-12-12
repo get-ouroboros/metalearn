@@ -1,0 +1,28 @@
+// Embedding entry for the page side: registers metalearn's state, panels and widgets on upstream's page. The host
+// imports upstream's page entry first (`@get-ouroboros/ouroboros-web/src/main.ts`, so its stylesheet comes first in the
+// cascade), then calls initMetalearn() once, before any message arrives (the WebSocket opens asynchronously).
+//
+// brand.css (the teal accent) is deliberately not imported here: it is metalearn's own look, so only web/main.ts, the
+// standalone page, loads it. The widgets' and panels' CSS modules come with their TS imports. The sidebar's group label is page chrome too, set in web/main.ts.
+// An embedder wanting the accent imports "@get-ouroboros/metalearn/web/brand.css" after upstream's stylesheet.
+
+import { initPlan } from "./plan.ts";
+import { initState } from "./state.ts";
+import { initWidgets } from "./widgets.ts";
+import { initWorkspace } from "./workspace.ts";
+import { initWorkspaces } from "./workspaces.ts";
+
+let started = false;
+
+/** Registers metalearn on the page. Safe to call more than once: later calls do nothing. */
+export function initMetalearn(): void {
+	if (started) return;
+	started = true;
+	// The store first: the panels and widgets subscribe to it.
+	initState();
+	// The lobby card and the plan card (in the chat) and the Workspace panel (its header button is the only one).
+	initWorkspaces();
+	initWorkspace();
+	initWidgets();
+	initPlan();
+}
