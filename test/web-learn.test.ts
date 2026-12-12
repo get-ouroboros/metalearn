@@ -1,7 +1,7 @@
 // The page's pure logic (web/learn.ts): workspace matching, answer encoding and drafts, scoring, finding a widget from
 // a tool call, widget placement and the skill-map and list formatting. No DOM involved.
 import { expect, test } from "bun:test";
-import { DONT_KNOW, widgetMarker, type QuestionSpec, type Subskill, type Widget } from "../src/types.ts";
+import { DONT_KNOW, planMarker, widgetMarker, type QuestionSpec, type Subskill, type Widget } from "../src/types.ts";
 import {
 	answerProgress,
 	blankMessage,
@@ -24,6 +24,8 @@ import {
 	isAnswered,
 	isHttpUrl,
 	isLobby,
+	isPlanTool,
+	latestPlanRow,
 	levelSegments,
 	matchWidget,
 	normalizeDir,
@@ -34,6 +36,7 @@ import {
 	scoreLine,
 	scoreOf,
 	stripDataUrl,
+	targetLabel,
 	timeAgo,
 	topLevelOf,
 	widgetQuestions,
@@ -276,6 +279,12 @@ test("chooseAttachments caps the count and keeps what fits", () => {
 	expect(r.problems).toEqual(["A workspace holds at most 2 references."]);
 });
 
+test("chooseAttachments counts existing files toward the cap but reports the cap itself", () => {
+	const r = chooseAttachments([], [file("a"), file("b")], { maxBytes: 50, maxFiles: 100, existing: 99 });
+	expect(r.chosen.map((f) => f.name)).toEqual(["a"]);
+	expect(r.problems).toEqual(["A workspace holds at most 100 references."]);
+});
+
 test("chooseAttachments handles a mixed batch without mutating the current list", () => {
 	const current = [file("a")];
 	const r = chooseAttachments(current, [file("a"), file("e", 0), file("f", 99), file("g")], { maxBytes: 50, maxFiles: 5 });
@@ -499,4 +508,31 @@ test("isSubmitChord takes Cmd+Enter or Ctrl+Enter only", () => {
 	expect(isSubmitChord(key({ ctrlKey: true, altKey: true }))).toBe(false);
 	expect(isSubmitChord(key({ metaKey: true, isComposing: true }))).toBe(false);
 	expect(isSubmitChord(key({ metaKey: true, key: "a" }))).toBe(false);
+});
+
+test("isPlanTool matches the raw and the prettified plan_save names", () => {
+	expect(isPlanTool("mcp__plan__plan_save")).toBe(true);
+	expect(isPlanTool("plan plan save")).toBe(true);
+	expect(isPlanTool("Plan save")).toBe(true);
+	expect(isPlanTool("mcp__learn__show_exam")).toBe(false);
+	expect(isPlanTool("Read")).toBe(false);
+});
+
+test("latestPlanRow picks the highest completed revision and skips failed or pending calls", () => {
+	expect(latestPlanRow([])).toBeUndefined();
+	expect(latestPlanRow([{ failed: false }, { failed: true, output: planMarker(3) }])).toBeUndefined();
+	const rows = [{ failed: false, output: `saved ${planMarker(1)}` }, { failed: false, output: planMarker(2) }, { failed: false }, { failed: true, output: planMarker(9) }];
+	expect(latestPlanRow(rows)).toEqual({ index: 1, revision: 2 });
+	// Equal revisions (a replayed transcript): the later row.
+	expect(latestPlanRow([{ failed: false, output: planMarker(1) }, { failed: false, output: planMarker(1) }])).toEqual({ index: 1, revision: 1 });
+});
+
+test("targetLabel names the two target levels", () => {
+	expect(targetLabel(4)).toBe("Independent (4/5)");
+	expect(targetLabel(5)).toBe("Full mastery (5/5)");
+});
+
+test("groupByBranch also groups planned subskills", () => {
+	const groups = groupByBranch([{ id: "a", branch: "x" }, { id: "b" }, { id: "c", branch: "x" }]);
+	expect(groups.map((g) => [g.branch, g.items.map((i) => i.id)])).toEqual([["x", ["a", "c"]], [undefined, ["b"]]]);
 });

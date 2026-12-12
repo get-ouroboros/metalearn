@@ -4,7 +4,7 @@
 // the page bridge share it, including the evidence rules that decide when a skill level may rise.
 
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isPartsAnswer } from "./answers.ts";
 import {
@@ -12,6 +12,11 @@ import {
 	CHOICE_FORMATS,
 	type Answers,
 	type Attempt,
+	type CoursePlan,
+	type DraftFile,
+	MAX_PLAN_NOTES_CHARS,
+	type PlanSnapshot,
+	type PlannedSubskill,
 	CHECKS,
 	type Check,
 	DEFAULT_TARGET,
@@ -66,6 +71,21 @@ import {
 } from "./types.ts";
 
 /** Thrown for a refused write; message is the problems as plain sentences. */
+/** The problems with a list of subskills (count, slugs, duplicates, names, descriptions); `noun` names the owner ("plan"). */
+function subskillProblems(noun: string, subs: { id: string; name?: string; description?: string }[]): string[] {
+	const problems: string[] = [];
+	if (subs.length < MIN_SUBSKILLS || subs.length > MAX_SUBSKILLS) problems.push(`The ${noun} needs ${MIN_SUBSKILLS} to ${MAX_SUBSKILLS} subskills, not ${subs.length}`);
+	const seen = new Set<string>();
+	for (const s of subs) {
+		if (!SUBSKILL_ID_RE.test(s.id)) problems.push(`Subskill id "${s.id}" must be a lowercase slug of letters, digits and hyphens (at most 40 characters, not starting with a hyphen)`);
+		else if (seen.has(s.id)) problems.push(`Subskill id "${s.id}" is used twice`);
+		seen.add(s.id);
+		if (!s.name?.trim()) problems.push(`Subskill "${s.id}" needs a name`);
+		if (!s.description?.trim()) problems.push(`Subskill "${s.id}" needs a description`);
+	}
+	return problems;
+}
+
 export class ValidationError extends Error {
 	constructor(readonly problems: string[]) {
 		super(problems.map((p) => (/[.!?]$/.test(p) ? p : `${p}.`)).join(" "));
@@ -422,7 +442,51 @@ CREATE TABLE terminal_log (
 	PRIMARY KEY (widget_id, seq)
 );
 `,
+	`
+CREATE TABLE plans (
+	session_id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	goal TEXT NOT NULL,
+	target INTEGER NOT NULL,
+	topic TEXT NOT NULL,
+	technical INTEGER NOT NULL,
+	subskills TEXT NOT NULL,
+	notes TEXT,
+	revision INTEGER NOT NULL,
+	workspace_id TEXT,
+	updated_at TEXT NOT NULL
+);
+`,
 ];
+
+/** Lobby session ids are used as folder names, so they stay plain. */
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
+interface PlanRow {
+	session_id: string;
+	name: string;
+	goal: string;
+	target: number;
+	topic: string;
+	technical: number;
+	subskills: string;
+	notes: string | null;
+	revision: number;
+	workspace_id: string | null;
+	updated_at: string;
+}
+const planOf = (r: PlanRow): CoursePlan => ({
+	sessionId: r.session_id,
+	name: r.name,
+	goal: r.goal,
+	target: r.target as TargetLevel,
+	topic: r.topic,
+	technical: !!r.technical,
+	subskills: JSON.parse(r.subskills) as PlannedSubskill[],
+	...(r.notes ? { notes: r.notes } : {}),
+	revision: r.revision,
+	...(r.workspace_id ? { workspaceId: r.workspace_id } : {}),
+	updatedAt: r.updated_at,
+});
 
 /** Turns a file name into a safe one for references/: no path parts, no leading dots, no control characters. */
 export function sanitizeFileName(name: string): string {
@@ -442,6 +506,7 @@ export class LearnStore implements LearnStoreApi {
 	readonly workspacesRoot: string;
 	private readonly db: Database;
 	private readonly listeners = new Set<(id: string | undefined) => void>();
+	private readonly planListeners = new Set<(sessionId: string) => void>();
 	private lastStamp = 0;
 
 	constructor(readonly home: string) {
@@ -471,7 +536,11 @@ export class LearnStore implements LearnStoreApi {
 		return new Date(this.lastStamp).toISOString();
 	}
 
+	/** While above 0 (createFromPlan), emit and emitPlan stay silent: one broadcast at the end. */
+	private quiet = 0;
+
 	private emit(id: string | undefined): void {
+		if (this.quiet) return;
 		for (const fn of this.listeners) {
 			try {
 				fn(id);
@@ -484,6 +553,22 @@ export class LearnStore implements LearnStoreApi {
 	subscribe(fn: (workspaceId: string | undefined) => void): () => void {
 		this.listeners.add(fn);
 		return () => void this.listeners.delete(fn);
+	}
+
+	private emitPlan(sessionId: string): void {
+		if (this.quiet) return;
+		for (const fn of this.planListeners) {
+			try {
+				fn(sessionId);
+			} catch {
+				// a listener's failure must not break the write
+			}
+		}
+	}
+
+	subscribePlans(fn: (sessionId: string) => void): () => void {
+		this.planListeners.add(fn);
+		return () => void this.planListeners.delete(fn);
 	}
 
 	private touch(id: string, at = this.now()): void {
@@ -771,17 +856,15 @@ export class LearnStore implements LearnStoreApi {
 		const problems: string[] = [];
 		if (!["placement", "learning", "final"].includes(phase)) problems.push(`The skill map can be saved in the placement, learning and final phases, not in ${phase}`);
 		if (!input.topic.trim()) problems.push("The skill map needs a topic");
-		const subs = input.subskills;
-		if (subs.length < MIN_SUBSKILLS || subs.length > MAX_SUBSKILLS) problems.push(`The skill map needs ${MIN_SUBSKILLS} to ${MAX_SUBSKILLS} subskills, not ${subs.length}`);
-		const seen = new Set<string>();
-		for (const s of subs) {
-			if (!SUBSKILL_ID_RE.test(s.id)) problems.push(`Subskill id "${s.id}" must be a lowercase slug of letters, digits and hyphens (at most 40 characters, not starting with a hyphen)`);
-			else if (seen.has(s.id)) problems.push(`Subskill id "${s.id}" is used twice`);
-			seen.add(s.id);
-			if (!s.name.trim()) problems.push(`Subskill "${s.id}" needs a name`);
-			if (!s.description.trim()) problems.push(`Subskill "${s.id}" needs a description`);
-		}
+		problems.push(...subskillProblems("skill map", input.subskills));
 		if (problems.length) throw new ValidationError(problems);
+		return this.storeSkillMap(id, input);
+	}
+
+	/** Writes an already validated skill map (any phase). */
+	private storeSkillMap(id: string, input: { topic: string; technical?: boolean; subskills: { id: string; name: string; description: string; branch?: string }[] }): SkillMap {
+		const subs = input.subskills;
+		const seen = new Set(subs.map((s) => s.id));
 		const at = this.now();
 		this.db.transaction(() => {
 			const old = new Map((this.db.query("SELECT * FROM subskills WHERE workspace_id = ?").all(id) as SubRow[]).map((s) => [s.id, s]));
@@ -802,6 +885,127 @@ export class LearnStore implements LearnStoreApi {
 		})();
 		this.emit(id);
 		return this.skillMap(id) as SkillMap;
+	}
+
+	// --- course plans ---
+
+	private sessionId(sessionId: string): string {
+		if (typeof sessionId !== "string" || !SESSION_ID_RE.test(sessionId)) refuse("That is not a valid session id");
+		return sessionId;
+	}
+
+	plan(sessionId: string): CoursePlan | undefined {
+		const r = this.db.query("SELECT * FROM plans WHERE session_id = ?").get(this.sessionId(sessionId)) as PlanRow | null;
+		return r ? planOf(r) : undefined;
+	}
+
+	savePlan(sessionId: string, input: { name: string; goal: string; target: TargetLevel; topic: string; technical: boolean; subskills: PlannedSubskill[]; notes?: string }): CoursePlan {
+		this.sessionId(sessionId);
+		const prev = this.plan(sessionId);
+		const problems: string[] = [];
+		if (prev?.workspaceId) refuse(`This plan was already turned into a course (${prev.workspaceId}); it can no longer change. Start a new chat to plan another course`);
+		const name = (input.name ?? "").trim();
+		if (!name || name.length > 100) problems.push("The plan needs a name of 1 to 100 characters");
+		const goal = (input.goal ?? "").trim();
+		if (goal.length > 4000) problems.push("The goal may be at most 4000 characters");
+		if (input.target !== 4 && input.target !== 5) problems.push("The target level is 4 (independent) or 5 (full mastery)");
+		const topic = (input.topic ?? "").trim();
+		if (!topic) problems.push("The plan needs a topic");
+		const notes = input.notes?.trim() ?? "";
+		if (notes.length > MAX_PLAN_NOTES_CHARS) problems.push(`The notes may be at most ${MAX_PLAN_NOTES_CHARS} characters`);
+		const subs = Array.isArray(input.subskills) ? input.subskills : [];
+		problems.push(...subskillProblems("plan", subs));
+		if (problems.length) throw new ValidationError(problems);
+		const clean = subs.map((s) => ({ id: s.id, name: s.name.trim(), description: s.description.trim(), ...(s.branch?.trim() ? { branch: s.branch.trim() } : {}) }));
+		const revision = (prev?.revision ?? 0) + 1;
+		this.db
+			.query(
+				"INSERT INTO plans (session_id, name, goal, target, topic, technical, subskills, notes, revision, workspace_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) ON CONFLICT(session_id) DO UPDATE SET name = excluded.name, goal = excluded.goal, target = excluded.target, topic = excluded.topic, technical = excluded.technical, subskills = excluded.subskills, notes = excluded.notes, revision = excluded.revision, updated_at = excluded.updated_at",
+			)
+			.run(sessionId, name, goal, input.target, topic, input.technical ? 1 : 0, JSON.stringify(clean), notes || null, revision, this.now());
+		this.emitPlan(sessionId);
+		return this.plan(sessionId) as CoursePlan;
+	}
+
+	draftDir(sessionId: string): string {
+		return join(this.home, "drafts", this.sessionId(sessionId));
+	}
+
+	listDraftFiles(sessionId: string): DraftFile[] {
+		const dir = this.draftDir(sessionId);
+		let names: string[];
+		try {
+			names = readdirSync(dir);
+		} catch {
+			return [];
+		}
+		const files: DraftFile[] = [];
+		for (const name of names) {
+			try {
+				const st = statSync(join(dir, name));
+				if (st.isFile()) files.push({ name, path: join(dir, name), size: st.size, addedAt: st.mtime.toISOString() });
+			} catch {
+				// vanished while listing
+			}
+		}
+		return files.toSorted((a, b) => a.addedAt.localeCompare(b.addedAt) || a.name.localeCompare(b.name));
+	}
+
+	addDraftFile(sessionId: string, input: { name: string; data: Uint8Array }): DraftFile {
+		const dir = this.draftDir(sessionId);
+		const plan = this.plan(sessionId);
+		if (plan?.workspaceId) refuse("The course was already created from this chat; files can no longer be attached");
+		if (this.listDraftFiles(sessionId).length >= MAX_REFERENCES) refuse(`At most ${MAX_REFERENCES} files can be attached; remove one first`);
+		if (!input.data.byteLength) refuse("The file is empty");
+		if (input.data.byteLength > MAX_REFERENCE_BYTES) refuse(`The file is larger than the ${Math.round(MAX_REFERENCE_BYTES / 1024 / 1024)} MB limit`);
+		mkdirSync(dir, { recursive: true });
+		const wanted = sanitizeFileName(input.name);
+		let name = wanted;
+		for (let n = 2; existsSync(join(dir, name)); n++) name = numbered(wanted, n);
+		writeFileSync(join(dir, name), input.data);
+		this.emitPlan(sessionId);
+		return this.listDraftFiles(sessionId).find((f) => f.name === name) as DraftFile;
+	}
+
+	removeDraftFile(sessionId: string, name: string): void {
+		const dir = this.draftDir(sessionId);
+		if (this.plan(sessionId)?.workspaceId) refuse("The course was already created from this chat; its files can no longer change");
+		if (!name || name !== basename(name) || name === "." || name === ".." || !existsSync(join(dir, name))) refuse(`There is no attached file "${name}"`);
+		rmSync(join(dir, name), { force: true });
+		this.emitPlan(sessionId);
+	}
+
+	planSnapshot(sessionId: string): PlanSnapshot {
+		const plan = this.plan(sessionId);
+		return { sessionId, ...(plan ? { plan } : {}), files: this.listDraftFiles(sessionId) };
+	}
+
+	createFromPlan(sessionId: string): WorkspaceSummary {
+		const plan = this.plan(sessionId);
+		if (!plan) return refuse("There is no plan in this chat yet; ask the Planner to draft one first");
+		if (plan.workspaceId) refuse(`The course was already created from this plan (${plan.workspaceId})`);
+		const files = this.listDraftFiles(sessionId);
+		let ws: WorkspaceSummary;
+		this.quiet++;
+		try {
+			ws = this.createWorkspace({ name: plan.name, goal: plan.goal, target: plan.target });
+			try {
+				this.storeSkillMap(ws.id, { topic: plan.topic, technical: plan.technical, subskills: plan.subskills });
+				for (const f of files) this.addFile(ws.id, { name: f.name, data: new Uint8Array(readFileSync(f.path)) });
+				this.db.query("UPDATE plans SET workspace_id = ? WHERE session_id = ?").run(ws.id, sessionId);
+			} catch (e) {
+				// leave nothing half-created: the plan stays open and the workspace goes (nothing was broadcast)
+				this.db.query("DELETE FROM workspaces WHERE id = ?").run(ws.id);
+				rmSync(this.dirOf(ws.id), { recursive: true, force: true });
+				throw e;
+			}
+		} finally {
+			this.quiet--;
+		}
+		rmSync(this.draftDir(sessionId), { recursive: true, force: true });
+		this.emit(ws.id);
+		this.emitPlan(sessionId);
+		return this.workspace(ws.id) as WorkspaceSummary;
 	}
 
 	setFocus(id: string, subskillId: string | undefined): void {

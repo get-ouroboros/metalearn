@@ -4,7 +4,7 @@ import { el, icon, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
 import { primaryPane } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import { flash } from "@get-ouroboros/ouroboros-web/src/connection.ts";
 import type { Phase, Verdict } from "../src/types.ts";
-import { PHASE_LABEL, percent, VERDICT_LABEL } from "./learn.ts";
+import { PHASE_LABEL, percent, stripDataUrl, VERDICT_LABEL } from "./learn.ts";
 import s from "./workspace.module.css";
 
 export const DASH_ICON = { d: "M4.5 8h7" };
@@ -120,4 +120,15 @@ export function fileDropZone(opts: { heading?: string; hint: string; compact?: b
 		opts.onFiles([...(e.dataTransfer?.files ?? [])]);
 	});
 	return drop;
+}
+
+/** Reads a file as base64 (without the data: prefix), reporting progress as it goes. */
+export function readBase64(file: File, onProgress: (fraction: number) => void = () => {}): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+		reader.onerror = () => reject(reader.error ?? new Error("Could not read the file."));
+		reader.onload = () => resolve(stripDataUrl(String(reader.result)));
+		reader.readAsDataURL(file);
+	});
 }

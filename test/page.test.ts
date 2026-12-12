@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { LearnStore } from "../src/db.ts";
 import { learnPage } from "../src/page.ts";
 import { createTerminalRunner, type TerminalRunner } from "../src/terminal.ts";
-import { formatSubmission, PLACEMENT_REQUEST } from "../src/prompts.ts";
+import { formatSubmission, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST } from "../src/prompts.ts";
 import { MAX_COMMAND_CHARS, MAX_REFERENCE_BYTES, MAX_TERMINAL_ENTRIES, TUTOR, type LearnServerMessage } from "../src/types.ts";
 
 const dirs: string[] = [];
@@ -62,7 +62,7 @@ test("onConnect: the list with the root, and the snapshot of the session's works
 	expect(sent[1].snapshot.workspace.id).toBe(ws.id);
 	const lobby: any[] = [];
 	page.onConnect((m) => lobby.push(m), { sessionId: "l", session: { cwd: store.workspacesRoot } });
-	expect(lobby.map((m) => m.type)).toEqual(["learn.workspaces"]);
+	expect(lobby.map((m) => m.type)).toEqual(["learn.workspaces", "learn.plan"]);
 });
 
 test("other message types are not ours", () => {
@@ -71,35 +71,95 @@ test("other message types are not ours", () => {
 	expect(send({ type: "learn.nothing" })).toBe(false);
 });
 
-test("list, get, create, open reply", () => {
-	const { send, replies, ws, store, opened } = setup();
+test("list, get, open reply", () => {
+	const { send, replies, ws, opened } = setup();
 	expect(send({ type: "learn.list" })).toBe(true);
 	expect((replies.at(-1) as any).type).toBe("learn.workspaces");
 	send({ type: "learn.get", workspaceId: ws.id });
 	expect((replies.at(-1) as any).snapshot.workspace.id).toBe(ws.id);
-	send({ type: "learn.create", name: "  Calculus ", goal: "limits", target: 5 });
-	const created = store.listWorkspaces().find((w) => w.name === "Calculus")!;
-	expect(created).toMatchObject({ goal: "limits", target: 5 });
-	expect(replies.at(-1)).toEqual({ type: "learn.opened", workspaceId: created.id, sessionId: `session-${created.id}` });
 	send({ type: "learn.open", workspaceId: ws.id });
 	expect(replies.at(-1)).toEqual({ type: "learn.opened", workspaceId: ws.id, sessionId: `session-${ws.id}` });
-	expect(opened).toEqual([created.id, ws.id]);
+	expect(opened).toEqual([ws.id]);
+	expect(send({ type: "learn.create", name: "x" })).toBe(false);
 });
 
-test("validation: create, update, get, open", () => {
+test("validation: update, get, open", () => {
 	const { send, ws } = setup();
-	expect(refused(send, { type: "learn.create" })).toContain("name is missing");
-	expect(refused(send, { type: "learn.create", name: "  " })).toContain("can't be empty");
-	expect(refused(send, { type: "learn.create", name: 5 })).toContain("must be text");
-	expect(refused(send, { type: "learn.create", name: "x".repeat(500) })).toContain("at most");
-	expect(refused(send, { type: "learn.create", name: "ok", goal: 3 })).toContain("goal must be text");
-	expect(refused(send, { type: "learn.create", name: "ok", target: 9 })).toContain("target level");
-	expect(refused(send, { type: "learn.create", name: "ok", target: "4" })).toContain("target level");
 	expect(refused(send, { type: "learn.get" })).toContain("workspaceId");
 	expect(refused(send, { type: "learn.get", workspaceId: "nope" })).toContain('no workspace "nope"');
 	expect(refused(send, { type: "learn.open", workspaceId: 4 })).toContain("workspaceId");
 	expect(refused(send, { type: "learn.update", workspaceId: ws.id })).toContain("Give a name");
 	expect(refused(send, { type: "learn.update", workspaceId: ws.id, name: "" })).toContain("can't be empty");
+	expect(refused(send, { type: "learn.update", workspaceId: ws.id, name: "ok", target: 9 })).toContain("target level");
+});
+
+const b64 = (s: string) => Buffer.from(s).toString("base64");
+const planInput = { name: "Calculus", goal: "limits", target: 5 as const, topic: "Calculus", technical: false, subskills: [{ id: "limits", name: "Limits", description: "d" }, { id: "derivs", name: "Derivatives", description: "d" }] };
+
+test("planning: only a live lobby session may get, attach, remove and create", () => {
+	const { send, replies, store, live, ws, opened } = setup();
+	live.set("lobby-1", { cwd: store.workspacesRoot });
+	send({ type: "learn.getPlan", sessionId: "lobby-1" });
+	expect(replies.at(-1)).toEqual({ type: "learn.plan", snapshot: { sessionId: "lobby-1", files: [] } });
+	send({ type: "learn.addDraftFile", sessionId: "lobby-1", name: "notes.md", data: b64("hello") });
+	expect(replies.at(-1)).toEqual({ type: "learn.ok" });
+	expect(store.listDraftFiles("lobby-1").map((f) => f.name)).toEqual(["notes.md"]);
+	send({ type: "learn.getPlan", sessionId: "lobby-1" });
+	expect((replies.at(-1) as any).snapshot.files[0]).toMatchObject({ name: "notes.md", size: 5 });
+	// field checks
+	expect(refused(send, { type: "learn.addDraftFile", sessionId: "lobby-1", name: "a/b", data: b64("x") })).toContain("slashes");
+	expect(refused(send, { type: "learn.addDraftFile", sessionId: "lobby-1", name: "a" })).toContain("base64");
+	expect(refused(send, { type: "learn.addDraftFile", sessionId: "lobby-1", name: "a", data: "" })).toContain("empty");
+	expect(refused(send, { type: "learn.addDraftFile", sessionId: "lobby-1", data: b64("x") })).toContain("file name is missing");
+	expect(refused(send, { type: "learn.removeDraftFile", sessionId: "lobby-1", name: "nope" })).toContain("no attached file");
+	send({ type: "learn.removeDraftFile", sessionId: "lobby-1", name: "notes.md" });
+	expect(store.listDraftFiles("lobby-1")).toEqual([]);
+	// the session must be a live lobby session
+	for (const type of ["learn.getPlan", "learn.addDraftFile", "learn.removeDraftFile", "learn.createFromPlan"]) {
+		expect(refused(send, { type, sessionId: "gone", name: "a", data: b64("x") })).toContain("not open any more");
+		expect(refused(send, { type, sessionId: "s1", name: "a", data: b64("x") })).toContain("belongs to a workspace");
+		expect(refused(send, { type })).toContain("session id");
+	}
+	expect(store.plan("s1")).toBeUndefined();
+	// create
+	expect(refused(send, { type: "learn.createFromPlan", sessionId: "lobby-1" })).toContain("no plan");
+	store.savePlan("lobby-1", planInput);
+	store.addDraftFile("lobby-1", { name: "book.md", data: new TextEncoder().encode("# b") });
+	send({ type: "learn.createFromPlan", sessionId: "lobby-1" });
+	const created = store.listWorkspaces().find((w) => w.name === "Calculus")!;
+	expect(created).toMatchObject({ goal: "limits", target: 5, phase: "setup", referenceCount: 1 });
+	expect(store.skillMap(created.id)!.subskills.map((x) => x.id)).toEqual(["limits", "derivs"]);
+	expect(replies.at(-1)).toEqual({ type: "learn.opened", workspaceId: created.id, sessionId: `session-${created.id}` });
+	expect(opened).toEqual([created.id]);
+	expect(refused(send, { type: "learn.createFromPlan", sessionId: "lobby-1" })).toContain("already created");
+	expect(refused(send, { type: "learn.addDraftFile", sessionId: "lobby-1", name: "late", data: b64("x") })).toContain("already created");
+	expect(ws.id).not.toBe(created.id);
+});
+
+test("onConnect to a lobby session sends its plan snapshot too", () => {
+	const { store, page } = setup();
+	store.savePlan("lobby-1", planInput);
+	const sent: any[] = [];
+	page.onConnect((m) => sent.push(m), { sessionId: "lobby-1", session: { cwd: store.workspacesRoot } });
+	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces", "learn.plan"]);
+	expect(sent[1].snapshot.plan.name).toBe("Calculus");
+});
+
+test("publishTo also publishes a changed plan, and stops both subscriptions", () => {
+	const { store, page } = setup();
+	const published: any[] = [];
+	const stop = page.publishTo((m) => published.push(m));
+	store.savePlan("lobby-1", planInput);
+	expect(published.filter((m) => m.type === "learn.plan").map((m) => [m.snapshot.sessionId, m.snapshot.plan.revision])).toEqual([["lobby-1", 1]]);
+	store.addDraftFile("lobby-1", { name: "a.md", data: new TextEncoder().encode("x") });
+	expect(published.filter((m) => m.type === "learn.plan").at(-1).snapshot.files).toHaveLength(1);
+	store.createWorkspace({ name: "Other" });
+	expect(published.some((m) => m.type === "learn.workspaces")).toBe(true);
+	const n = published.length;
+	stop();
+	store.savePlan("lobby-1", planInput);
+	store.createWorkspace({ name: "More" });
+	expect(published).toHaveLength(n);
 });
 
 test("update changes the fields and replies ok", () => {
@@ -159,6 +219,16 @@ test("startPlacement: phase to placement, then the request goes to that session 
 	expect(replies.at(-1)).toEqual({ type: "learn.ok" });
 	expect(store.workspace(ws.id)!.phase).toBe("placement");
 	expect(calls).toEqual([{ id: "s1", role: TUTOR, text: PLACEMENT_REQUEST, options: { hidden: true } }]);
+});
+
+test("startPlacement: a course created from a plan sends the planned request", () => {
+	const { send, calls, store, live } = setup();
+	store.savePlan("lobby-1", planInput);
+	const ws = store.createFromPlan("lobby-1");
+	live.set("s9", { cwd: store.dirOf(ws.id) });
+	send({ type: "learn.startPlacement", workspaceId: ws.id, sessionId: "s9" });
+	expect(store.workspace(ws.id)!.phase).toBe("placement");
+	expect(calls).toEqual([{ id: "s9", role: TUTOR, text: PLANNED_PLACEMENT_REQUEST, options: { hidden: true } }]);
 });
 
 test("startPlacement: refused outside setup and placement", () => {

@@ -5,9 +5,9 @@
 // Activity: recent checks and open misconceptions. Everything the tutor or the learner wrote reaches the page as
 // textContent; the page builds the DOM from the snapshot and replaces a tab's content when the snapshot changes
 // (the reference forms are built once, so a half-written note survives). Files upload one by one through
-// uploadFilesTo (also for files attached in the lobby's create form, which upload and then start the placement quiz
-// by themselves, with the panel left closed so the chat stays first); while a workspace's uploads or automatic start
-// are in flight its Start button is disabled.
+// uploadFilesTo; a workspace created from a lobby plan (plan.ts) starts its placement quiz by itself
+// (enterCreatedWorkspace, with the panel left closed so the chat stays first); while a workspace's uploads or automatic
+// start are in flight its Start button is disabled.
 
 import { confirmDialog } from "@get-ouroboros/ouroboros-web/src/confirm.ts";
 import { el, icon, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
@@ -24,11 +24,10 @@ import {
 	percent,
 	placementStalled,
 	recentAttempts,
-	stripDataUrl,
 	subskillName,
 	timeAgo,
 } from "./learn.ts";
-import { failure, field, fileDropZone, input, LINK_ICON, phaseBadge, progressBar, textarea, verdictChip } from "./parts.ts";
+import { failure, field, fileDropZone, input, LINK_ICON, phaseBadge, progressBar, readBase64, textarea, verdictChip } from "./parts.ts";
 import { ask, currentSessionId, currentSnapshot, currentWorkspaceBusy, learn, openSession, subscribe } from "./state.ts";
 import { onOpenCount } from "./widgets.ts";
 import s from "./workspace.module.css";
@@ -59,31 +58,25 @@ let composerStart: ActionButton | undefined;
 /** Uploads in flight by workspace id; the placement quiz of a workspace waits for its own. */
 const uploading = new Map<string, number>();
 const uploadingHere = () => uploading.get(learn.currentId ?? "") ?? 0;
-/** Placement starts in flight by workspace id (by hand, or automatic: its attachments' upload, then the request). */
-const startState = new Map<string, "uploading" | "starting">();
+/** Placement starts in flight by workspace id (by hand, or automatic after creating a course from a plan). */
+const startState = new Set<string>();
 /** What keeps the current workspace's quiz from starting by hand right now, as the start button's label. */
 function busyLabel(): string | undefined {
-	const state = startState.get(learn.currentId ?? "");
-	if (state === "starting") return "Starting…";
-	if (state === "uploading" || uploadingHere() > 0) return "Uploading files…";
+	if (startState.has(learn.currentId ?? "")) return "Starting…";
+	if (uploadingHere() > 0) return "Uploading files…";
 }
 
-/** Switches to a just-created workspace's session (the chat stays first, the panel closed) and starts it at once:
- *  once the new socket is open, uploads the attachments, then asks for the placement quiz in the session the create
- *  reply named, so it does not depend on which session the page shows later. On failure the composer's Start button
- *  stays as the manual fallback. */
-export function enterCreatedWorkspace(workspaceId: string, sessionId: string, files: File[]) {
-	startState.set(workspaceId, files.length > 0 ? "uploading" : "starting");
+/** Switches to a just-created workspace's session (the chat stays first, the panel closed) and starts it at once: once
+ *  the new socket is open, asks for the placement quiz in the session the create reply named, so it does not depend on
+ *  which session the page shows later. The plan's files are already the workspace's references (the server moved them
+ *  in). On failure the composer's Start button stays as the manual fallback. */
+export function enterCreatedWorkspace(workspaceId: string, sessionId: string) {
+	startState.add(workspaceId);
 	render();
 	void (async () => {
 		try {
 			// Requests sent before the switched socket opens would be dropped.
 			await openSession(sessionId);
-			if (files.length > 0) {
-				await uploadFilesTo(workspaceId, files);
-				startState.set(workspaceId, "starting");
-				render();
-			}
 			await ask({ type: "learn.startPlacement", workspaceId, sessionId });
 		} catch (e) {
 			failure(e);
@@ -111,7 +104,7 @@ function selectTab(next: Tab, focus = false) {
 /** Whether the current workspace's placement stalled (its first turn failed): a start in flight counts as busy, since
  *  the placement phase reaches the page before the turn's busy state does. */
 function stalledNow(snap: WorkspaceSnapshot | undefined): boolean {
-	return !!snap && placementStalled(snap, currentWorkspaceBusy() || startState.get(snap.workspace.id) === "starting");
+	return !!snap && placementStalled(snap, currentWorkspaceBusy() || startState.has(snap.workspace.id));
 }
 
 /** Starts the placement quiz from setup, or resends the request of a stalled one (no references prompt then). */
@@ -132,7 +125,7 @@ async function startPlacement() {
 		if (!ok) return;
 	}
 	const id = snap.workspace.id;
-	startState.set(id, "starting");
+	startState.add(id);
 	render();
 	try {
 		await ask({ type: "learn.startPlacement", workspaceId: id, sessionId });
@@ -296,17 +289,6 @@ function renderReferences(snap: WorkspaceSnapshot) {
 	});
 	refList.replaceChildren(...items);
 	refEmpty.hidden = items.length > 0;
-}
-
-/** Reads a file as base64 (without the data: prefix), reporting progress as it goes. */
-function readBase64(file: File, onProgress: (fraction: number) => void): Promise<string> {
-	return new Promise((resolve, reject) => {
-		const reader = new FileReader();
-		reader.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
-		reader.onerror = () => reject(reader.error ?? new Error("Could not read the file."));
-		reader.onload = () => resolve(stripDataUrl(String(reader.result)));
-		reader.readAsDataURL(file);
-	});
 }
 
 /** Uploads files one after another, each with its own progress row. */

@@ -1,14 +1,14 @@
 // The tutor (and its /btw side chat) on upstream's ClaudeBackend. Streaming, steering, interrupts, usage and context
 // reporting are all upstream's; this file only adjusts the query() options, through ClaudeBackendOptions.configure.
 
-import { lstatSync, mkdirSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeBackend, type ClaudeBackendOptions, FEEDBACK_LIST_NOTE, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER } from "@get-ouroboros/ouroboros-server";
 import { TASK_WAIT_MS } from "./defaults.ts";
-import { FEEDBACK_NOTE, lobbyPrompt, SIDE_APPEND, tutorPrompt } from "./prompts.ts";
+import { FEEDBACK_NOTE, lobbySidePrompt, plannerPrompt, SIDE_APPEND, tutorPrompt } from "./prompts.ts";
 import { askInWidgets } from "./question-guard.ts";
-import { createLearnServer, LEARN_SERVER, learnTool, SIDE_TOOLS, TUTOR_TOOLS } from "./tools.ts";
+import { createLearnServer, createPlanServer, LEARN_SERVER, learnTool, PLAN_SERVER, PLAN_TOOLS, planTool, SIDE_TOOLS, TUTOR_TOOLS } from "./tools.ts";
 import { type LearnStoreApi, SCRATCH_DIR } from "./types.ts";
 
 /** The tutor's built-in tools: read the references, fetch the links. No subagents, no questions; a shell and edits only
@@ -18,6 +18,8 @@ export const TUTOR_BUILTIN_TOOLS = ["Read", "Grep", "Glob", "WebFetch"];
 export const RUN_BUILTIN_TOOLS = ["Bash", "Write", "Edit"];
 /** A side chat's built-in tools. */
 export const SIDE_BUILTIN_TOOLS = ["Read", "Grep", "Glob"];
+/** The lobby Planner's built-in tools: it reads the files attached to the chat, nothing else. */
+export const PLANNER_BUILTIN_TOOLS = ["Read", "Grep", "Glob"];
 
 /** Options every query() of the harness shares (a fresh object per call). The workspace holds the learner's
  *  uploads, which are untrusted data, so nothing in it may configure the agent, and the user's own unrelated
@@ -74,7 +76,7 @@ export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnl
  *  submit_question tool, which the replaced system prompt does not mention.
  *  suggestSessions, which upstream's Session passes to every backend, is dropped for the same reason: it would add the
  *  suggest_new_session tool ("chat" server), its hook and a coding-oriented prompt note, none of which the replaced prompt
- *  mentions (and the lobby has no tools at all).
+ *  mentions (and the lobby's Planner has its own `plan` tools).
  *  research, which upstream's Session passes when a saved session had research mode on, is dropped too: research mode
  *  is a coding agent's read-only investigation prompt, and readOnly already leaves setResearch off, so the page never
  *  offers /research. */
@@ -183,6 +185,27 @@ export const scratchOnly =
 		return {};
 	};
 
+/** A PreToolUse hook confining Read, Grep and Glob to `drafts` (the chat's draft folder; resolved per call, symlinks
+ *  followed). Denies a path outside it, a Grep/Glob without a path (it would search the cwd), a Glob pattern that is
+ *  absolute or climbs out with "..", and a folder that does not exist; allows the rest, so reads inside never prompt. */
+export const draftsOnly =
+	(drafts: string): HookCallback =>
+	async (h) => {
+		const input = h as { tool_name?: string; tool_input?: { file_path?: unknown; path?: unknown; pattern?: unknown }; cwd?: string };
+		const root = realTarget(drafts);
+		if (root === undefined || !existsSync(root)) return denyTool("There are no attached files to read.");
+		const given = input.tool_name === "Read" ? input.tool_input?.file_path : input.tool_input?.path;
+		if (typeof given !== "string" || !given) return denyTool(`Give a path under ${root}.`);
+		const target = realTarget(isAbsolute(given) ? given : `${input.cwd ?? process.cwd()}${sep}${given}`);
+		if (target === undefined || !isWithin(root, target)) return denyTool(`You may read only the attached files under ${root}.`);
+		if (input.tool_name === "Glob") {
+			// A Glob pattern is resolved against `path`, so an absolute, home-relative or ".." pattern would leave the folder.
+			const pattern = input.tool_input?.pattern;
+			if (typeof pattern !== "string" || !pattern || /^[/\\~]/.test(pattern) || pattern.split(/[\\/]/).includes("..")) return denyTool(`Give a relative Glob pattern without ".." segments; it is matched under ${root}.`);
+		}
+		return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, permissionDecisionReason: "An attached file of this chat." } };
+	};
+
 /** A PreToolUse hook that allows WebFetch of the workspace's link references (their hosts, looked up per call so a
  *  link added since the last turn counts) and decides nothing for any other URL. It replaces WebFetch allow rules,
  *  which the Bash sandbox merges into its network allowlist. */
@@ -225,7 +248,8 @@ export function sandboxFor(dir: string, scratch: string, blocked: string[] = [])
  *  permission mode with its canUseTool, and the feedback server and every hook (the feedback tool's, AskUserQuestion's).
  *  The workspace tutor (not a side chat) gets one more Stop hook, after upstream's: askInWidgets.
  *  Upstream's tools are replaced; it brings no agents, as tutorBackendOptions leaves the reviewers out.
- *  A session without a workspace id (the lobby) gets no tools at all. */
+ *  A session without a workspace (the lobby) gets the Planner: the `plan` tools (plan_get, plan_save), Read, Grep and Glob
+ *  limited by rule to the chat's draft files, no shell, no edits. Its /btw side chat has no tools at all. */
 export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean): Options {
 	const iso = isolation();
 	const upPre = up.hooks?.PreToolUse ?? [];
@@ -239,10 +263,21 @@ export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean):
 	// Upstream's hooks stay as given (options spreads them); metalearn's are appended below.
 
 	if (!workspace) {
-		// The lobby: nothing to read, nothing to call.
-		options.tools = [];
-		options.systemPrompt = { type: "preset", preset: "claude_code", append: withFeedback(lobbyPrompt()), ...(side && { snapshot: false }) };
-		options.settings = { ...iso.settings, permissions: { allow: [] } };
+		if (side || !o.sessionId) {
+			// A lobby side chat (or one without a session id): nothing to read, nothing to call.
+			options.tools = [];
+			options.systemPrompt = { type: "preset", preset: "claude_code", append: side ? lobbySidePrompt() : withFeedback(lobbySidePrompt()), ...(side && { snapshot: false }) };
+			options.settings = { ...iso.settings, permissions: { allow: [] } };
+			return options;
+		}
+		// The Planner: its tools read and save the course plan, Read/Grep/Glob reach only the chat's attached files.
+		// The folder may not exist (nothing attached, or the course was created): it is never created here.
+		const drafts = realTarget(o.store.draftDir(o.sessionId)) ?? o.store.draftDir(o.sessionId);
+		options.mcpServers = { ...up.mcpServers, [PLAN_SERVER]: createPlanServer(o.store, o.sessionId) };
+		options.tools = [...PLANNER_BUILTIN_TOOLS];
+		options.settings = { ...iso.settings, permissions: { allow: [...PLAN_TOOLS.map(planTool), readRule(drafts)] } };
+		options.hooks = { ...options.hooks, PreToolUse: [...upPre, { matcher: "Read|Grep|Glob", hooks: [draftsOnly(o.store.draftDir(o.sessionId))] }] };
+		options.systemPrompt = { type: "preset", preset: "claude_code", append: withFeedback(plannerPrompt()) };
 		return options;
 	}
 

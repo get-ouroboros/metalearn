@@ -242,3 +242,15 @@ test("redactHistory hides the harness's own messages saved before they were sent
 	expect(out[2]).toEqual(chat("what is a group?"));
 	expect(out[3]).toBe(hiddenAlready);
 });
+
+
+test("the Planner's calls: plan_save stays as a hidden anchor once completed, plan_get and a failed plan_save are dropped", () => {
+	const input = { name: "x", subskills: [] };
+	expect(r(tool("mcp__plan__plan_save", { input, summary: "x" }))).toBeUndefined();
+	expect(r(tool("mcp__plan__plan_get", { status: "completed", output: "plan text" }))).toBeUndefined();
+	expect(r(tool("plan get", { status: "completed", output: "plan text" }))).toBeUndefined();
+	expect(r(tool("mcp__plan__plan_save", { status: "failed", input, output: "refused" }))).toBeUndefined();
+	for (const name of ["mcp__plan__plan_save", "plan save", "plan plan save", "plan_save"]) {
+		expect(r(tool(name, { id: "p1", status: "completed", input, description: "d", summary: "s", output: "Saved. [metalearn-plan:3]" }))).toEqual({ type: "tool", id: "p1", name, summary: "", status: "completed", output: "Saved. [metalearn-plan:3]" });
+	}
+});

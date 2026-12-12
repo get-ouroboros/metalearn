@@ -3,7 +3,7 @@
 
 import type { SessionState, SessionSummary } from "@get-ouroboros/ouroboros-protocol";
 import { isOnline, onConnection, onServerMessage, onState, request, sessionId, switchSession } from "@get-ouroboros/ouroboros-web/src/extend.ts";
-import type { LearnClientMessage, LearnServerMessage, WorkspaceSnapshot, WorkspaceSummary } from "../src/types.ts";
+import type { LearnClientMessage, LearnServerMessage, PlanSnapshot, WorkspaceSnapshot, WorkspaceSummary } from "../src/types.ts";
 import { isLobby, workspaceForCwd } from "./learn.ts";
 
 type Listener = () => void;
@@ -22,7 +22,11 @@ export const learn = {
 	listed: false,
 	/** Every session from upstream's `sessions` message: the first is the fallback while the URL names none. */
 	sessions: [] as { id: string; cwd: string; busy: boolean }[],
+	/** The viewed lobby session's course planning (its plan and attached files), once the server sent it. */
+	plan: undefined as PlanSnapshot | undefined,
 };
+/** The lobby session whose plan was last requested (and is held in `learn.plan`). */
+let planSession: string | undefined;
 /** Whether the viewed session is running a turn, from upstream's state (it can arrive before the next `sessions`). */
 let viewedBusy = false;
 
@@ -50,6 +54,48 @@ export const inLobby = () => isLobby(learn.cwd, learn.root);
 
 /** The session the page shows: the URL's, else the first one the server listed (what it picks when the URL names none). */
 export const currentSessionId = () => sessionId ?? learn.sessions[0]?.id;
+
+/** Attribute on the lobby card's element; plan.ts uses it to tell that card from its own when watching the log. */
+export const LOBBY_ATTR = "data-metalearn-lobby";
+
+/** Opens the workspace's session (its live or latest one, else a new one) and switches the page to it. */
+export async function openWorkspace(workspaceId: string): Promise<void> {
+	const r = await ask<LearnServerMessage & { type: "learn.opened" }>({ type: "learn.open", workspaceId });
+	await openSession(r.sessionId);
+}
+
+/** Draft-file uploads in flight by lobby session id; creating a course from a plan waits for its session's. */
+const draftUploads = new Map<string, number>();
+/** How many draft-file uploads of the lobby session are in flight. */
+export const draftUploading = (id: string) => draftUploads.get(id) ?? 0;
+/** Runs one draft-file upload (reading and sending) and counts it as in flight meanwhile, notifying on each change. */
+export async function trackDraftUpload<T>(id: string, work: () => Promise<T>): Promise<T> {
+	draftUploads.set(id, draftUploading(id) + 1);
+	notify();
+	try {
+		return await work();
+	} finally {
+		const left = draftUploading(id) - 1;
+		if (left > 0) draftUploads.set(id, left);
+		else draftUploads.delete(id);
+		notify();
+	}
+}
+
+/** Whether the viewed session is running a turn. */
+export const viewedSessionBusy = () => viewedBusy;
+
+/** Keeps `learn.plan` for the viewed lobby session: clears it and asks for the new one when the session changes. */
+function syncPlan() {
+	const sid = inLobby() ? currentSessionId() : undefined;
+	if (sid === planSession) return;
+	planSession = sid;
+	if (learn.plan?.sessionId !== sid) learn.plan = undefined;
+	if (sid) ask({ type: "learn.getPlan", sessionId: sid }).catch(() => {
+		// The server also pushes it on connect and on every change; a failed ask only leaves the card empty until then.
+		if (planSession === sid) planSession = undefined;
+	});
+}
 
 /** Whether any chat of the current workspace (not only the viewed one) is running a turn. */
 export function currentWorkspaceBusy(): boolean {
@@ -119,24 +165,35 @@ export function initState() {
 		recompute();
 		notify();
 	});
+	onServerMessage<LearnServerMessage & { type: "learn.plan" }>("learn.plan", (m) => {
+		// Every client gets every lobby chat's changes; only the viewed session's matters.
+		if (m.snapshot.sessionId !== currentSessionId()) return;
+		learn.plan = m.snapshot;
+		notify();
+	});
 	// Replies to requests: upstream settles the promise itself; these only keep the transcript from handling them.
 	onServerMessage("learn.opened", () => {});
 	onServerMessage("learn.ok", () => {});
 	onServerMessage("learn.ran", () => {});
 	onServerMessage<{ type: "sessions"; sessions: SessionSummary[] }>("sessions", (m) => {
 		learn.sessions = m.sessions.map(({ id, cwd, busy }) => ({ id, cwd, busy }));
+		syncPlan();
 		notify();
 	});
 	onState((state: SessionState) => {
 		learn.cwd = state.cwd;
 		viewedBusy = state.busy;
 		recompute();
+		syncPlan();
 		notify();
 	});
 	onConnection((online) => {
 		learn.online = online;
 		// A reconnect brings fresh snapshots; allow a new learn.get meanwhile.
-		if (!online) asked.clear();
+		if (!online) {
+			asked.clear();
+			planSession = undefined;
+		}
 		notify();
 	});
 }

@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync as mkdir, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LearnStore, MAX_ANSWER_CHARS, ValidationError } from "../src/db.ts";
-import { type Check, DONT_KNOW, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, isClosedBook, openClosedBook, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
+import { type Check, DONT_KNOW, MAX_REFERENCE_BYTES, MAX_REFERENCES, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, isClosedBook, openClosedBook, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
 
 const homes: string[] = [];
 const stores: LearnStore[] = [];
@@ -684,12 +684,12 @@ test("technical is stored with the skill map, shows in summaries and survives a 
 	expect(store.workspace(id)?.technical).toBe(false);
 });
 
-test("a database from before terminal exercises migrates", () => {
+test("a database from before terminal exercises and plans migrates", () => {
 	const { home, store } = makeStore();
 	const id = store.createWorkspace({ name: "Old" }).id;
 	store.close();
 	const raw = new Database(join(home, "metalearn.db"));
-	raw.exec("DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; PRAGMA user_version = 1");
+	raw.exec("DROP TABLE plans; DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; PRAGMA user_version = 1");
 	raw.close();
 	const again = new LearnStore(home);
 	stores.push(again);
@@ -741,4 +741,127 @@ test("terminal entries: open terminal exercises only, numbered, cut, limited, in
 	expect(done.answers).toEqual({ answer: "" });
 	expect(done.terminal).toHaveLength(MAX_TERMINAL_ENTRIES);
 	expect(refusal(() => store.addTerminalEntry(id, w.id, entry("late")))).toContain("not open");
+});
+
+
+// --- course plans ---
+
+const plan = (over: Record<string, unknown> = {}) => ({ name: "Linear algebra", goal: "Understand PCA", target: 4 as const, topic: "Linear algebra", technical: false, subskills: subs, ...over });
+const bytes = (s: string) => new TextEncoder().encode(s);
+
+test("savePlan: validates everything at once, counts revisions, snapshots", () => {
+	const { store } = makeStore();
+	expect(store.plan("lobby-1")).toBeUndefined();
+	const one = store.savePlan("lobby-1", plan({ notes: "  hello " }));
+	expect(one).toMatchObject({ sessionId: "lobby-1", name: "Linear algebra", target: 4, technical: false, revision: 1, notes: "hello" });
+	expect(one.workspaceId).toBeUndefined();
+	const two = store.savePlan("lobby-1", plan({ name: "LA 2", subskills: [{ ...subs[0]!, branch: " Core " }, subs[1]!] }));
+	expect(two.revision).toBe(2);
+	expect(two.notes).toBeUndefined();
+	expect(two.subskills[0]).toEqual({ ...subs[0]!, branch: "Core" });
+	expect(store.plan("lobby-1")).toEqual(two);
+	expect(store.planSnapshot("lobby-1")).toEqual({ sessionId: "lobby-1", plan: two, files: [] });
+	expect(store.planSnapshot("other")).toEqual({ sessionId: "other", files: [] });
+
+	let msg = "";
+	try {
+		store.savePlan("lobby-1", plan({ name: " ", goal: "g".repeat(4001), target: 3, topic: "", notes: "n".repeat(4001), subskills: [{ id: "A b", name: "", description: "" }, { id: "x", name: "x", description: "d" }, { id: "x", name: "x", description: "d" }] }));
+	} catch (e) {
+		expect(e).toBeInstanceOf(ValidationError);
+		msg = (e as Error).message;
+	}
+	for (const part of ["name of 1 to", "goal may be at most 4000", "4 (independent) or 5", "needs a topic", "notes may be at most 4000", 'Subskill id "A b"', "is used twice", "needs a name", "needs a description"]) expect(msg).toContain(part);
+	expect(() => store.savePlan("lobby-1", plan({ subskills: [subs[0]!] }))).toThrow("needs 2 to 12 subskills");
+	expect(() => store.savePlan("lobby-1", plan({ subskills: Array.from({ length: 13 }, (_, i) => ({ id: `s${i}`, name: "n", description: "d" })) }))).toThrow("needs 2 to 12 subskills");
+	expect(store.plan("lobby-1")!.revision).toBe(2);
+});
+
+test("plan session ids are checked as path-safe", () => {
+	const { store } = makeStore();
+	for (const id of ["", "../x", "a/b", "a b", "x".repeat(101), ".."]) {
+		expect(() => store.plan(id)).toThrow("not a valid session id");
+		expect(() => store.draftDir(id)).toThrow();
+		expect(() => store.addDraftFile(id, { name: "a", data: bytes("x") })).toThrow();
+	}
+	expect(store.draftDir("ok_1-A")).toBe(join(store.home, "drafts", "ok_1-A"));
+});
+
+test("draft files: added, listed, numbered on a clash, limited, removable, notified", () => {
+	const { store } = makeStore();
+	const seen: string[] = [];
+	const stop = store.subscribePlans((id) => seen.push(id));
+	expect(store.listDraftFiles("s1")).toEqual([]);
+	const a = store.addDraftFile("s1", { name: "../evil/notes.md", data: bytes("hello") });
+	expect(a).toMatchObject({ name: "notes.md", size: 5, path: join(store.draftDir("s1"), "notes.md") });
+	expect(readFileSync(a.path, "utf8")).toBe("hello");
+	expect(store.addDraftFile("s1", { name: "notes.md", data: bytes("again") }).name).toBe("notes (2).md");
+	expect(store.listDraftFiles("s1").map((f) => f.name).toSorted()).toEqual(["notes (2).md", "notes.md"]);
+	expect(store.planSnapshot("s1").files).toHaveLength(2);
+	expect(() => store.addDraftFile("s1", { name: "e", data: new Uint8Array() })).toThrow("empty");
+	expect(() => store.addDraftFile("s1", { name: "big", data: new Uint8Array(MAX_REFERENCE_BYTES + 1) })).toThrow("larger");
+	expect(() => store.removeDraftFile("s1", "nope")).toThrow("no attached file");
+	expect(() => store.removeDraftFile("s1", "../s1/notes.md")).toThrow("no attached file");
+	store.removeDraftFile("s1", "notes.md");
+	expect(store.listDraftFiles("s1").map((f) => f.name)).toEqual(["notes (2).md"]);
+	expect(seen).toEqual(["s1", "s1", "s1"]);
+	store.savePlan("s1", plan());
+	expect(seen).toHaveLength(4);
+	stop();
+	store.removeDraftFile("s1", "notes (2).md");
+	expect(seen).toHaveLength(4);
+	// the limit
+	const dir = store.draftDir("full");
+	mkdir(dir, { recursive: true });
+	for (let i = 0; i < MAX_REFERENCES; i++) writeFileSync(join(dir, `f${i}`), "x");
+	expect(() => store.addDraftFile("full", { name: "one-more", data: bytes("x") })).toThrow("At most 100");
+});
+
+test("createFromPlan: workspace, skill map, technical and references from the drafts; the drafts go; once only", () => {
+	const { store } = makeStore();
+	const planSeen: string[] = [];
+	const wsSeen: (string | undefined)[] = [];
+	expect(() => store.createFromPlan("s1")).toThrow("no plan");
+	store.savePlan("s1", plan({ technical: true, target: 5, subskills: [{ ...subs[0]!, branch: "Core" }, subs[1]!] }));
+	store.addDraftFile("s1", { name: "book.md", data: bytes("# Book") });
+	store.addDraftFile("s1", { name: "data.csv", data: bytes("a,b") });
+	store.subscribePlans((id) => planSeen.push(id));
+	store.subscribe((id) => wsSeen.push(id));
+	const ws = store.createFromPlan("s1");
+	expect(ws).toMatchObject({ name: "Linear algebra", goal: "Understand PCA", target: 5, phase: "setup", technical: true, referenceCount: 2 });
+	const map = store.skillMap(ws.id)!;
+	expect(map.topic).toBe("Linear algebra");
+	expect(map.subskills.map((x) => [x.id, x.branch, x.level])).toEqual([["vectors", "Core", 0], ["eigen", undefined, 0]]);
+	expect(store.listReferences(ws.id).map((r) => r.name).toSorted()).toEqual(["book.md", "data.csv"]);
+	expect(readFileSync(join(store.dirOf(ws.id), "references", "book.md"), "utf8")).toBe("# Book");
+	expect(existsSync(store.draftDir("s1"))).toBe(false);
+	expect(store.plan("s1")!.workspaceId).toBe(ws.id);
+	expect(store.planSnapshot("s1").files).toEqual([]);
+	expect(planSeen).toEqual(["s1"]);
+	expect(wsSeen).toEqual([ws.id]);
+	expect(() => store.createFromPlan("s1")).toThrow("already created");
+	expect(() => store.savePlan("s1", plan())).toThrow("already turned into a course");
+	expect(() => store.addDraftFile("s1", { name: "late", data: bytes("x") })).toThrow("already created");
+	expect(() => store.removeDraftFile("s1", "book.md")).toThrow("already created");
+	// the placement can start: the phase is setup and the map is there
+	store.setPhase(ws.id, "placement", "learner");
+});
+
+test("createFromPlan leaves nothing half-made when a step fails", () => {
+	const { store } = makeStore();
+	store.savePlan("s1", plan());
+	store.addDraftFile("s1", { name: "a.md", data: bytes("x") });
+	// the draft vanishes between listing and copying: the copy fails
+	const real = store.listDraftFiles.bind(store);
+	store.listDraftFiles = (id: string) => real(id).map((f) => ({ ...f, path: `${f.path}.gone` }));
+	const seen: unknown[] = [];
+	store.subscribe((id) => seen.push(id));
+	store.subscribePlans((id) => seen.push(id));
+	expect(() => store.createFromPlan("s1")).toThrow();
+	expect(seen).toEqual([]);
+	expect(store.plan("s1")!.workspaceId).toBeUndefined();
+	expect(store.listWorkspaces()).toEqual([]);
+	expect(readdirSync(store.workspacesRoot)).toEqual([]);
+	store.listDraftFiles = real;
+	expect(store.listDraftFiles("s1")).toHaveLength(1);
+	expect(store.createFromPlan("s1").referenceCount).toBe(1);
 });

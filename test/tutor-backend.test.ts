@@ -5,9 +5,9 @@ import { join } from "node:path";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeBackend, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, FEEDBACK_TOOL, SUGGEST_TOOL } from "@get-ouroboros/ouroboros-server";
 import { LearnStore } from "../src/db.ts";
-import { FEEDBACK_NOTE, lobbyPrompt, SIDE_APPEND } from "../src/prompts.ts";
+import { FEEDBACK_NOTE, lobbySidePrompt, plannerPrompt, SIDE_APPEND } from "../src/prompts.ts";
 import { createTutorBackend, linkHosts, SANDBOX_DENY_READ, scratchDir, tutorBackendOptions, tutorOptions } from "../src/tutor-backend.ts";
-import { LEARN_SERVER, learnTool, SIDE_TOOLS, TUTOR_TOOLS } from "../src/tools.ts";
+import { LEARN_SERVER, learnTool, PLAN_SERVER, PLAN_TOOLS, planTool, SIDE_TOOLS, TUTOR_TOOLS } from "../src/tools.ts";
 
 const dirs: string[] = [];
 const stores: LearnStore[] = [];
@@ -150,16 +150,32 @@ test("a side chat: read tools, the read-only learn tools, no WebFetch, no subage
 	expect(o.thinking).toEqual({ type: "adaptive", display: "omitted" });
 });
 
-test("the lobby: a cwd that is no workspace gets no tools, no learn server and the lobby prompt", () => {
+test("the lobby's side chat gets no tools, no servers and its own prompt", () => {
 	const { store } = setup();
-	for (const side of [false, true]) {
-		const o = tutorOptions({ store }, upstream(store.workspacesRoot), side);
-		expect(o.tools).toEqual([]);
-		expect(LEARN_SERVER in o.mcpServers!).toBe(false);
-		expect(allow(o)).toEqual([]);
-		expect(prompt(o)).toContain(lobbyPrompt());
-		expect(o.agents).toBeUndefined();
-	}
+	const o = tutorOptions({ store, sessionId: "lobby-1" }, upstream(store.workspacesRoot), true);
+	expect(o.tools).toEqual([]);
+	expect(LEARN_SERVER in o.mcpServers!).toBe(false);
+	expect(PLAN_SERVER in o.mcpServers!).toBe(false);
+	expect(allow(o)).toEqual([]);
+	expect(prompt(o)).toContain(lobbySidePrompt());
+	expect(o.agents).toBeUndefined();
+});
+
+test("the lobby: the Planner gets the plan tools, Read/Grep/Glob on the draft folder only and the planner prompt", () => {
+	const { store } = setup();
+	const o = tutorOptions({ store, sessionId: "lobby-1" }, upstream(store.workspacesRoot), false);
+	expect(o.tools).toEqual(["Read", "Grep", "Glob"]);
+	expect(Object.keys(o.mcpServers!).toSorted()).toEqual([FEEDBACK_SERVER, PLAN_SERVER].toSorted());
+	expect(LEARN_SERVER in o.mcpServers!).toBe(false);
+	const d = store.draftDir("lobby-1");
+	expect(allow(o)).toEqual([...PLAN_TOOLS.map(planTool), `Read(/${d}/**)`]);
+	expect(existsSync(d)).toBe(false);
+	expect(planTool("plan_save")).toBe("mcp__plan__plan_save");
+	expect(prompt(o)).toContain(plannerPrompt());
+	expect(prompt(o)).toContain(FEEDBACK_NOTE);
+	expect(o.sandbox).toBeUndefined();
+	expect(o.agents).toBeUndefined();
+	expect(o.settingSources).toEqual(["user"]);
 });
 
 test("configure: an idle query gets the isolation only; the backend is upstream's", () => {
@@ -342,8 +358,8 @@ test("side chat and lobby get no code tools, sandbox or scratch even when code i
 	expect(side.sandbox).toBeUndefined();
 	expect(side.hooks!.PreToolUse!.some((m) => m.matcher === "Write|Edit")).toBe(false);
 	expect(existsSync(scratchDir(dir))).toBe(false);
-	const lobby = tutorOptions({ store }, upstream(store.workspacesRoot), false);
-	expect(lobby.tools).toEqual([]);
+	const lobby = tutorOptions({ store, sessionId: "lobby-1" }, upstream(store.workspacesRoot), false);
+	expect(lobby.tools).toEqual(["Read", "Grep", "Glob"]);
 	expect(lobby.sandbox).toBeUndefined();
 });
 
@@ -356,5 +372,38 @@ test("the tutor turn gets the question Stop hook after upstream's; a side chat a
 	expect(tutor.hooks!.Stop![0]!.hooks[0]).toBe(noop);
 	expect(typeof tutor.hooks!.Stop![1]!.hooks[0]).toBe("function");
 	expect(tutorOptions({ store, workspaceId: ws.id }, up, true).hooks!.Stop).toHaveLength(1);
-	expect(tutorOptions({ store }, up, false).hooks!.Stop).toHaveLength(1);
+	expect(tutorOptions({ store, sessionId: "lobby-1" }, up, false).hooks!.Stop).toHaveLength(1);
+});
+
+const readVerdict = async (o: Options, tool: string, input: Record<string, unknown>, cwd: string) => {
+	const hook = o.hooks!.PreToolUse!.find((m) => m.matcher === "Read|Grep|Glob")!.hooks[0]!;
+	const r = (await hook({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input, cwd } as never, undefined, { signal: new AbortController().signal })) as {
+		hookSpecificOutput?: { permissionDecision?: string };
+	};
+	return r.hookSpecificOutput?.permissionDecision;
+};
+
+test("the Planner's read hook: only the draft folder; no folder, no reads, and none is created", async () => {
+	const { store } = setup();
+	const o = tutorOptions({ store, sessionId: "lobby-1" }, upstream(store.workspacesRoot), false);
+	const drafts = store.draftDir("lobby-1");
+	expect(existsSync(drafts)).toBe(false);
+	expect(await readVerdict(o, "Read", { file_path: join(drafts, "a.md") }, store.workspacesRoot)).toBe("deny");
+	expect(await readVerdict(o, "Glob", { path: drafts }, store.workspacesRoot)).toBe("deny");
+	expect(existsSync(drafts)).toBe(false);
+
+	store.addDraftFile("lobby-1", { name: "a.md", data: new TextEncoder().encode("x") });
+	expect(await readVerdict(o, "Read", { file_path: join(drafts, "a.md") }, store.workspacesRoot)).toBe("allow");
+	expect(await readVerdict(o, "Read", { file_path: "a.md" }, drafts)).toBe("allow");
+	expect(await readVerdict(o, "Grep", { path: drafts, pattern: "x" }, store.workspacesRoot)).toBe("allow");
+	expect(await readVerdict(o, "Glob", { path: drafts, pattern: "*" }, store.workspacesRoot)).toBe("allow");
+	expect(await readVerdict(o, "Grep", { pattern: "x" }, drafts)).toBe("deny");
+	// A Glob pattern is resolved against its path, so one that is absolute or climbs out is refused.
+	for (const pattern of ["../../workspaces/**", "/etc/*", "~/.ssh/*", "sub/../../x", ""]) expect(await readVerdict(o, "Glob", { path: drafts, pattern }, drafts)).toBe("deny");
+	expect(await readVerdict(o, "Glob", { pattern: "*" }, drafts)).toBe("deny");
+	expect(await readVerdict(o, "Read", {}, drafts)).toBe("deny");
+	expect(await readVerdict(o, "Read", { file_path: join(store.workspacesRoot, "x.md") }, drafts)).toBe("deny");
+	expect(await readVerdict(o, "Read", { file_path: "../x.md" }, drafts)).toBe("deny");
+	expect(await readVerdict(o, "Glob", { path: store.workspacesRoot }, drafts)).toBe("deny");
+	expect(await readVerdict(o, "Grep", { path: join(drafts, "..", ".."), pattern: "x" }, drafts)).toBe("deny");
 });

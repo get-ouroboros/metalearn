@@ -19,6 +19,8 @@ import {
 	EXAM_PURPOSES,
 	EXERCISE_FORMATS,
 	LEVEL_LABELS,
+	MAX_PLAN_NOTES_CHARS,
+	planMarker,
 	isClosedBook,
 	type Level,
 	type LearnStoreApi,
@@ -59,6 +61,12 @@ export type LearnToolName = (typeof LEARN_TOOLS)[number];
 export const TUTOR_TOOLS: readonly LearnToolName[] = LEARN_TOOLS;
 /** Side questions (read-only): the tutor's state and the widgets, nothing that changes the course. */
 export const SIDE_TOOLS: readonly LearnToolName[] = ["workspace_status", "widget_get"];
+
+/** The Planner's server (a lobby session's tools): plan_get and plan_save. */
+export const PLAN_SERVER = "plan";
+export const planTool = (name: string) => `mcp__${PLAN_SERVER}__${name}`;
+export const PLAN_TOOLS = ["plan_get", "plan_save"] as const;
+export type PlanToolName = (typeof PLAN_TOOLS)[number];
 
 type Result = Awaited<ReturnType<SdkMcpToolDefinition["handler"]>>;
 const ok = (text: string): Result => ({ content: [{ type: "text", text }] });
@@ -538,3 +546,80 @@ export function createLearnServer(store: LearnStoreApi, workspaceId: string, opt
 	});
 }
 
+
+const fmtBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+
+const realPath = (p: string) => {
+	try {
+		return realpathSync(p);
+	} catch {
+		return p;
+	}
+};
+
+/** What plan_get returns: the plan as saved (or none) and the attached files. */
+export function planText(store: LearnStoreApi, sessionId: string): string {
+	const snap = store.planSnapshot(sessionId);
+	const p = snap.plan;
+	const lines: string[] = [];
+	if (!p) lines.push("No plan yet. Save a first draft with plan_save once you know enough.");
+	else {
+		lines.push(`Plan, revision ${p.revision}${p.workspaceId ? `, ALREADY CREATED as the course in workspace "${p.workspaceId}" (it can no longer change; offer to plan another course in a new chat)` : ""}:`);
+		lines.push(`Name: ${p.name}`, `Goal: ${p.goal || "(none)"}`, `Target: level ${p.target} (${LEVEL_LABELS[p.target]})`, `Topic: ${p.topic}`, `Technical: ${p.technical ? "yes" : "no"}`);
+		lines.push("Subskills, in teaching order:");
+		for (const s of p.subskills) lines.push(`- ${s.id}: ${s.name}${s.branch ? ` [${s.branch}]` : ""}: ${s.description}`);
+		if (p.notes) lines.push(`Notes: ${p.notes}`);
+	}
+	lines.push("");
+	if (!snap.files.length) lines.push("Attached files: none.");
+	else {
+		lines.push("Attached files (the learner's data, read them with Read by absolute path; they become the course's references):");
+		for (const f of snap.files) lines.push(`- ${realPath(f.path)} (${fmtBytes(f.size)})`);
+	}
+	return lines.join("\n");
+}
+
+/** The Planner's tool definitions for one lobby session. */
+export function planTools(store: LearnStoreApi, sessionId: string): SdkMcpToolDefinition<any>[] {
+	return [
+		tool(
+			"plan_get",
+			"The current course plan of this chat (or that there is none yet) and the files the learner attached, with absolute paths. Call it at the start of every turn: the learner may have attached files or the plan may have been created since.",
+			{},
+			guarded(() => ok(planText(store, sessionId))),
+			{ annotations: { title: "Get the course plan", ...READ } },
+		),
+		tool(
+			"plan_save",
+			"Save the course plan: the full plan every time (it replaces the previous revision). The page shows it to the learner as a card with a Create course button. Needs a name, the goal, the target (4 or 5), the topic, whether it is technical and the subskills in teaching order.",
+			{
+				name: z.string().describe("The course's name (at most 100 characters)."),
+				goal: z.string().describe("What the learner wants to learn and why, in their words as far as possible."),
+				target: z.union([z.literal(4), z.literal(5)]).describe("4 = independent, 5 = full mastery."),
+				topic: z.string().describe("The topic the course covers."),
+				technical: z.boolean().describe("Technical preparation: true when the topic is hands-on with a shell (Linux, git, Docker, cloud CLIs, networking tools, build toolchains...), where doing beats describing; false for history, maths theory, languages and the like. true allows unsandboxed terminal exercises."),
+				subskills: z
+					.array(
+						z.object({
+							id: z.string().describe('A short lowercase slug, unique in the plan, e.g. "eigenvalues".'),
+							name: z.string(),
+							description: z.string().describe("What the learner can do once they have this skill."),
+							branch: z.string().optional().describe("For a broad topic: the branch it belongs to."),
+						}),
+					)
+					.describe("The skill map, in teaching order."),
+				notes: z.string().optional().describe(`Short markdown note on approach, scope, order or what is left out (at most ${MAX_PLAN_NOTES_CHARS} characters).`),
+			},
+			guarded((a) => {
+				const plan = store.savePlan(sessionId, a);
+				return ok(`Saved the plan as revision ${plan.revision}. ${planMarker(plan.revision)} The learner sees it as a card in the chat; do not repeat it, say in a sentence or two what changed.`);
+			}),
+			{ annotations: { title: "Save the course plan", ...WRITE } },
+		),
+	];
+}
+
+/** An in-process MCP server with the Planner's tools for one lobby session. One per query(). */
+export function createPlanServer(store: LearnStoreApi, sessionId: string): McpSdkServerConfigWithInstance {
+	return createSdkMcpServer({ name: PLAN_SERVER, version: "1.0.0", alwaysLoad: true, tools: planTools(store, sessionId) });
+}

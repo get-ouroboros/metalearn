@@ -372,6 +372,70 @@ export const TERMINAL_TIMEOUT_MS = 30_000;
 export const widgetMarker = (id: number) => `[metalearn-widget:${id}]`;
 export const WIDGET_MARKER_RE = /\[metalearn-widget:(\d+)\]/;
 
+// --- course plans: the lobby's plan mode ---
+
+/**
+ * A course is planned in a lobby chat before it exists. The Planner (the lobby session's agent) drafts the plan with
+ * `plan_save` and revises it as the learner asks; the page shows the latest revision as a card in that chat. The learner
+ * creates the course from it (learn.createFromPlan): the workspace gets the plan's name, goal and target, the subskills
+ * become its skill map, and the chat's draft files become its references. One plan per lobby session.
+ */
+export interface PlannedSubskill {
+	/** A short slug, unique in the plan ("eigenvalues"); kept as the skill map's subskill id. */
+	id: string;
+	name: string;
+	description: string;
+	/** For a broad topic: the branch it belongs to (display only). */
+	branch?: string;
+}
+
+export interface CoursePlan {
+	/** The lobby session it is drafted in. */
+	sessionId: string;
+	/** The workspace name it will get. */
+	name: string;
+	/** What the learner wants to learn and why, in their words as far as possible. */
+	goal: string;
+	target: TargetLevel;
+	/** The skill map's topic. */
+	topic: string;
+	/** Technical preparation (see WorkspaceSummary.technical). */
+	technical: boolean;
+	/** In teaching order. MIN_SUBSKILLS..MAX_SUBSKILLS. */
+	subskills: PlannedSubskill[];
+	/** Markdown: the Planner's short note on approach, scope, order or what is left out. */
+	notes?: string;
+	/** 1 for the first save, one more for each later save. */
+	revision: number;
+	/** Set once the course was created from this plan: its workspace. A created plan can't change any more. */
+	workspaceId?: string;
+	updatedAt: string;
+}
+
+/** Most characters in a plan's notes. */
+export const MAX_PLAN_NOTES_CHARS = 4000;
+
+/** A file attached to a lobby chat while planning: <home>/drafts/<sessionId>/<name>. It becomes a reference of the
+ *  course created from the chat's plan. At most MAX_REFERENCES per chat, each at most MAX_REFERENCE_BYTES. */
+export interface DraftFile {
+	name: string;
+	/** Absolute path (the Planner reads it with Read). */
+	path: string;
+	size: number;
+	addedAt: string;
+}
+
+/** What the page shows of a lobby chat's planning: the plan (once saved) and the attached files. */
+export interface PlanSnapshot {
+	sessionId: string;
+	plan?: CoursePlan;
+	files: DraftFile[];
+}
+
+/** The marker plan_save's result text contains (with the revision saved), so the page can find plan_save rows. */
+export const planMarker = (revision: number) => `[metalearn-plan:${revision}]`;
+export const PLAN_MARKER_RE = /\[metalearn-plan:(\d+)\]/;
+
 // --- the snapshot the page renders ---
 
 export interface WorkspaceSnapshot {
@@ -393,7 +457,15 @@ export interface WorkspaceSnapshot {
 export type LearnClientMessage =
 	| { type: "learn.list"; id?: string }
 	| { type: "learn.get"; id?: string; workspaceId: string }
-	| { type: "learn.create"; id?: string; name: string; goal?: string; target?: Level }
+	/** The plan snapshot of lobby session `sessionId`; replies learn.plan. */
+	| { type: "learn.getPlan"; id?: string; sessionId: string }
+	/** Attaches a file to lobby session `sessionId` for its Planner (data: base64 without a data: prefix); refused once
+	 *  the course was created. */
+	| { type: "learn.addDraftFile"; id?: string; sessionId: string; name: string; data: string }
+	| { type: "learn.removeDraftFile"; id?: string; sessionId: string; name: string }
+	/** Creates the course from lobby session `sessionId`'s plan (workspace, skill map, references from the draft files)
+	 *  and opens its session; replies learn.opened. The page then starts the placement (learn.startPlacement). */
+	| { type: "learn.createFromPlan"; id?: string; sessionId: string }
 	| { type: "learn.update"; id?: string; workspaceId: string; name?: string; goal?: string; target?: Level }
 	/** Opens the workspace's session (its live one, else the latest saved one, else a new one); replies learn.opened. */
 	| { type: "learn.open"; id?: string; workspaceId: string }
@@ -415,8 +487,11 @@ export type LearnServerMessage =
 	| { type: "learn.workspaces"; id?: string; workspaces: WorkspaceSummary[]; root: string }
 	/** One workspace in full; sent on learn.get (as the reply) and to every client after a change to it. */
 	| { type: "learn.workspace"; id?: string; snapshot: WorkspaceSnapshot }
-	/** Reply to learn.create / learn.open: the session to switch to. */
+	/** Reply to learn.createFromPlan / learn.open: the session to switch to. */
 	| { type: "learn.opened"; id?: string; workspaceId: string; sessionId: string }
+	/** A lobby chat's planning; sent on connect to a lobby session's client, as the reply to learn.getPlan, and to every
+	 *  client after any change to that chat's plan or files (the page keeps the one for the session it shows). */
+	| { type: "learn.plan"; id?: string; snapshot: PlanSnapshot }
 	/** Reply to learn.run: the logged entry (the workspace snapshot that follows carries it too). */
 	| { type: "learn.ran"; id?: string; widgetId: number; entry: TerminalEntry }
 	/** Reply to the other requests. */
@@ -505,4 +580,24 @@ export interface LearnStoreApi {
 
 	/** Called after every write, with the workspace id (undefined for a change to the workspace list only). */
 	subscribe(fn: (workspaceId: string | undefined) => void): () => void;
+
+	// course plans (lobby sessions; a session id must match /^[A-Za-z0-9_-]{1,100}$/, else these throw)
+	plan(sessionId: string): CoursePlan | undefined;
+	/** Saves a revision (validated like a skill map: MIN..MAX_SUBSKILLS, unique slug ids; target 4 or 5); refused once
+	 *  created. */
+	savePlan(sessionId: string, input: { name: string; goal: string; target: TargetLevel; topic: string; technical: boolean; subskills: PlannedSubskill[]; notes?: string }): CoursePlan;
+	/** <home>/drafts/<sessionId>. */
+	draftDir(sessionId: string): string;
+	listDraftFiles(sessionId: string): DraftFile[];
+	/** Refused once the plan was created, past MAX_REFERENCES files, or over MAX_REFERENCE_BYTES. A name already taken
+	 *  gets a numbered one ("notes-2.md"). */
+	addDraftFile(sessionId: string, input: { name: string; data: Uint8Array }): DraftFile;
+	removeDraftFile(sessionId: string, name: string): void;
+	planSnapshot(sessionId: string): PlanSnapshot;
+	/** Creates the workspace from the plan (name, goal, target; the subskills as its skill map with `technical`; the
+	 *  draft files as file references, then the draft folder is removed) and records its id on the plan. Phase stays
+	 *  setup. Refused without a plan or when it was already created. */
+	createFromPlan(sessionId: string): WorkspaceSummary;
+	/** Called after every change to a lobby session's plan or draft files, with its session id. */
+	subscribePlans(fn: (sessionId: string) => void): () => void;
 }

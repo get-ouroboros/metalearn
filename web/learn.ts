@@ -1,6 +1,6 @@
 // Pure logic of the page, kept free of the DOM and of upstream's page modules so `bun test` can exercise it: matching
 // a session's cwd to a workspace, answer encoding and drafts, scoring, the mapping from tool calls to widgets and the
-// placement of a widget element in the transcript, and the formatting of the skill map and the reference list.
+// placement of a widget element in the transcript, finding the plan_save row of a course plan, and the formatting of the skill map and the reference list.
 
 import { choiceLetter, decodeMatch, decodeMulti, decodeOrder, decodeParts, encodeMatch, encodeMulti, encodeOrder, encodeParts, partLabel } from "../src/answers.ts";
 import {
@@ -13,10 +13,12 @@ import {
 	MAX_REFERENCE_BYTES,
 	MAX_REFERENCES,
 	type Level,
+	PLAN_MARKER_RE,
 	type Misconception,
 	type Phase,
 	type QuestionSpec,
 	type Subskill,
+	type TargetLevel,
 	TERMINAL_TIMEOUT_MS,
 	type TerminalEntry,
 	type Verdict,
@@ -237,6 +239,27 @@ export function matchWidget(widgets: readonly Widget[], toolUseId: string, outpu
 	return widgets.find((w) => w.id === id);
 }
 
+/** Whether a tool row's name stands for the Planner's `plan_save`: the raw `mcp__plan__plan_save` or a prettified form ("plan save"). */
+export const isPlanTool = (name: string) => /plan[_ ]save\s*\)?\s*$/i.test(name.trim());
+
+/**
+ * The plan_save call whose card the page shows: among the completed calls (not failed, output carrying the plan marker)
+ * the highest revision, the later row for equal ones. `rows` are in call order. Returns its index in `rows`.
+ */
+export function latestPlanRow(rows: readonly { output?: string; failed: boolean }[]): { index: number; revision: number } | undefined {
+	let best: { index: number; revision: number } | undefined;
+	rows.forEach((row, index) => {
+		const m = row.failed || !row.output ? null : PLAN_MARKER_RE.exec(row.output);
+		if (!m) return;
+		const revision = Number(m[1]);
+		if (!best || revision >= best.revision) best = { index, revision };
+	});
+	return best;
+}
+
+/** "Independent (4/5)". */
+export const targetLabel = (target: TargetLevel) => (target === 5 ? "Full mastery (5/5)" : "Independent (4/5)");
+
 /** The ancestor of `node` that is a direct child of `boundary` (the node itself when it is one); undefined when outside it. */
 export function topLevelOf<N extends { parentElement: N | null }>(node: N, boundary: N): N | undefined {
 	let top = node;
@@ -381,8 +404,8 @@ export function levelSegments(level: Level, target: Level): { filled: boolean; t
 export const levelLabel = (level: Level) => LEVEL_LABELS[level];
 
 /** Subskills grouped by branch, in the order each branch first appears; an undefined branch has no heading. */
-export function groupByBranch(subskills: readonly Subskill[]): { branch?: string; items: Subskill[] }[] {
-	const groups: { branch?: string; items: Subskill[] }[] = [];
+export function groupByBranch<T extends { branch?: string }>(subskills: readonly T[]): { branch?: string; items: T[] }[] {
+	const groups: { branch?: string; items: T[] }[] = [];
 	for (const s of subskills) {
 		let g = groups.find((x) => x.branch === s.branch);
 		if (!g) groups.push((g = { branch: s.branch, items: [] }));
@@ -414,14 +437,16 @@ export const recentAttempts = (attempts: readonly Attempt[], limit = 30) => atte
 /**
  * Adds the files a learner picked or dropped to those already chosen: duplicates (name, size, modified time) are
  * skipped, and empty files, files over the size limit and anything past the cap are left out with a reason each.
+ * `limits.existing` counts files held elsewhere (already uploaded) that also count toward the cap `maxFiles`.
  */
 export function chooseAttachments<T extends { name: string; size: number; lastModified: number }>(
 	current: readonly T[],
 	incoming: readonly T[],
-	limits = { maxBytes: MAX_REFERENCE_BYTES, maxFiles: MAX_REFERENCES },
+	limits: { maxBytes: number; maxFiles: number; existing?: number } = { maxBytes: MAX_REFERENCE_BYTES, maxFiles: MAX_REFERENCES },
 ): { chosen: T[]; problems: string[] } {
 	const chosen = [...current];
 	const problems: string[] = [];
+	const existing = limits.existing ?? 0;
 	const key = (f: T) => `${f.name}|${f.size}|${f.lastModified}`;
 	for (const file of incoming) {
 		if (chosen.some((f) => key(f) === key(file))) continue;
@@ -433,7 +458,7 @@ export function chooseAttachments<T extends { name: string; size: number; lastMo
 			problems.push(`${file.name} is too large: files can be up to ${formatSize(limits.maxBytes)}.`);
 			continue;
 		}
-		if (chosen.length >= limits.maxFiles) {
+		if (existing + chosen.length >= limits.maxFiles) {
 			problems.push(`A workspace holds at most ${limits.maxFiles} references.`);
 			break;
 		}

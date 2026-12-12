@@ -4,12 +4,13 @@
 // (onMessage), checked field by field, and are answered through ctx.reply.
 
 import type { CustomMessage, MessageContext, Session } from "@get-ouroboros/ouroboros-server";
-import { PLACEMENT_REQUEST, formatSubmission } from "./prompts.ts";
+import { PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, formatSubmission } from "./prompts.ts";
 import type { TerminalRunner } from "./terminal.ts";
 import {
 	type LearnClientMessage,
 	type LearnServerMessage,
 	type LearnStoreApi,
+	type PlanSnapshot,
 	isPlacementExam,
 	isTerminalExercise,
 	LEVELS,
@@ -109,6 +110,13 @@ export function decodeBase64(data: unknown): Uint8Array {
 	return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
+/** The `name` field as a file name: no slashes. */
+function fileName(msg: Msg): string {
+	const name = text(msg, "name", { max: MAX_FILENAME_CHARS, required: true, label: "file name" })!;
+	if (/[\\/\0]/.test(name) || name === "." || name === "..") throw new Error("The file name can't contain slashes.");
+	return name;
+}
+
 function answers(msg: Msg): Record<string, string> {
 	const v = msg.answers;
 	if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error("The answers must be an object of question id to answer text.");
@@ -132,6 +140,7 @@ function httpUrl(raw: string): string {
 	return url.href;
 }
 
+const planMessage = (snapshot: PlanSnapshot): LearnServerMessage => ({ type: "learn.plan", snapshot });
 const snapshotMessage = (snapshot: WorkspaceSnapshot): LearnServerMessage => ({ type: "learn.workspace", snapshot });
 
 export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPage {
@@ -151,6 +160,15 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 		return entry.session;
 	};
 
+	/** The `sessionId` of a message: a live session in the lobby (the workspaces root), where courses are planned. */
+	const lobbySession = (msg: Msg): string => {
+		const id = sessionId(msg);
+		const entry = opts.sessions.all().find((e) => e.id === id);
+		if (!entry) throw new Error("That session is not open any more; start a new chat.");
+		if (entry.session.cwd !== store.workspacesRoot) throw new Error("Courses are planned in the lobby chat; this session belongs to a workspace.");
+		return id;
+	};
+
 	// A terminal exercise's shell lives only while the widget is open: once it is submitted, graded from plain chat or
 	// superseded by a newer widget, its shell (and anything still running in it) is killed.
 	const terminal = opts.terminal;
@@ -165,6 +183,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 			send(workspacesMessage());
 			const ws = store.workspaceByDir(ctx.session.cwd);
 			if (ws) send(snapshotMessage(store.snapshot(ws.id)));
+			else if (ctx.session.cwd === store.workspacesRoot) send(planMessage(store.planSnapshot(ctx.sessionId)));
 		},
 		onMessage: (raw, ctx) => {
 			if (!raw.type.startsWith("learn.")) return false;
@@ -178,11 +197,29 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					ctx.reply(snapshotMessage(store.snapshot(id)));
 					return true;
 				}
-				case "learn.create": {
-					const name = text(msg, "name", { max: MAX_NAME_CHARS, required: true })!.trim();
-					const goal = text(msg, "goal", { max: MAX_GOAL_CHARS })?.trim();
-					const level = target(msg);
-					const ws = store.createWorkspace({ name, ...(goal && { goal }), ...(level !== undefined && { target: level }) });
+				case "learn.getPlan": {
+					const id = lobbySession(msg);
+					ctx.reply(planMessage(store.planSnapshot(id)));
+					return true;
+				}
+				case "learn.addDraftFile": {
+					const id = lobbySession(msg);
+					const name = fileName(msg);
+					const data = decodeBase64(msg.data);
+					if (!data.byteLength) throw new Error("The file is empty.");
+					store.addDraftFile(id, { name, data });
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.removeDraftFile": {
+					const id = lobbySession(msg);
+					store.removeDraftFile(id, fileName(msg));
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.createFromPlan": {
+					const id = lobbySession(msg);
+					const ws = store.createFromPlan(id);
 					ctx.reply({ type: "learn.opened", workspaceId: ws.id, sessionId: opts.openWorkspace(ws.id).sessionId } satisfies LearnServerMessage);
 					return true;
 				}
@@ -203,8 +240,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 				}
 				case "learn.addFile": {
 					const id = existing(workspaceId(msg));
-					const name = text(msg, "name", { max: MAX_FILENAME_CHARS, required: true, label: "file name" })!;
-					if (/[\\/\0]/.test(name) || name === "." || name === "..") throw new Error("The file name can't contain slashes.");
+					const name = fileName(msg);
 					const mimeType = text(msg, "mimeType", { max: 200, label: "file type" });
 					const data = decodeBase64(msg.data);
 					if (!data.byteLength) throw new Error("The file is empty.");
@@ -240,6 +276,9 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					const id = existing(workspaceId(msg));
 					const session = sessionOf(id, sessionId(msg));
 					const ws = store.workspace(id)!;
+					// A course created from a plan arrives with its skill map (agreed while planning): the tutor keeps it. In a
+					// retry, a map means the same (the planned one, or what the failed turn saved).
+					const request = store.skillMap(id) ? PLANNED_PLACEMENT_REQUEST : PLACEMENT_REQUEST;
 					if (ws.phase === "setup") {
 						store.setPhase(id, "placement", "learner");
 					} else {
@@ -249,7 +288,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 						if (opts.sessions.all().some((e) => e.session.busy && store.workspaceByDir(e.session.cwd)?.id === id)) throw new Error("The tutor is still working on the placement; wait for it to finish or stop it.");
 					}
 					// The turn is the tutor's to run; nothing here waits on it. Errors show in the session's own chat too.
-					session.after(TUTOR, PLACEMENT_REQUEST, undefined, undefined, { hidden: true }).catch(onError);
+					session.after(TUTOR, request, undefined, undefined, { hidden: true }).catch(onError);
 					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
 					return true;
 				}
@@ -290,8 +329,8 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					return false;
 			}
 		},
-		publishTo: (publish) =>
-			store.subscribe((id) => {
+		publishTo: (publish) => {
+			const stopWorkspaces = store.subscribe((id) => {
 				publish(workspacesMessage());
 				if (id === undefined) return;
 				try {
@@ -299,6 +338,18 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 				} catch {
 					// the workspace is gone; the list above already says so
 				}
-			}),
+			});
+			const stopPlans = store.subscribePlans((sid) => {
+				try {
+					publish(planMessage(store.planSnapshot(sid)));
+				} catch {
+					// not a plannable session id
+				}
+			});
+			return () => {
+				stopWorkspaces();
+				stopPlans();
+			};
+		},
 	};
 }

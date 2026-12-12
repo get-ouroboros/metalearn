@@ -2,9 +2,9 @@
 // anything the tutor's backend streams there is shown: its reasoning and its tool calls' inputs and outputs (answer
 // keys, computed answers) would give answers away. Only text, widgets and notices get through. Narration (the one-line
 // summary of prose the tutor wrote before a tool call) is dropped like thinking: the tutor puts what the learner should
-// read in a widget's intro, and nothing checks that such prose holds no answer. The learn tools' own calls (grading,
+// read in a widget's intro, and nothing checks that such prose holds no answer. The learn and plan tools' own calls (grading,
 // levels, notes, reading the workspace) are the tutor's bookkeeping, not part of the conversation, so they do not show
-// at all; the widget calls stay only as the anchors the page puts their cards after (and hides).
+// at all; the widget calls (and plan_save, the plan card's) stay only as the anchors the page puts their cards after (and hides).
 // Prose before a tool call is never shown. Within one API response the backend tells it apart itself (preToolText:
 // "narration", see tutor-backend.ts) and sends it as narration. Across responses it cannot: a response can end on text
 // and the tutor still call a tool in the same turn (askInWidgets' Stop hook sends it back to put a plain-chat question
@@ -15,7 +15,7 @@
 
 import type { AgentEvent, Backend, SessionEvent } from "@get-ouroboros/ouroboros-server";
 import { isHarnessMessage } from "./prompts.ts";
-import { LEARN_SERVER, LEARN_TOOLS, type LearnToolName } from "./tools.ts";
+import { LEARN_SERVER, LEARN_TOOLS, type LearnToolName, PLAN_SERVER, PLAN_TOOLS } from "./tools.ts";
 
 type ToolEvent = Extract<AgentEvent, { type: "tool" }>;
 
@@ -26,6 +26,15 @@ function learnName(name: string): string | undefined {
 	if (name.startsWith(prefix)) return name.slice(prefix.length);
 	const bare = name.replace(/^learn /, "").replaceAll(" ", "_");
 	return (LEARN_TOOLS as readonly string[]).includes(bare) ? bare : undefined;
+}
+
+/** A Planner tool's bare name ("plan_save") from the raw MCP name ("mcp__plan__plan_save") or a prettified one ("plan save",
+ *  "plan plan save"); undefined for any other tool. */
+function planName(name: string): string | undefined {
+	const prefix = `mcp__${PLAN_SERVER}__`;
+	if (name.startsWith(prefix)) return name.slice(prefix.length);
+	const bare = name.replaceAll(" ", "_").replace(/^plan_(?=plan_)/, "");
+	return (PLAN_TOOLS as readonly string[]).includes(bare) ? bare : undefined;
 }
 
 /** The tools that show a widget: their input holds the answer key. */
@@ -43,7 +52,9 @@ const GENERIC: Record<string, string> = {
 
 function redactTool(e: ToolEvent): ToolEvent | undefined {
 	const learn = learnName(e.name);
-	if (learn !== undefined && WIDGET_TOOLS.has(learn)) {
+	const plan = planName(e.name);
+	// plan_save is an anchor like a widget call: the page finds the plan card by the marker in its output.
+	if ((learn !== undefined && WIDGET_TOOLS.has(learn)) || plan === "plan_save") {
 		// Only the completed call gets through, as the (hidden) row the page puts the card after: it finds the widget by
 		// call id or by the marker in the output. Its input is the model's raw arguments, sent before validation, so a
 		// malformed call can carry an answer key anywhere in it; the summary upstream made from it may be the key too. A
@@ -53,7 +64,7 @@ function redactTool(e: ToolEvent): ToolEvent | undefined {
 		return { ...rest, summary: "", ...(output !== undefined && { output }) };
 	}
 	// Every other learn tool, known or not: not shown at all.
-	if (learn !== undefined) return undefined;
+	if (learn !== undefined || plan !== undefined) return undefined;
 	// Any other tool: nothing but the fact that it ran.
 	const { input: _i, output: _o, description: _d, ...rest } = e;
 	return { ...rest, summary: GENERIC[e.name] ?? "" };

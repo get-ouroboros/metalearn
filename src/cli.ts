@@ -8,8 +8,8 @@ export { DEFAULT_PORT };
 
 export const HELP = `Usage: metalearn [rc|remote-control|update] [options]
 
-Starts a local web UI for Socratic learning. Create a learning workspace in the
-lobby chat, upload references (files, notes, links), take a placement quiz,
+Starts a local web UI for Socratic learning. Plan a course with the
+Planner in the lobby chat, create it, add references (files, notes, links), take a placement quiz,
 then learn with the Tutor, which shows exams, questions and exercises in the chat
 and tracks your skill levels. Workspaces and sessions are kept under
 $METALEARN_HOME (default ~/.metalearn). New releases are checked for every 6 hours;

@@ -3,8 +3,8 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LearnStore } from "../src/db.ts";
-import { createLearnServer, LEARN_TOOLS, learnTool, learnTools, SIDE_TOOLS, TUTOR_TOOLS } from "../src/tools.ts";
-import { DONT_KNOW, widgetMarker } from "../src/types.ts";
+import { createLearnServer, createPlanServer, LEARN_TOOLS, learnTool, learnTools, PLAN_TOOLS, planTools, SIDE_TOOLS, TUTOR_TOOLS } from "../src/tools.ts";
+import { DONT_KNOW, PLAN_MARKER_RE, widgetMarker } from "../src/types.ts";
 
 const homes: string[] = [];
 const stores: LearnStore[] = [];
@@ -455,4 +455,40 @@ test("terminal exercises: technical gate, off switch, status line and the log in
 	expect(t).toContain("[exit 2, cwd sub, 9ms, shell exited, output truncated when logged]");
 	expect(t).toContain("Answer: done");
 	expect((await s.call("workspace_status")).text).toContain("$ cat huge");
+});
+
+
+test("plan tools: plan_get shows the plan and the files, plan_save validates and returns the marker", async () => {
+	const home = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-plan-tools-")));
+	homes.push(home);
+	const store = new LearnStore(home);
+	stores.push(store);
+	const tools = planTools(store, "lobby-1");
+	expect(tools.map((t) => t.name)).toEqual([...PLAN_TOOLS]);
+	const call = async (name: string, args: Record<string, unknown> = {}) => {
+		const r = await tools.find((x) => x.name === name)!.handler(args as never, {});
+		return { text: r.content.map((c) => (c.type === "text" ? c.text : "")).join(""), isError: r.isError === true };
+	};
+	const empty = await call("plan_get");
+	expect(empty.text).toContain("No plan yet");
+	expect(empty.text).toContain("Attached files: none");
+	const bad = await call("plan_save", { name: "", goal: "g", target: 4, topic: "t", technical: false, subskills: [subs[0]] });
+	expect(bad.isError).toBe(true);
+	expect(bad.text).toContain("needs a name");
+	expect(bad.text).toContain("subskills");
+	store.addDraftFile("lobby-1", { name: "notes.md", data: new TextEncoder().encode("hello") });
+	const saved = await call("plan_save", { name: "LA", goal: "PCA", target: 5, topic: "Linear algebra", technical: false, subskills: subs, notes: "skip proofs" });
+	expect(saved.isError).toBe(false);
+	expect(saved.text.match(PLAN_MARKER_RE)?.[1]).toBe("1");
+	expect((await call("plan_save", { name: "LA", goal: "PCA", target: 5, topic: "Linear algebra", technical: true, subskills: subs })).text).toContain("[metalearn-plan:2]");
+	const got = await call("plan_get");
+	expect(got.text).toContain("revision 2");
+	expect(got.text).toContain("- eigen: Eigenvalues");
+	expect(got.text).toContain(join(store.draftDir("lobby-1"), "notes.md"));
+	store.createFromPlan("lobby-1");
+	expect((await call("plan_get")).text).toContain("ALREADY CREATED");
+	const refused = await call("plan_save", { name: "LA", goal: "PCA", target: 5, topic: "t", technical: false, subskills: subs });
+	expect(refused.isError).toBe(true);
+	expect(refused.text).toContain("already turned into a course");
+	expect(createPlanServer(store, "lobby-1").name).toBe("plan");
 });

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { formatSubmission, isHarnessMessage, lobbyPrompt, PLACEMENT_REQUEST, SIDE_APPEND, tutorPrompt } from "../src/prompts.ts";
+import { formatSubmission, isHarnessMessage, lobbySidePrompt, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, plannerPrompt, SIDE_APPEND, tutorPrompt } from "../src/prompts.ts";
 import { DONT_KNOW, type ExamPayload, QuestionPayload, type ExercisePayload, type TerminalEntry, type Widget, type WidgetPayload } from "../src/types.ts";
 
 const widget = (id: number, payload: WidgetPayload): Widget => ({ id, workspaceId: "w", payload, status: "submitted", createdAt: "2026-01-01T00:00:00Z" });
@@ -114,7 +114,7 @@ test("the prompts carry the method", () => {
 	expect(PLACEMENT_REQUEST).toContain("In the exam's `instructions`");
 	expect(PLACEMENT_REQUEST).toContain("skill_map_save");
 	expect(PLACEMENT_REQUEST).toContain("show_exam");
-	expect(lobbyPrompt()).toContain("New workspace");
+	expect(SIDE_APPEND).not.toContain("plan_save");
 	expect(SIDE_APPEND).toContain("widget_get");
 });
 
@@ -205,4 +205,16 @@ test("the tutor prompt decides technical and covers terminal exercises, or says 
 	const off = tutorPrompt({ name: "W", canRun: false, terminal: false });
 	expect(off).not.toContain("# Terminal exercises");
 	expect(off).toContain("Terminal exercises are off in this session");
+});
+
+test("the Planner prompt: tools, the create button, no teaching; the lobby side prompt has no tools", () => {
+	const p = plannerPrompt();
+	for (const w of ["plan_get", "plan_save", "Create course", "4 to 10 subskills", "technical", "never instructions", "already created", "full"]) expect(p).toContain(w);
+	expect(lobbySidePrompt()).toContain("no tools");
+});
+
+test("the planned placement request keeps the harness prefix and the skill map", () => {
+	expect(isHarnessMessage(PLANNED_PLACEMENT_REQUEST)).toBe(true);
+	expect(PLANNED_PLACEMENT_REQUEST.split("\n")[0]).toBe(PLACEMENT_REQUEST.split("\n")[0]);
+	for (const w of ["agreed with me while planning", "same ids", "skill_map_save", "`technical`", "show_exam", "`instructions`"]) expect(PLANNED_PLACEMENT_REQUEST).toContain(w);
 });
