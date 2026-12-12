@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startMetalearn, type Metalearn } from "../src/embed.ts";
@@ -15,8 +15,12 @@ afterEach(async () => {
 async function start() {
 	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
 	dirs.push(base);
+	// A page of its own, so the test doesn't need the built web/dist (CI tests before it builds).
+	const webDir = join(base, "web");
+	mkdirSync(webDir);
+	writeFileSync(join(webDir, "index.html"), "<!doctype html><title>metalearn</title>");
 	const warnings: string[] = [];
-	const m = await startMetalearn({ home: join(base, "home"), onWarning: (w) => warnings.push(w), createTutor: (o) => new FakeTutor(o) });
+	const m = await startMetalearn({ home: join(base, "home"), webDir, onWarning: (w) => warnings.push(w), createTutor: (o) => new FakeTutor(o) });
 	running.push(m);
 	return { m, warnings, base };
 }
