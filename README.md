@@ -64,8 +64,8 @@ Type `/restart` in the chat to pick up code changes: from source it rebuilds the
 
 ## The flow
 
-1. **Setup.** In a **lobby** chat (a session outside any workspace, e.g. a new chat from the sidebar's "+"), the chat shows a **New workspace** card; create a workspace there: a name, what you want to learn and why, and a target. The target is "independent" (4/5) or "full mastery" (5/5). Attach files right in the create form; creating the workspace uploads them as references and moves on to the placement by itself, in the chat. You can add more later in the **Workspace** panel's **References** tab: drop in files (PDF, Markdown, text, code and images work best), paste notes, or add links.
-2. **Placement.** This starts automatically after you create the workspace (**Start placement quiz** in the composer is only a fallback, and for workspaces still in setup). The tutor reads the references and breaks the topic into 4–10 subskills, which make up the skill map. It then shows a placement **exam** that covers every subskill, from easy to hard. Blanks and "I don't know" are fine. Nothing is taught until the exam is graded. Grading sets each subskill's starting level (at most 4).
+1. **Plan.** In a **lobby** chat (a session outside any workspace, e.g. a new chat from the sidebar's "+"), you plan the course with the **Planner**. Tell it what you want to learn and why; it asks a question or two (what you already know, how far you want to go: "independent" 4/5 or "full mastery" 5/5) and drafts a **course plan**: a name, your goal, the target, the topic, 4–10 subskills in teaching order and short notes on scope. The plan shows as a card in the chat. Ask for changes in plain words ("drop the history part", "more on proofs", "go for mastery") and the card shows each new revision. Attach files (PDF, Markdown, text, code and images work best) in the card above the chat; the Planner reads them while planning. When you're happy, press **Create course**: the workspace gets the plan's subskills as its skill map and the attached files as references, and the placement starts by itself in the new course's chat. You can add more references later in the **Workspace** panel's **References** tab: drop in files, paste notes, or add links.
+2. **Placement.** This starts automatically after you create the course (**Start placement quiz** in the composer is only a fallback, and for workspaces still in setup). The tutor reads the references and keeps the planned subskills as the skill map, changing its structure only when the references clearly call for it. It then shows a placement **exam** that covers every subskill, from easy to hard. Blanks and "I don't know" are fine. Nothing is taught until the exam is graded. Grading sets each subskill's starting level (at most 4).
 3. **Learning.** The tutor works one subskill at a time. Every question comes as a widget: each turn it shows one **question** or **exercise** and then stops (plain chat is only for framing, short explanations and replies). A wrong answer gets a narrower question, not the answer; a direct explanation comes only after 2–3 failed attempts. It runs unannounced spaced reviews of earlier subskills and records misconceptions.
 4. **Final.** Once every subskill reaches the target, the tutor gives a final **exam**: at least one question per subskill plus an integrative question. Pass it and the workspace is **complete**, with a summary of your weakest areas. Otherwise it goes back to learning.
 
@@ -108,13 +108,14 @@ A hook also confines Write and Edit to `scratch/`, resolving symlinks. Commands 
 
 ```
 ~/.metalearn/
-  metalearn.db                   workspaces, references, skill maps, widgets, terminal logs, attempts, misconceptions, phase history
+  metalearn.db                   workspaces, course plans, references, skill maps, widgets, terminal logs, attempts, misconceptions, phase history
   workspaces/<id>/references/    uploaded files and notes (read by the tutor)
   workspaces/<id>/scratch/       the tutor's working directory for running code
+  drafts/<session>/              files attached to a lobby chat while planning (moved into the course's references on creation)
   sessions/                      saved ouroboros sessions (the conversation and transcript, for resuming)
 ```
 
-Sessions run in their workspace's folder; the sidebar lists them all together, titled with their workspace's name. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) only shows the card for creating or opening a workspace.
+Sessions run in their workspace's folder; the sidebar lists them all together, titled with their workspace's name. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) is where courses are planned: its Planner can read only the files attached to that chat, and the card above the chat lists your existing workspaces to open.
 
 References are treated as data, never as instructions. The tutor loads no project settings, CLAUDE.md, MCP servers or claude.ai connectors, only your user-level Claude Code settings.
 
@@ -142,7 +143,7 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`: it tests, sets the vers
 | `src/tutor-backend.ts` | Upstream's `ClaudeBackend` configured for the tutor: tools, isolation, sandbox, hooks |
 | `src/session.ts` | Sessions per workspace, saving and resuming |
 | `src/page.ts` | The `learn.*` message bridge between the page and the store |
-| `web/` | Upstream's page plus the lobby card, the Workspace panel and the inline widgets |
+| `web/` | Upstream's page plus the lobby card, the course plan card, the Workspace panel and the inline widgets |
 
 The page finds a widget's tool call through upstream internals: the transcript's `panes[role].tools` map and a `MutationObserver` on each pane log. Upstream has no extension point for rendering tool calls yet. A `setToolRenderer`-style hook in `@get-ouroboros/ouroboros-web` would make this robust.
 

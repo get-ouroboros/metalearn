@@ -7,10 +7,11 @@
   metalearn.db                   workspaces, references, skill maps, widgets, terminal logs, attempts, misconceptions, phase history
   workspaces/<id>/references/    uploaded files and notes (read by the tutor)
   workspaces/<id>/scratch/       the tutor's working directory for running code
+  drafts/<session>/              files attached to a lobby chat while planning (moved into the course's references on creation)
   sessions/                      saved ouroboros sessions (the conversation and transcript, for resuming)
 ```
 
-Sessions run in their workspace's folder; the sidebar lists them all together, titled with their workspace's name. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) only shows the card for creating or opening a workspace.
+Sessions run in their workspace's folder; the sidebar lists them all together, titled with their workspace's name. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) is where courses are planned: its Planner can read only the files attached to that chat, and the card above the chat lists your existing workspaces to open.
 
 ## Privacy
 

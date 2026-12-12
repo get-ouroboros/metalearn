@@ -40,7 +40,7 @@ metalearn --open
 
 The server starts on `127.0.0.1` and prints a URL with an access token. `--open` opens it in your browser at startup. Without it, open the URL yourself, or press `b` in the terminal (`c` copies the URL, Ctrl+C quits).
 
-The page opens in a **lobby** chat with a **New workspace** card. Create a workspace there: a name, what you want to learn and why, and a target. You can attach files right in the form. See [How it works](./how-it-works) for what happens next.
+The page opens in a **lobby** chat. Tell the Planner what you want to learn and why; it drafts a course plan as a card in the chat, which you reshape by asking for changes, then press **Create course**. You can attach files in the card above the chat for the Planner to read. See [How it works](./how-it-works) for what happens next.
 
 Type `/restart` in the chat to restart the server on the same URL (open pages reconnect); it resumes every chat that had a conversation. When running from source it rebuilds the page first, which picks up code changes. The installed executable offers `/restart` only once it has downloaded an update, and restarts into it.
 
