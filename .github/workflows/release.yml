@@ -111,3 +111,35 @@ jobs:
           files: |
             metalearn-*.tar.gz
             metalearn-*.tar.gz.sha256
+
+  # The npm package (@get-ouroboros/metalearn) on GitHub Packages, at the tag's version. Job-level permissions replace
+  # the workflow's, so contents is listed too.
+  publish-package:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - run: bun install --frozen-lockfile
+        env:
+          # Reads the @get-ouroboros packages (see the build job).
+          GITHUB_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Set the version from the tag
+        run: bun run version:set "${GITHUB_REF_NAME#v}"
+
+      - run: bun run build
+
+      - name: Configure the registry token
+        run: echo '//npm.pkg.github.com/:_authToken=${NPM_CONFIG_TOKEN}' > ~/.npmrc
+
+      - name: Publish
+        run: bun run publish:package
+        env:
+          NPM_CONFIG_TOKEN: ${{ secrets.GITHUB_TOKEN }}
