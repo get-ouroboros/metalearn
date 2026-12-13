@@ -75,6 +75,8 @@ import {
 	type WidgetPayload,
 	type WidgetStatus,
 	type LevelEvidenceReport,
+	type WorkspaceContent,
+	type WorkspaceContentReference,
 	type WorkspaceSnapshot,
 	type WorkspaceSummary,
 } from "./types.ts";
@@ -92,6 +94,15 @@ function subskillProblems(noun: string, subs: { id: string; name?: string; descr
 		if (!s.name?.trim()) problems.push(`Subskill "${s.id}" needs a name`);
 		if (!s.description?.trim()) problems.push(`Subskill "${s.id}" needs a description`);
 	}
+	return problems;
+}
+
+/** The problems with a workspace name and target level. */
+function workspaceProblems(name: string, target: Level): string[] {
+	const problems: string[] = [];
+	if (!name) problems.push("The workspace needs a name");
+	if (name.length > 100) problems.push("The workspace name may be at most 100 characters");
+	if (!LEVELS.includes(target) || target < 1) problems.push("The target level must be an integer from 1 to 5");
 	return problems;
 }
 
@@ -580,7 +591,7 @@ export class LearnStore implements LearnStoreApi {
 		return new Date(this.lastStamp).toISOString();
 	}
 
-	/** While above 0 (createFromPlan), emit and emitPlan stay silent: one broadcast at the end. */
+	/** While above 0 (buildWorkspace), emit and emitPlan stay silent: one broadcast at the end. */
 	private quiet = 0;
 
 	private emit(id: string | undefined): void {
@@ -722,10 +733,7 @@ export class LearnStore implements LearnStoreApi {
 	createWorkspace(input: { name: string; goal?: string; target?: Level; owner?: string }): WorkspaceSummary {
 		const name = input.name.trim();
 		const target = input.target ?? DEFAULT_TARGET;
-		const problems: string[] = [];
-		if (!name) problems.push("The workspace needs a name");
-		if (name.length > 100) problems.push("The workspace name may be at most 100 characters");
-		if (!LEVELS.includes(target) || target < 1) problems.push("The target level must be an integer from 1 to 5");
+		const problems = workspaceProblems(name, target);
 		if (problems.length) throw new ValidationError(problems);
 		const base = slugify(name, 40, "workspace");
 		const root = this.rootOf(input.owner);
@@ -744,12 +752,9 @@ export class LearnStore implements LearnStoreApi {
 
 	updateWorkspace(id: string, patch: { name?: string; goal?: string; target?: Level }): WorkspaceSummary {
 		const r = this.row(id);
-		const problems: string[] = [];
 		const name = patch.name === undefined ? r.name : patch.name.trim();
-		if (!name) problems.push("The workspace needs a name");
-		if (name.length > 100) problems.push("The workspace name may be at most 100 characters");
 		const target = patch.target ?? (r.target as Level);
-		if (!LEVELS.includes(target) || target < 1) problems.push("The target level must be an integer from 1 to 5");
+		const problems = workspaceProblems(name, target);
 		if (problems.length) throw new ValidationError(problems);
 		this.db.query("UPDATE workspaces SET name = ?, goal = ?, target = ? WHERE id = ?").run(name, patch.goal === undefined ? r.goal : patch.goal.trim(), target, id);
 		this.touch(id);
@@ -848,7 +853,12 @@ export class LearnStore implements LearnStoreApi {
 		if (!input.text.trim()) problems.push("The note is empty");
 		if (input.text.length > MAX_NOTE_CHARS) problems.push(`The note is longer than ${MAX_NOTE_CHARS} characters`);
 		if (problems.length) throw new ValidationError(problems);
-		const body = `# ${title}\n\n${input.text.trim()}\n`;
+		return this.storeNote(id, title, input.text.trim());
+	}
+
+	/** Writes a note's file ("# <title>\n\n<text>\n": the text is kept as given) and its row. */
+	private storeNote(id: string, title: string, text: string): Reference {
+		const body = `# ${title}\n\n${text}\n`;
 		const name = this.writeReference(id, `${slugify(title, 60, "note")}.md`, body);
 		return this.insertReference(id, { kind: "note", name: title, path: `references/${name}`, url: null, size: Buffer.byteLength(body), mime_type: "text/markdown" });
 	}
@@ -1066,21 +1076,16 @@ export class LearnStore implements LearnStoreApi {
 		return { sessionId, ...(plan ? { plan } : {}), files: this.listDraftFiles(sessionId) };
 	}
 
-	createFromPlan(sessionId: string): WorkspaceSummary {
-		const plan = this.plan(sessionId);
-		if (!plan) return refuse("There is no plan in this chat yet; ask the Planner to draft one first");
-		if (plan.workspaceId) refuse(`The course was already created from this plan (${plan.workspaceId})`);
-		const files = this.listDraftFiles(sessionId);
+	/** Creates a workspace and runs `fill` on it without broadcasting. When anything fails the workspace row and its folder
+	 *  are removed and the error is rethrown, so nothing is left half-made. The caller emits once afterwards. */
+	private buildWorkspace(input: { name: string; goal?: string; target?: Level; owner?: string }, fill: (ws: WorkspaceSummary) => void): WorkspaceSummary {
 		let ws: WorkspaceSummary;
 		this.quiet++;
 		try {
-			ws = this.createWorkspace({ name: plan.name, goal: plan.goal, target: plan.target, ...(plan.owner !== undefined ? { owner: plan.owner } : {}) });
+			ws = this.createWorkspace(input);
 			try {
-				this.storeSkillMap(ws.id, { topic: plan.topic, technical: plan.technical, subskills: plan.subskills });
-				for (const f of files) this.addFile(ws.id, { name: f.name, data: new Uint8Array(readFileSync(f.path)) });
-				this.db.query("UPDATE plans SET workspace_id = ? WHERE session_id = ?").run(ws.id, sessionId);
+				fill(ws);
 			} catch (e) {
-				// leave nothing half-created: the plan stays open and the workspace goes (nothing was broadcast)
 				const dir = this.dirOf(ws.id); // before the row goes: the folder depends on the owner
 				this.db.query("DELETE FROM workspaces WHERE id = ?").run(ws.id);
 				rmSync(dir, { recursive: true, force: true });
@@ -1089,6 +1094,99 @@ export class LearnStore implements LearnStoreApi {
 		} finally {
 			this.quiet--;
 		}
+		return ws;
+	}
+
+	/**
+	 * A workspace's content, to copy it into another with importWorkspace: name, goal, target, the skill map's topic,
+	 * `technical` and subskills (without levels or progress), and the references in order, with each file's bytes and
+	 * type, each note's title and exact text, and each link's URL and title. Throws for an unknown workspace.
+	 * A workspace without a skill map yet exports without `skillMap`.
+	 */
+	exportWorkspace(id: string): WorkspaceContent {
+		const ws = this.workspace(id);
+		if (!ws) return refuse(`There is no workspace "${id}"`);
+		const map = this.skillMap(id);
+		const references = this.listReferences(id).map((r): WorkspaceContentReference => {
+			if (r.kind === "link") return { kind: "link", url: r.url ?? "", ...(r.name !== r.url ? { title: r.name } : {}) };
+			const raw = readFileSync(join(this.dirOf(id), r.path ?? ""));
+			if (r.kind === "file") return { kind: "file", name: r.name, ...(r.mimeType ? { mimeType: r.mimeType } : {}), data: new Uint8Array(raw) };
+			// "# <title>\n\n<text>\n": take the header and the final newline off, leaving the text as it was given
+			let text = raw.toString("utf8");
+			const head = `# ${r.name}\n\n`;
+			if (text.startsWith(head)) text = text.slice(head.length);
+			if (text.endsWith("\n")) text = text.slice(0, -1);
+			return { kind: "note", title: r.name, text };
+		});
+		return {
+			name: ws.name,
+			goal: ws.goal,
+			target: ws.target,
+			...(map
+				? { skillMap: { topic: map.topic, technical: ws.technical, subskills: map.subskills.map((s) => ({ id: s.id, name: s.name, description: s.description, ...(s.branch ? { branch: s.branch } : {}) })) } }
+				: {}),
+			references,
+		};
+	}
+
+	/**
+	 * Builds a new workspace (phase setup, no plan) for `owner` from content that exportWorkspace made, all or nothing:
+	 * everything is validated first (throwing a ValidationError with every problem), and when a step still fails the
+	 * workspace and its folder are removed. Notes keep their text exactly (an empty or blank note is refused). One
+	 * change is broadcast at the end.
+	 */
+	importWorkspace(content: WorkspaceContent, owner?: string): WorkspaceSummary {
+		const name = (content.name ?? "").trim();
+		const problems = workspaceProblems(name, content.target ?? DEFAULT_TARGET);
+		const map = content.skillMap;
+		if (map) {
+			if (!map.topic?.trim()) problems.push("The skill map needs a topic");
+			problems.push(...subskillProblems("skill map", map.subskills ?? []));
+		}
+		const refs = content.references ?? [];
+		if (refs.length > MAX_REFERENCES) problems.push(`A workspace holds at most ${MAX_REFERENCES} references, not ${refs.length}`);
+		refs.forEach((r, i) => {
+			const at = `Reference ${i + 1}`;
+			if (r.kind === "file") {
+				if (!(r.data instanceof Uint8Array) || !r.data.byteLength) problems.push(`${at} (file) is empty`);
+				else if (r.data.byteLength > MAX_REFERENCE_BYTES) problems.push(`${at} (file) is larger than the ${Math.round(MAX_REFERENCE_BYTES / 1024 / 1024)} MB limit`);
+				if (!r.name?.trim()) problems.push(`${at} (file) needs a name`);
+			} else if (r.kind === "note") {
+				if (!r.title?.trim()) problems.push(`${at} (note) needs a title`);
+				if (!r.text?.trim()) problems.push(`${at} (note) is empty`);
+				else if (r.text.length > MAX_NOTE_CHARS) problems.push(`${at} (note) is longer than ${MAX_NOTE_CHARS} characters`);
+			} else if (r.kind === "link") {
+				try {
+					const u = new URL((r.url ?? "").trim());
+					if (u.protocol !== "http:" && u.protocol !== "https:") problems.push(`${at} (link) must be an http or https URL`);
+				} catch {
+					problems.push(`${at} (link) is not a valid URL`);
+				}
+			} else problems.push(`${at} has an unknown kind`);
+		});
+		if (problems.length) throw new ValidationError(problems);
+		const ws = this.buildWorkspace({ name, goal: content.goal, target: content.target, ...(owner !== undefined ? { owner } : {}) }, (w) => {
+			if (map) this.storeSkillMap(w.id, map);
+			for (const r of refs) {
+				if (r.kind === "file") this.addFile(w.id, r);
+				else if (r.kind === "note") this.storeNote(w.id, r.title.trim(), r.text);
+				else this.addLink(w.id, r);
+			}
+		});
+		this.emit(ws.id);
+		return this.workspace(ws.id) as WorkspaceSummary;
+	}
+
+	createFromPlan(sessionId: string): WorkspaceSummary {
+		const plan = this.plan(sessionId);
+		if (!plan) return refuse("There is no plan in this chat yet; ask the Planner to draft one first");
+		if (plan.workspaceId) refuse(`The course was already created from this plan (${plan.workspaceId})`);
+		const files = this.listDraftFiles(sessionId);
+		const ws = this.buildWorkspace({ name: plan.name, goal: plan.goal, target: plan.target, ...(plan.owner !== undefined ? { owner: plan.owner } : {}) }, (w) => {
+			this.storeSkillMap(w.id, { topic: plan.topic, technical: plan.technical, subskills: plan.subskills });
+			for (const f of files) this.addFile(w.id, { name: f.name, data: new Uint8Array(readFileSync(f.path)) });
+			this.db.query("UPDATE plans SET workspace_id = ? WHERE session_id = ?").run(w.id, sessionId);
+		});
 		rmSync(this.draftDir(sessionId), { recursive: true, force: true });
 		this.emit(ws.id);
 		this.emitPlan(sessionId);

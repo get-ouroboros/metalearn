@@ -86,6 +86,12 @@ Pass `authenticate: (req) => userId | undefined` (upstream's option: undefined a
 - The handle's `open(workspaceId, userId?)` opens (or reuses) a workspace's session for its owner, and throws "There is no workspace" for someone else's. `publish(msg, userId?)` sends a message to one user's clients, or to all without `userId`.
 - A host builds courses and reads progress through `store` with owners: `store.savePlan(sessionId, plan, userId)` then `store.createFromPlan(sessionId)` makes a workspace owned by `userId`, and `store.listWorkspaces(userId)` lists theirs. Store changes are published to the owner only; data without an owner (made before `authenticate` was used) is shown to nobody.
 
+## Copy a course between workspaces
+
+`store.exportWorkspace(id)` returns a workspace's content as a plain object (`WorkspaceContent`): its name, goal and target, the skill map's topic, `technical` flag and subskills without levels or progress, and its references in order. Files carry their bytes and type, notes their title and exact text, and links their URL and title. A workspace with no skill map yet exports without one.
+
+`store.importWorkspace(content, userId?)` builds a new workspace in the setup phase from that object, for `userId` or for nobody. It checks everything first and throws a `ValidationError` listing every problem. If a step fails after that, the half-built workspace and its folder are removed. No plan is saved, and one change is published when it is done. Use the pair to publish one workspace as a course and give each learner their own copy.
+
 ## Use the page parts in your own page
 
 For a page built on `@get-ouroboros/ouroboros-web`, import upstream's main module first, then register metalearn's lobby and plan cards, Workspace panels and widgets:

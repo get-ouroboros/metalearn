@@ -81,6 +81,23 @@ export interface Reference {
 	addedAt: string;
 }
 
+/** One reference of a WorkspaceContent. */
+export type WorkspaceContentReference =
+	| { kind: "file"; name: string; /** The file type, when known. */ mimeType?: string; data: Uint8Array }
+	| { kind: "note"; title: string; /** The note's text exactly as stored (not trimmed). */ text: string }
+	| { kind: "link"; url: string; title?: string };
+
+/** A workspace's content without its learning state: what LearnStore.exportWorkspace returns and importWorkspace takes. */
+export interface WorkspaceContent {
+	name: string;
+	goal: string;
+	target: Level;
+	/** Absent for a workspace that has no skill map yet. Subskills carry no levels or progress. */
+	skillMap?: { topic: string; technical: boolean; subskills: PlannedSubskill[] };
+	/** In the order they were added. */
+	references: WorkspaceContentReference[];
+}
+
 /** Largest reference file the page may upload (decoded). */
 export const MAX_REFERENCE_BYTES = 25 * 1024 * 1024;
 /** Most references per workspace. */
@@ -675,6 +692,11 @@ export interface LearnStoreApi {
 	addNote(id: string, input: { title: string; text: string }): Reference;
 	addLink(id: string, input: { url: string; title?: string }): Reference;
 	removeReference(id: string, referenceId: number): void;
+
+	/** A workspace's content (settings, skill map without progress, references in order) to copy it; see LearnStore. */
+	exportWorkspace(id: string): WorkspaceContent;
+	/** Builds a new workspace for `owner` from exported content, all or nothing (phase setup, no plan). */
+	importWorkspace(content: WorkspaceContent, owner?: string): WorkspaceSummary;
 
 	setPhase(id: string, phase: Phase, by: "learner" | "tutor"): void;
 

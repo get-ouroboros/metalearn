@@ -866,6 +866,125 @@ test("createFromPlan leaves nothing half-made when a step fails", () => {
 	expect(store.createFromPlan("s1").referenceCount).toBe(1);
 });
 
+// --- export and import ---
+
+const PNG = new Uint8Array([137, 80, 78, 71, 0, 255, 10]);
+
+function fillWorkspace(store: LearnStore) {
+	const ws = store.createWorkspace({ name: "Course", goal: "Learn it", target: 5 });
+	store.setPhase(ws.id, "placement", "learner");
+	store.saveSkillMap(ws.id, { topic: "Linear algebra", technical: true, subskills: [...subs.slice(0, 2), { ...subs[2]!, branch: "Advanced" }] });
+	store.addLink(ws.id, { url: "https://example.com/a", title: "Example A" });
+	store.addFile(ws.id, { name: "pic.png", mimeType: "image/png", data: PNG });
+	store.addNote(ws.id, { title: "Plain", text: "  trimmed by addNote  \n" });
+	store.addLink(ws.id, { url: "https://example.com/b" });
+	return ws;
+}
+
+test("exportWorkspace and importWorkspace round trip exactly, in order", () => {
+	const { store } = makeStore();
+	const ws = fillWorkspace(store);
+	// a note imported with surrounding whitespace and inner blank lines keeps them
+	const content = store.exportWorkspace(ws.id);
+	expect(content.references.map((r) => r.kind)).toEqual(["link", "file", "note", "link"]);
+	expect(content.references[2]).toEqual({ kind: "note", title: "Plain", text: "trimmed by addNote" });
+	expect(content.references[1]).toEqual({ kind: "file", name: "pic.png", mimeType: "image/png", data: PNG });
+	expect(content.references[3]).toEqual({ kind: "link", url: "https://example.com/b" });
+	expect(content.skillMap!.subskills[2]).toEqual({ id: "svd", name: "SVD", description: "Decompose matrices.", branch: "Advanced" });
+	expect(content.skillMap!.technical).toBe(true);
+	content.references.push({ kind: "note", title: "Spacey", text: "\n\n  first\n\n\nsecond  \n\n" });
+	const copy = store.importWorkspace(content);
+	expect(copy.id).not.toBe(ws.id);
+	expect(copy.phase).toBe("setup");
+	expect(copy.technical).toBe(true);
+	expect(copy.referenceCount).toBe(5);
+	expect(store.exportWorkspace(copy.id)).toEqual(content);
+	expect(store.listReferences(copy.id)[1]!.mimeType).toBe("image/png");
+	expect(store.skillMap(copy.id)!.subskills.every((s) => s.level === 0)).toBe(true);
+});
+
+test("exportWorkspace: unknown workspace is refused; no skill map exports without one", () => {
+	const { store } = makeStore();
+	expect(() => store.exportWorkspace("nope")).toThrow("no workspace");
+	const ws = store.createWorkspace({ name: "Bare" });
+	const content = store.exportWorkspace(ws.id);
+	expect(content.skillMap).toBeUndefined();
+	expect(content.references).toEqual([]);
+	const copy = store.importWorkspace(content);
+	expect(store.skillMap(copy.id)).toBeUndefined();
+});
+
+test("importWorkspace builds in the owner's root and leaves no plan", () => {
+	const { store } = makeStore();
+	const src = fillWorkspace(store);
+	const copy = store.importWorkspace(store.exportWorkspace(src.id), "u1");
+	expect(copy.owner).toBe("u1");
+	expect(store.listWorkspaces("u1").map((w) => w.id)).toEqual([copy.id]);
+	expect(store.dirOf(copy.id).startsWith(store.rootOf("u1"))).toBe(true);
+	expect(existsSync(join(store.dirOf(copy.id), "references"))).toBe(true);
+	const plans = (store as unknown as { db: Database }).db.query("SELECT COUNT(*) AS n FROM plans").get() as { n: number };
+	expect(plans.n).toBe(0);
+});
+
+test("importWorkspace: validation reports every problem and leaves nothing behind", () => {
+	const { store } = makeStore();
+	const seen: unknown[] = [];
+	store.subscribe((id) => seen.push(id));
+	const content = {
+		name: " ",
+		goal: "",
+		target: 4 as const,
+		skillMap: { topic: "", technical: false, subskills: [subs[0]!] },
+		references: [
+			{ kind: "file" as const, name: "e.txt", data: new Uint8Array() },
+			{ kind: "note" as const, title: "T", text: "  \n " },
+			{ kind: "link" as const, url: "ftp://example.com/x" },
+			{ kind: "link" as const, url: "nope" },
+		],
+	};
+	let err: unknown;
+	try {
+		store.importWorkspace(content, "u1");
+	} catch (e) {
+		err = e;
+	}
+	expect(err).toBeInstanceOf(ValidationError);
+	const problems = (err as ValidationError).problems;
+	expect(problems.length).toBeGreaterThanOrEqual(7);
+	expect(problems.join("|")).toContain("needs a name");
+	expect(problems.join("|")).toContain("needs a topic");
+	expect(problems.join("|")).toContain("Reference 3");
+	expect(() => store.importWorkspace({ ...content, name: "N", skillMap: undefined as never, references: [{ kind: "file", name: "big", data: new Uint8Array(MAX_REFERENCE_BYTES + 1) }] })).toThrow("larger");
+	expect(() => store.importWorkspace({ name: "N", goal: "", target: 4, references: Array.from({ length: MAX_REFERENCES + 1 }, () => ({ kind: "link" as const, url: "https://a.b/" })) })).toThrow("at most");
+	expect(seen).toEqual([]);
+	expect(store.listWorkspaces()).toEqual([]);
+	expect(readdirSync(store.workspacesRoot)).toEqual([]);
+	expect(readdirSync(store.rootOf("u1"))).toEqual([]);
+	expect(((store as unknown as { db: Database }).db.query("SELECT COUNT(*) AS n FROM plans").get() as { n: number }).n).toBe(0);
+});
+
+test("importWorkspace rolls back when a step fails midway, without a broadcast", () => {
+	const { store } = makeStore();
+	const content = store.exportWorkspace(fillWorkspace(store).id);
+	const before = store.listWorkspaces().length;
+	const seen: unknown[] = [];
+	store.subscribe((id) => seen.push(id));
+	const priv = store as unknown as { writeReference: (...a: unknown[]) => string };
+	const real = priv.writeReference.bind(store);
+	let n = 0;
+	priv.writeReference = (...a) => {
+		if (++n === 2) throw new Error("disk full");
+		return real(...a);
+	};
+	expect(() => store.importWorkspace(content, "u2")).toThrow("disk full");
+	priv.writeReference = real;
+	expect(seen).toEqual([]);
+	expect(store.listWorkspaces().length).toBe(before);
+	expect(readdirSync(store.rootOf("u2"))).toEqual([]);
+	expect(store.importWorkspace(content, "u2").referenceCount).toBe(4);
+	expect(seen.length).toBe(1);
+});
+
 // --- owners ---
 
 test("owners: workspaces live in the owner's root; ids stay unique across owners; listWorkspaces filters", () => {
