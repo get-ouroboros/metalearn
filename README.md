@@ -45,6 +45,7 @@ Type `/restart` in the chat to pick up code changes: from source it rebuilds the
 | `--effort <level>` | `low`, `medium`, `high`, `xhigh` or `max`; default `medium` |
 | `--port <n>` | Port; default 4318 (a free port if taken, unless given explicitly) |
 | `--yolo` | Skip permission prompts |
+| `--no-vm` | No terminal exercises in a Linux VM in the browser (they are on unless `--no-run-code`) |
 | `--no-run-code` | The tutor cannot run code (no shell, no file writes), and terminal exercises are off |
 | `--no-sandbox` | The tutor runs code without the OS sandbox; only permission prompts guard it |
 | `--open` | Open the browser at startup |
@@ -70,7 +71,7 @@ console.log(ml.url);
 await ml.stop();
 ```
 
-`startMetalearn` takes `home`, `port` (default 0, a free port), `host`, `token`, `model`, `effort`, `code` (`"sandbox"`, `"open"` or `"off"`), `yolo`, `terminal`, `webDir` (default the package's prebuilt `web/dist`), `onWarning` and the host hooks below, and returns `{ url, host, port, token, store, sessions, stop() }`. It runs the server without the CLI, terminal keys, restart, self-update or remote control, and never calls `process.exit`. `host` is the page's `<label>.localhost` name (the server always listens on 127.0.0.1). The building blocks are importable as `@get-ouroboros/metalearn/db`, `/session`, `/page`, `/tools`, `/tutor-backend`, `/types` and `/terminal`.
+`startMetalearn` takes `home`, `port` (default 0, a free port), `host`, `token`, `model`, `effort`, `code` (`"sandbox"`, `"open"` or `"off"`), `yolo`, `terminal`, `vm` (default true, always off with `code: "off"`; see Terminal exercises), `webDir` (default the package's prebuilt `web/dist`), `onWarning` and the host hooks below, and returns `{ url, host, port, token, store, sessions, stop() }`. It runs the server without the CLI, terminal keys, restart, self-update or remote control, and never calls `process.exit`. `host` is the page's `<label>.localhost` name (the server always listens on 127.0.0.1). The building blocks are importable as `@get-ouroboros/metalearn/db`, `/session`, `/page`, `/tools`, `/tutor-backend`, `/types` and `/terminal`.
 
 Host hooks, for an app that meters or governs the tutor:
 
@@ -139,6 +140,8 @@ By default the tutor has **Bash, Write and Edit** for exercises. It can run your
 
 **Terminal exercises.** At placement the tutor decides from the topic whether the workspace is *technical preparation* (hands-on with a shell: Linux, git, Docker, cloud CLIs, networking tools, build toolchains; not history, maths theory or languages) and records it with `skill_map_save`. Only then may it set an exercise in the `terminal` format: you get a terminal in the chat and each command you type runs in a persistent bash in the workspace's `scratch/` folder, the tutor's own working directory, where it prepares the task's files. This shell is **real and not sandboxed**: it runs with your own permissions on your computer, with a minimal environment (no API keys or tokens are passed to it). Each command is limited to 30 s, there is no TTY (no editors, pagers or password prompts) and stdin is empty; the shell keeps its directory and variables between commands. The server logs every command with its output, exit code and directory in `metalearn.db`, and sends the log to the tutor with your submission, so it grades what you did, not only the end state. `--no-run-code` turns terminal exercises off.
 
+The tutor can also set a terminal exercise's `environment` to `vm`: the commands then run in a throwaway Alpine Linux VM inside your browser (unkernel, Linux compiled to WebAssembly) instead of on your computer, as the user `user` with passwordless `sudo`, so the task can be destructive or need root. The tutor writes a `setup` script that the page runs as root in a fresh VM before the terminal opens, and optionally a `verify` script that runs when you submit; the page reports every command to the server, which logs it like a host command. A page reload boots the VM afresh and runs `setup` again (the log marks it). A plain VM has only Alpine's base system; the tutor can opt in to `git` (configured for the learner, with a helper for building repositories, remotes and merge conflicts in `setup`), which the page installs before `setup`. VM exercises are on by default (the server serves the Alpine image and a proxy to Alpine's package mirror under `/ext/learn/vm/`, and the page's Content-Security-Policy allows WebAssembly and blob: workers); `--no-vm` turns them off, and `--no-run-code` turns them off with the other terminal exercises. The first one downloads the Alpine image to `~/.cache/unkernel`.
+
 A hook also confines Write and Edit to `scratch/`, resolving symlinks. Commands still go through the permission mode: auto mode by default, where Claude Code's classifier approves safe calls and asks you about the rest (none under `--yolo`). Use `--no-sandbox` where the sandbox can't run, or `--no-run-code` to turn code running off.
 
 ## Storage
@@ -177,6 +180,8 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`: it tests, sets the vers
 | `src/tools.ts` | The tutor's `learn` MCP tools |
 | `src/prompts.ts` | The tutor prompt (adapted socratic-tutor), the placement request, the answer-message format |
 | `src/terminal.ts` | The learner's shell for terminal exercises |
+| `src/vm-host.ts` | The routes the browser VM needs: the Alpine image with range requests, and a proxy to the Alpine package mirror (served under `/ext/learn/vm/`) |
+| `src/vm-urls.ts` | The URLs of those routes, shared by the page and the server |
 | `src/tutor-backend.ts` | Upstream's `ClaudeBackend` configured for the tutor: tools, isolation, sandbox, hooks |
 | `src/session.ts` | Sessions per workspace, saving and resuming |
 | `src/page.ts` | The `learn.*` message bridge between the page and the store |
