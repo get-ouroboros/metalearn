@@ -6,7 +6,7 @@ import { type ApiUsage, ClaudeBackend, loadSaved } from "@get-ouroboros/ouroboro
 import { LearnStore } from "../src/db.ts";
 import { TUTOR } from "../src/defaults.ts";
 import type { FixedRole } from "@get-ouroboros/ouroboros-server";
-import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, pauseSideChatsOnClosedBook, SIDE_REFUSED, fixedTutorGuard } from "../src/session.ts";
+import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, pauseSideChatsOnClosedBook, SIDE_REFUSED, syncTutorFixed } from "../src/session.ts";
 import { FakeTutor } from "./fake-tutor.ts";
 
 const dirs: string[] = [];
@@ -584,25 +584,38 @@ test("onUsage gets the owner and each usage reported by a backend, side chats in
 	expect(plain.tutors.at(-1)!.opts.onApiUsage).toBeUndefined();
 });
 
-test("fixedTutorGuard refuses and strips what the host fixed for the principal, for the tutor only", () => {
-	const fixed: Record<string, { model?: string; effort?: "low" } | undefined> = { both: { model: "claude:m", effort: "low" }, model: { model: "m" }, blank: { model: "  " }, other: { model: "agy:gemini" } };
-	const guard = fixedTutorGuard((owner) => fixed[owner ?? ""]);
-	const both = { principal: "both" };
-	expect(() => guard({ type: "setModel", role: TUTOR, spec: "claude:x" }, both)).toThrow("set by your administrator");
-	expect(() => guard({ type: "setEffort", role: TUTOR, effort: "high" }, both)).toThrow("set by your administrator");
-	expect(guard({ type: "setModel", role: "other", spec: "x" }, both)).toBeUndefined();
-	expect(guard({ type: "chat", role: TUTOR, text: "hi", spec: "claude:x", effort: "high" }, both)).toEqual({ type: "chat", role: TUTOR, text: "hi" });
-	expect(guard({ type: "chat", role: TUTOR, text: "hi" }, both)).toBeUndefined();
-	expect(guard({ type: "edit", role: TUTOR, index: 0, text: "hi", spec: "claude:x", effort: "high" }, both)).toEqual({ type: "edit", role: TUTOR, index: 0, text: "hi" });
-	expect(guard({ type: "setRounds", rounds: 2 }, both)).toBeUndefined();
-	const model = { principal: "model" };
-	expect(guard({ type: "setEffort", role: TUTOR, effort: "high" }, model)).toBeUndefined();
-	expect(guard({ type: "chat", role: TUTOR, text: "hi", spec: "x", effort: "high" }, model)).toEqual({ type: "chat", role: TUTOR, text: "hi", effort: "high" });
-	// nothing fixed, or a model the backend wouldn't force (blank, not Claude): no restriction
-	for (const principal of [undefined, "nobody", "blank", "other"]) {
-		expect(guard({ type: "setModel", role: TUTOR, spec: "x" }, { principal })).toBeUndefined();
-		expect(guard({ type: "chat", role: TUTOR, text: "hi", spec: "x" }, { principal })).toBeUndefined();
-	}
+test("syncTutorFixed makes a live session follow a changed tutor fix, and lifts it", async () => {
+	let forced: { model?: string; effort?: "low" } | undefined = { model: "claude:m" };
+	const { deps } = setup({ forceTutor: () => forced });
+	const sessions = createSessionManager(deps);
+	const id = sessions.create(undefined, "alice").id;
+	const s = sessions.all().find((e) => e.id === id)!.session;
+	closers.push(() => s.close());
+	const states: unknown[] = [];
+	s.subscribe((e) => e.type === "state" && states.push(e.state.roles[TUTOR]!.fixed));
+	expect(s.snapshot().roles[TUTOR]!.fixed).toEqual({ model: true, reason: "The tutor's model is set by your administrator." });
+	// the admin fixes the effort too
+	forced = { model: "claude:m", effort: "low" };
+	syncTutorFixed(deps, sessions, id);
+	expect(s.snapshot().roles[TUTOR]!.fixed).toEqual({ model: true, effort: true, reason: "The tutor's model and effort are set by your administrator." });
+	await expect(s.setEffort(TUTOR, "high")).rejects.toThrow("set by your administrator");
+	// unchanged: no new state
+	const n = states.length;
+	syncTutorFixed(deps, sessions, id);
+	expect(states.length).toBe(n);
+	// the admin lifts the model: it can be chosen again, the effort stays fixed
+	forced = { effort: "low" };
+	syncTutorFixed(deps, sessions, id);
+	expect(s.snapshot().roles[TUTOR]!.fixed).toEqual({ effort: true, reason: "The tutor's effort is set by your administrator." });
+	await s.setModel(TUTOR, "claude:x");
+	await expect(s.setEffort(TUTOR, "high")).rejects.toThrow("set by your administrator");
+	forced = undefined;
+	syncTutorFixed(deps, sessions, id);
+	expect(s.snapshot().roles[TUTOR]!.fixed).toBeUndefined();
+	await s.setEffort(TUTOR, "high");
+	// a gone session or no forceTutor: nothing happens
+	syncTutorFixed(deps, sessions, "nope");
+	syncTutorFixed({}, sessions, id);
 });
 
 test("forceTutor sets the tutor's RoleOption.fixed, so the Session refuses a change and reports it", async () => {

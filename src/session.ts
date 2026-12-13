@@ -75,29 +75,18 @@ export interface SessionDeps {
 	onUsage?: (owner: string | undefined, usage: ApiUsage) => void;
 }
 
-/** A client message as `authorizeMessage` sees it. */
-type ClientMessage = { type: string; [key: string]: unknown };
-
-/** `startServer`'s `authorizeMessage` for a host that fixes the tutor's model and/or effort per principal
- *  (`forceTutor`): for what is fixed (as the backend applies it, so a blank or non-Claude model fixes nothing), the
- *  tutor's setModel and setEffort are refused, and a chat or edit message loses the `spec` and `effort` it carries.
- *  The Session refuses these itself for what was fixed when it was built (RoleOption.fixed, see tutorRole); this guard
- *  covers a host whose `forceTutor` changes while the session lives. Undefined
- *  passes a message, a message replaces it, a throw refuses it. Everything else passes. */
-export function fixedTutorGuard(forceTutor: NonNullable<SessionDeps["forceTutor"]>): (msg: ClientMessage, ctx: { principal?: string }) => ClientMessage | undefined {
-	return (msg, ctx) => {
-		if (msg.role !== TUTOR) return undefined;
-		const forced = forceTutor(ctx.principal);
-		const model = !!forcedModelId(forced?.model);
-		const effort = !!forced?.effort;
-		if (msg.type === "setModel" && model) throw new Error("The tutor's model is set by your administrator.");
-		if (msg.type === "setEffort" && effort) throw new Error("The tutor's effort is set by your administrator.");
-		if ((msg.type === "chat" || msg.type === "edit") && ((model && "spec" in msg) || (effort && "effort" in msg))) {
-			const { spec, effort: e, ...rest } = msg;
-			return { ...rest, ...(!model && spec !== undefined && { spec }), ...(!effort && e !== undefined && { effort: e }) };
-		}
-		return undefined;
-	};
+/** Makes live session `id`'s tutor fix what `forceTutor` says for its owner now (Session.setFixed), so a host that
+ *  changes a member's tutor while their session lives (an admin's edit) reaches the pickers and the refusals at once.
+ *  Cheap and idempotent: setFixed does nothing when the fix is unchanged. Call it where a session is used (a client
+ *  connects, a message arrives). Does nothing without `forceTutor` or for a session that is gone. True when the fix
+ *  changed (setFixed then broadcast the new state to the session's subscribed sockets). */
+export function syncTutorFixed(deps: Pick<SessionDeps, "forceTutor">, sessions: Pick<SessionManager, "all">, id: string): boolean {
+	if (!deps.forceTutor) return false;
+	const e = sessions.all().find((x) => x.id === id);
+	if (!e) return false;
+	const was = JSON.stringify(e.session.snapshot().roles[TUTOR]?.fixed);
+	e.session.setFixed(TUTOR, tutorFixed(deps.forceTutor(e.owner)));
+	return JSON.stringify(e.session.snapshot().roles[TUTOR]?.fixed) !== was;
 }
 
 /** The saved-session stores of every session built (closed ones too), so their transcripts can be flushed on removal,
@@ -154,7 +143,7 @@ export function save(deps: Pick<SessionDeps, "onSaveError">, fn: () => void) {
 export function tutorRole(config: TutorConfig, saved?: ResumeState["role"], forced?: { model?: string; effort?: Effort }): RoleOption {
 	const useSaved = saved && parseModelSpec(saved.spec).kind === "claude";
 	const model = forcedModelId(forced?.model);
-	const fixed = fixedTutor(!!model, !!forced?.effort);
+	const fixed = tutorFixed(forced);
 	return {
 		...(fixed && { fixed }),
 		id: TUTOR,
@@ -164,8 +153,11 @@ export function tutorRole(config: TutorConfig, saved?: ResumeState["role"], forc
 	};
 }
 
-/** RoleOption.fixed for a tutor whose model and/or effort the host fixes; undefined when neither is. */
-function fixedTutor(model: boolean, effort: boolean): FixedRole | undefined {
+/** RoleOption.fixed for a tutor whose model and/or effort the host fixes (as the backend applies it, so a blank or
+ *  non-Claude model fixes nothing); undefined when neither is. */
+function tutorFixed(forced?: { model?: string; effort?: Effort }): FixedRole | undefined {
+	const model = !!forcedModelId(forced?.model);
+	const effort = !!forced?.effort;
 	if (model && effort) return { model: true, effort: true, reason: "The tutor's model and effort are set by your administrator." };
 	if (model) return { model: true, reason: "The tutor's model is set by your administrator." };
 	if (effort) return { effort: true, reason: "The tutor's effort is set by your administrator." };

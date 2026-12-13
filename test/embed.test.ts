@@ -323,15 +323,16 @@ test("permissionPrompts: false rejects yolo", async () => {
 	await start({ permissionPrompts: true, yolo: true });
 });
 
-test("with tutor fixed for a user, the server refuses their model and effort changes and strips them from chat", async () => {
+test("with tutor fixed for a user, the server refuses their model and effort changes and follows a change of the fix", async () => {
 	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
 	dirs.push(base);
+	let memberFix: { model?: string; effort?: "low" } | undefined = { model: "claude:fixed", effort: "low" };
 	const m = await startMetalearn({
 		home: join(base, "home"),
 		onWarning: () => {},
 		createTutor: (o) => new FakeTutor(o),
 		authenticate: (req) => req.headers.get("x-user") ?? undefined,
-		tutor: (owner) => (owner === "member" ? { model: "claude:fixed", effort: "low" } : undefined),
+		tutor: (owner) => (owner === "member" ? memberFix : undefined),
 	});
 	running.push(m);
 	const member = await connect(m, "member");
@@ -342,18 +343,38 @@ test("with tutor fixed for a user, the server refuses their model and effort cha
 		const tutorOf = (user: string) => m.sessions.all(user)[0]!.session.snapshot().roles.tutor!;
 		member.ws.send(JSON.stringify({ type: "setModel", role: "tutor", spec: "claude:other", id: "m1" }));
 		member.ws.send(JSON.stringify({ type: "setEffort", role: "tutor", effort: "high", id: "e1" }));
-		expect((await member.waitFor((x) => x.type === "rejected" && x.id === "m1")).message).toMatch(/model is set by your administrator/);
-		expect((await member.waitFor((x) => x.type === "rejected" && x.id === "e1")).message).toMatch(/effort is set by your administrator/);
+		expect((await member.waitFor((x) => x.type === "rejected" && x.id === "m1")).message).toMatch(/set by your administrator/);
+		expect((await member.waitFor((x) => x.type === "rejected" && x.id === "e1")).message).toMatch(/set by your administrator/);
 		member.ws.send(JSON.stringify({ type: "chat", role: "tutor", text: "hi", spec: "claude:other", effort: "high", id: "c1" }));
+		// a chat that carries another model or effort is refused, one that carries what is fixed (or nothing) goes through
+		expect((await member.waitFor((x) => x.type === "rejected" && x.id === "c1")).message).toMatch(/set by your administrator/);
+		member.ws.send(JSON.stringify({ type: "chat", role: "tutor", text: "hi", spec: "claude:fixed", effort: "low", id: "c2" }));
 		await member.waitFor((x) => x.type === "event" || x.type === "events" || x.type === "state");
 		await Bun.sleep(100);
-		expect(member.got.some((x) => x.type === "rejected" && x.id === "c1")).toBe(false);
+		expect(member.got.some((x) => x.type === "rejected" && x.id === "c2")).toBe(false);
 		expect(tutorOf("member")).toMatchObject({ spec: "claude:fixed", effort: "low" });
 		// a user with nothing fixed can still change them
 		admin.ws.send(JSON.stringify({ type: "setEffort", role: "tutor", effort: "high", id: "e2" }));
 		for (let i = 0; i < 100 && tutorOf("admin").effort !== "high"; i++) await Bun.sleep(10);
 		expect(tutorOf("admin").effort).toBe("high");
 		expect(admin.got.some((x) => x.type === "rejected")).toBe(false);
+		// the host lifts the member's fix while their session lives: their next message sees it lifted
+		memberFix = undefined;
+		member.ws.send(JSON.stringify({ type: "setEffort", role: "tutor", effort: "high", id: "e3" }));
+		for (let i = 0; i < 100 && tutorOf("member").effort !== "high"; i++) await Bun.sleep(10);
+		expect(tutorOf("member").effort).toBe("high");
+		expect(tutorOf("member").fixed).toBeUndefined();
+		expect(member.got.some((x) => x.type === "rejected" && x.id === "e3")).toBe(false);
+		// fixed again while the session lives: a page that connects now (a reload) gets the new fix in a state message
+		memberFix = { effort: "low" };
+		const sid = m.sessions.all("member")[0]!.id;
+		const again = await connect(m, "member", sid);
+		try {
+			const st = await again.waitFor((x) => x.type === "state" && x.state.roles.tutor?.fixed?.effort === true);
+			expect(st.state.roles.tutor.fixed).toMatchObject({ effort: true });
+		} finally {
+			again.close();
+		}
 	} finally {
 		member.close();
 		admin.close();

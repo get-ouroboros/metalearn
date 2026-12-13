@@ -22,7 +22,7 @@ import { APP_NAME, DEFAULTS } from "./defaults.ts";
 import { encodeOwner, LearnStore } from "./db.ts";
 import { learnPage } from "./page.ts";
 import { vmPageCsp, vmPageHeaders } from "./vm-host.ts";
-import { createSessionManager, fixedTutorGuard, openWorkspace, type SessionDeps, SessionStores } from "./session.ts";
+import { createSessionManager, openWorkspace, type SessionDeps, SessionStores, syncTutorFixed } from "./session.ts";
 import { createTerminalRunner } from "./terminal.ts";
 import type { CodeMode } from "./tutor-backend.ts";
 
@@ -106,8 +106,10 @@ export interface MetalearnOptions {
 	env?: SessionDeps["env"];
 	/** The model and effort the tutor must use for the owner, read at every real query: they win over the session's own,
 	 *  saved or chosen on the page, and over `model` and `effort`. `model` is `claude:<id>` or a bare id.
-	 *  The server refuses the page's changes of what is fixed (setModel, setEffort) and drops them from chat messages; the
-	 *  page still shows the pickers. */
+	 *  The server refuses the page's changes of what is fixed (setModel, setEffort, and a chat or edit carrying another
+	 *  model or effort); the pickers show it as fixed. Asked again when a client connects and before each message, so a
+	 *  change made while a session lives (an admin's edit) reaches the session's pickers and refusals then; the model and
+	 *  effort the tutor runs follow at its next query. */
 	tutor?: SessionDeps["forceTutor"];
 	/** Called once per Claude API response of the tutor, its /btw side chats and the lobby Planner (subagent and
 	 *  `unattributed` remainders included), with the session's owner: the principal from `authenticate`, undefined in
@@ -245,9 +247,15 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			extensions: [page.extension],
 			...(csp && { contentSecurityPolicy: csp }),
 			...(headers && { pageHeaders: headers }),
-			onConnect: page.onConnect,
+			// The tutor's fix is re-read when a client connects and before each message is handled, so a change the host
+			// made while the session lived reaches the pickers and the refusals (Session.setFixed).
+			onConnect: (send, ctx) => {
+				// The connecting socket got the old state already and isn't subscribed yet, so it misses setFixed's broadcast.
+				if (syncTutorFixed(deps, manager, ctx.sessionId)) send({ type: "state", state: ctx.session.snapshot() });
+				page.onConnect(send, ctx);
+			},
 			onMessage: page.onMessage,
-			...(options.tutor && { authorizeMessage: fixedTutorGuard(options.tutor) }),
+			...(options.tutor && { authorizeMessage: (_msg, ctx) => void syncTutorFixed(deps, manager, ctx.sessionId) }),
 		}));
 		unpublish = page.publishTo((msg, principal) => s.publish(msg, principal));
 		return {
