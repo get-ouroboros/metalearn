@@ -182,7 +182,7 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`: it tests, sets the vers
 | `src/page.ts` | The `learn.*` message bridge between the page and the store |
 | `web/` | Upstream's page plus the lobby card, the course plan card, the Workspace panel and the inline widgets |
 
-The page finds a widget's tool call through upstream internals: the transcript's `panes[role].tools` map and a `MutationObserver` on each pane log. Upstream has no extension point for rendering tool calls yet. A `setToolRenderer`-style hook in `@get-ouroboros/ouroboros-web` would make this robust.
+The widget cards and the course plan card replace their tool calls in the transcript through upstream's `setToolRenderer`, the lobby card stays above the chat through `setPaneBanner`, and the lobby card's file drop area marks itself `data-drop-target` so the pane's own drop zone leaves it alone.
 
 ## License
 
