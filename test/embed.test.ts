@@ -295,3 +295,40 @@ test("permissionPrompts: false rejects yolo", async () => {
 	await expect(start({ permissionPrompts: false, yolo: true })).rejects.toThrow(/permissionPrompts/);
 	await start({ permissionPrompts: true, yolo: true });
 });
+
+test("with tutor fixed for a user, the server refuses their model and effort changes and strips them from chat", async () => {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	const m = await startMetalearn({
+		home: join(base, "home"),
+		onWarning: () => {},
+		createTutor: (o) => new FakeTutor(o),
+		authenticate: (req) => req.headers.get("x-user") ?? undefined,
+		tutor: (owner) => (owner === "member" ? { model: "claude:fixed", effort: "low" } : undefined),
+	});
+	running.push(m);
+	const member = await connect(m, "member");
+	const admin = await connect(m, "admin");
+	try {
+		await member.waitFor((x) => x.type === "learn.workspaces");
+		await admin.waitFor((x) => x.type === "learn.workspaces");
+		const tutorOf = (user: string) => m.sessions.all(user)[0]!.session.snapshot().roles.tutor!;
+		member.ws.send(JSON.stringify({ type: "setModel", role: "tutor", spec: "claude:other", id: "m1" }));
+		member.ws.send(JSON.stringify({ type: "setEffort", role: "tutor", effort: "high", id: "e1" }));
+		expect((await member.waitFor((x) => x.type === "rejected" && x.id === "m1")).message).toMatch(/model is set by your administrator/);
+		expect((await member.waitFor((x) => x.type === "rejected" && x.id === "e1")).message).toMatch(/effort is set by your administrator/);
+		member.ws.send(JSON.stringify({ type: "chat", role: "tutor", text: "hi", spec: "claude:other", effort: "high", id: "c1" }));
+		await member.waitFor((x) => x.type === "event" || x.type === "events" || x.type === "state");
+		await Bun.sleep(100);
+		expect(member.got.some((x) => x.type === "rejected" && x.id === "c1")).toBe(false);
+		expect(tutorOf("member")).toMatchObject({ spec: "claude:fixed", effort: "low" });
+		// a user with nothing fixed can still change them
+		admin.ws.send(JSON.stringify({ type: "setEffort", role: "tutor", effort: "high", id: "e2" }));
+		for (let i = 0; i < 100 && tutorOf("admin").effort !== "high"; i++) await Bun.sleep(10);
+		expect(tutorOf("admin").effort).toBe("high");
+		expect(admin.got.some((x) => x.type === "rejected")).toBe(false);
+	} finally {
+		member.close();
+		admin.close();
+	}
+});

@@ -22,7 +22,7 @@ import { APP_NAME, DEFAULTS } from "./defaults.ts";
 import { encodeOwner, LearnStore } from "./db.ts";
 import { learnPage } from "./page.ts";
 import { vmPageCsp, vmPageHeaders } from "./vm-host.ts";
-import { createSessionManager, openWorkspace, type SessionDeps, SessionStores } from "./session.ts";
+import { createSessionManager, fixedTutorGuard, openWorkspace, type SessionDeps, SessionStores } from "./session.ts";
 import { createTerminalRunner } from "./terminal.ts";
 import type { CodeMode } from "./tutor-backend.ts";
 
@@ -101,7 +101,9 @@ export interface MetalearnOptions {
 	 *  over process.env. A function is asked at each query with the session's owner (undefined in single-user use). */
 	env?: SessionDeps["env"];
 	/** The model and effort the tutor must use for the owner, read at every real query: they win over the session's own,
-	 *  saved or chosen on the page, and over `model` and `effort`. `model` is `claude:<id>` or a bare id. */
+	 *  saved or chosen on the page, and over `model` and `effort`. `model` is `claude:<id>` or a bare id.
+	 *  The server refuses the page's changes of what is fixed (setModel, setEffort) and drops them from chat messages; the
+	 *  page still shows the pickers. */
 	tutor?: SessionDeps["forceTutor"];
 	/** Called once per Claude API response of the tutor, its /btw side chats and the lobby Planner (subagent and
 	 *  `unattributed` remainders included), with the session's owner: the principal from `authenticate`, undefined in
@@ -236,6 +238,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			...(headers && { pageHeaders: headers }),
 			onConnect: page.onConnect,
 			onMessage: page.onMessage,
+			...(options.tutor && { authorizeMessage: fixedTutorGuard(options.tutor) }),
 		}));
 		unpublish = page.publishTo((msg, principal) => s.publish(msg, principal));
 		return {

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { type ApiUsage, ClaudeBackend, loadSaved } from "@get-ouroboros/ouroboros-server";
 import { LearnStore } from "../src/db.ts";
 import { TUTOR } from "../src/defaults.ts";
-import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, closeSideChatsOnClosedBook } from "../src/session.ts";
+import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, closeSideChatsOnClosedBook, fixedTutorGuard } from "../src/session.ts";
 import { FakeTutor } from "./fake-tutor.ts";
 
 const dirs: string[] = [];
@@ -585,4 +585,24 @@ test("onUsage gets the owner and each usage reported by a backend, side chats in
 	const plain = setup();
 	backendFactory(plain.deps, "s1", dir, new SessionStores().get("s1") as never)("claude", { role: TUTOR, model: "m", effort: "low", ...ask });
 	expect(plain.tutors.at(-1)!.opts.onApiUsage).toBeUndefined();
+});
+
+test("fixedTutorGuard refuses and strips what the host fixed for the principal, for the tutor only", () => {
+	const fixed: Record<string, { model?: string; effort?: "low" } | undefined> = { both: { model: "claude:m", effort: "low" }, model: { model: "m" }, blank: { model: "  " }, other: { model: "agy:gemini" } };
+	const guard = fixedTutorGuard((owner) => fixed[owner ?? ""]);
+	const both = { principal: "both" };
+	expect(() => guard({ type: "setModel", role: TUTOR, spec: "claude:x" }, both)).toThrow("set by your administrator");
+	expect(() => guard({ type: "setEffort", role: TUTOR, effort: "high" }, both)).toThrow("set by your administrator");
+	expect(guard({ type: "setModel", role: "other", spec: "x" }, both)).toBeUndefined();
+	expect(guard({ type: "chat", role: TUTOR, text: "hi", spec: "claude:x", effort: "high" }, both)).toEqual({ type: "chat", role: TUTOR, text: "hi" });
+	expect(guard({ type: "chat", role: TUTOR, text: "hi" }, both)).toBeUndefined();
+	expect(guard({ type: "setRounds", rounds: 2 }, both)).toBeUndefined();
+	const model = { principal: "model" };
+	expect(guard({ type: "setEffort", role: TUTOR, effort: "high" }, model)).toBeUndefined();
+	expect(guard({ type: "chat", role: TUTOR, text: "hi", spec: "x", effort: "high" }, model)).toEqual({ type: "chat", role: TUTOR, text: "hi", effort: "high" });
+	// nothing fixed, or a model the backend wouldn't force (blank, not Claude): no restriction
+	for (const principal of [undefined, "nobody", "blank", "other"]) {
+		expect(guard({ type: "setModel", role: TUTOR, spec: "x" }, { principal })).toBeUndefined();
+		expect(guard({ type: "chat", role: TUTOR, text: "hi", spec: "x" }, { principal })).toBeUndefined();
+	}
 });

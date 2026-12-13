@@ -72,6 +72,29 @@ export interface SessionDeps {
 	onUsage?: (owner: string | undefined, usage: ApiUsage) => void;
 }
 
+/** A client message as `authorizeMessage` sees it. */
+type ClientMessage = { type: string; [key: string]: unknown };
+
+/** `startServer`'s `authorizeMessage` for a host that fixes the tutor's model and/or effort per principal
+ *  (`forceTutor`): for what is fixed (as the backend applies it, so a blank or non-Claude model fixes nothing), the
+ *  tutor's setModel and setEffort are refused, and a chat message loses the `spec` and `effort` it carries. Undefined
+ *  passes a message, a message replaces it, a throw refuses it. Everything else passes. */
+export function fixedTutorGuard(forceTutor: NonNullable<SessionDeps["forceTutor"]>): (msg: ClientMessage, ctx: { principal?: string }) => ClientMessage | undefined {
+	return (msg, ctx) => {
+		if (msg.role !== TUTOR) return undefined;
+		const forced = forceTutor(ctx.principal);
+		const model = !!forcedModelId(forced?.model);
+		const effort = !!forced?.effort;
+		if (msg.type === "setModel" && model) throw new Error("The tutor's model is set by your administrator.");
+		if (msg.type === "setEffort" && effort) throw new Error("The tutor's effort is set by your administrator.");
+		if (msg.type === "chat" && ((model && "spec" in msg) || (effort && "effort" in msg))) {
+			const { spec, effort: e, ...rest } = msg;
+			return { ...rest, ...(!model && spec !== undefined && { spec }), ...(!effort && e !== undefined && { effort: e }) };
+		}
+		return undefined;
+	};
+}
+
 /** The saved-session stores of every session built (closed ones too), so their transcripts can be flushed on removal,
  *  on a crash and on shutdown. The map stays inside. */
 export class SessionStores {
