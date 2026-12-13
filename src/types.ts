@@ -436,7 +436,7 @@ export interface PlanSnapshot {
 	files: DraftFile[];
 }
 
-/** The marker plan_save's result text contains (with the revision saved), so the page can find plan_save rows. */
+/** The marker plan_save's result text contains (with the revision saved). The page no longer reads it (the plan card is placed by its tool renderer); it stays so the text the Planner sees does not change. */
 export const planMarker = (revision: number) => `[metalearn-plan:${revision}]`;
 export const PLAN_MARKER_RE = /\[metalearn-plan:(\d+)\]/;
 

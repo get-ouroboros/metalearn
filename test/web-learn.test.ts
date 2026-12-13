@@ -1,7 +1,7 @@
 // The page's pure logic (web/learn.ts): workspace matching, answer encoding and drafts, scoring, finding a widget from
-// a tool call, widget placement and the skill-map and list formatting. No DOM involved.
+// a tool call and the skill-map and list formatting. No DOM involved.
 import { expect, test } from "bun:test";
-import { DONT_KNOW, planMarker, widgetMarker, type QuestionSpec, type Subskill, type Widget } from "../src/types.ts";
+import { DONT_KNOW, widgetMarker, type QuestionSpec, type Subskill, type Widget } from "../src/types.ts";
 import {
 	answerProgress,
 	blankMessage,
@@ -24,13 +24,10 @@ import {
 	isAnswered,
 	isHttpUrl,
 	isLobby,
-	isPlanTool,
-	latestPlanRow,
 	levelSegments,
 	matchWidget,
 	normalizeDir,
 	parseDraft,
-	planPlacement,
 	pruneDraft,
 	sameDir,
 	scoreLine,
@@ -41,7 +38,6 @@ import {
 	topLevelOf,
 	widgetQuestions,
 	widgetSignature,
-	widgetToolKind,
 	workspaceForCwd,
 } from "../web/learn.ts";
 
@@ -156,16 +152,6 @@ test("scoreOf and scoreLine count verdicts", () => {
 	expect(scoreLine([{ verdict: "correct" }], 1)).toBe("1 of 1 correct");
 });
 
-test("widgetToolKind knows the raw and prettified tool names", () => {
-	expect(widgetToolKind("mcp__learn__show_exam")).toBe("exam");
-	expect(widgetToolKind("mcp__learn__show_question")).toBe("question");
-	expect(widgetToolKind("mcp__learn__show_exercise")).toBe("exercise");
-	expect(widgetToolKind("learn: show_exam")).toBe("exam");
-	expect(widgetToolKind("Show exercise")).toBe("exercise");
-	expect(widgetToolKind("mcp__learn__show_exam_results")).toBeUndefined();
-	expect(widgetToolKind("Read")).toBeUndefined();
-});
-
 test("matchWidget: by tool call id first, else by the marker in the output", () => {
 	const ws = [widget({ id: 1, toolUseId: "toolu_a" }), widget({ id: 2, toolUseId: "toolu_b" }), widget({ id: 3 })];
 	expect(matchWidget(ws, "toolu_b")?.id).toBe(2);
@@ -192,23 +178,6 @@ test("topLevelOf climbs to the direct child of the boundary", () => {
 	expect(topLevelOf(group, box)).toBe(group);
 	expect(topLevelOf(nested, box)).toBe(summary);
 	expect(topLevelOf(node("stray", node("other")), box)).toBeUndefined();
-});
-
-test("planPlacement chains widgets of one container in call order", () => {
-	const a = { id: "A" };
-	const b = { id: "B" };
-	const plan = planPlacement([
-		{ key: "1", container: a },
-		{ key: "2", container: b },
-		{ key: "3", container: a },
-		{ key: "4", container: a },
-	]);
-	expect(plan.map((p) => [p.key, p.after])).toEqual([
-		["1", undefined],
-		["2", undefined],
-		["3", "1"],
-		["4", "3"],
-	]);
 });
 
 test("widgetSignature changes with status, answers and grades, not with identity", () => {
@@ -508,23 +477,6 @@ test("isSubmitChord takes Cmd+Enter or Ctrl+Enter only", () => {
 	expect(isSubmitChord(key({ ctrlKey: true, altKey: true }))).toBe(false);
 	expect(isSubmitChord(key({ metaKey: true, isComposing: true }))).toBe(false);
 	expect(isSubmitChord(key({ metaKey: true, key: "a" }))).toBe(false);
-});
-
-test("isPlanTool matches the raw and the prettified plan_save names", () => {
-	expect(isPlanTool("mcp__plan__plan_save")).toBe(true);
-	expect(isPlanTool("plan plan save")).toBe(true);
-	expect(isPlanTool("Plan save")).toBe(true);
-	expect(isPlanTool("mcp__learn__show_exam")).toBe(false);
-	expect(isPlanTool("Read")).toBe(false);
-});
-
-test("latestPlanRow picks the highest completed revision and skips failed or pending calls", () => {
-	expect(latestPlanRow([])).toBeUndefined();
-	expect(latestPlanRow([{ failed: false }, { failed: true, output: planMarker(3) }])).toBeUndefined();
-	const rows = [{ failed: false, output: `saved ${planMarker(1)}` }, { failed: false, output: planMarker(2) }, { failed: false }, { failed: true, output: planMarker(9) }];
-	expect(latestPlanRow(rows)).toEqual({ index: 1, revision: 2 });
-	// Equal revisions (a replayed transcript): the later row.
-	expect(latestPlanRow([{ failed: false, output: planMarker(1) }, { failed: false, output: planMarker(1) }])).toEqual({ index: 1, revision: 1 });
 });
 
 test("targetLabel names the two target levels", () => {

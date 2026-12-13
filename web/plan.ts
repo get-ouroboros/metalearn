@@ -2,16 +2,17 @@
 // learner asks; the page shows the latest revision as one card in the chat, with the button that creates the course.
 // The card renders from the plan snapshot the server keeps (state.ts `learn.plan`), not from the tool's output.
 //
-// How the card finds its place (this leans on the same upstream internals as widgets.ts): upstream's transcript keeps
-// every tool row in `panes[role].tools` (tool call id -> ToolData: the row's <details>, the call's name, output) and
-// puts the rows into its turn boxes. The server redacts the Planner's tool rows: a completed plan_save call has an
-// empty input and an output carrying `planMarker(revision)`, and the other tool calls are dropped. So each pane's tools
-// are scanned for plan_save rows (`isPlanTool`: the raw `mcp__plan__plan_save` or a prettified "plan save"); all of
-// them are hidden (`data-metalearn-plan`, or their container when it holds nothing else), and the card goes after the
-// top-level container of the latest completed one (`latestPlanRow`, by marker revision), so an earlier revision leaves
-// nothing in the chat. A plan with no row to follow (the transcript was lost) gets its card at the end of the log.
-// Scans run after every state change, every store change and every DOM change of a log (live tool events are not
-// observable through extend.ts), once per frame, and are idempotent.
+// How the card finds its place: upstream's `setToolRenderer` replaces the Planner's plan_save row with whatever the
+// renderer returns. The server redacts the Planner's tool rows (src/redact.ts): only a completed plan_save call gets
+// through, with an empty input and an output carrying `planMarker(revision)`. The renderer (registered for the raw
+// `mcp__plan__plan_save`) returns an empty per-call slot element for a completed call (nothing for the others). The
+// card is one element shared by every revision, and `sync` keeps it in the last slot of the primary log, so the latest
+// revision's row is where it stands and an earlier one leaves nothing in the chat. A slot is not in the log yet when
+// the renderer returns it, so the renderer schedules a sync; a childList observer on the primary log re-syncs after
+// every rebuild, new turn and rewind (a rewind may remove the turn holding the card). Live and replayed calls go the
+// same way; the card renders from the plan snapshot (`learn.plan`), which may arrive after the replay, so it is only
+// filled and shown once there is one. With no slot to stand in (the transcript was lost) the card is kept as the last
+// child of the primary log, so later messages go above it.
 //
 // Create course asks the server to turn the plan into a workspace (the draft files become its references), then
 // switches to its session and starts the placement (enterCreatedWorkspace). It is disabled while the lobby session is
@@ -21,14 +22,13 @@
 // Everything model-written goes in as textContent or through upstream's renderRich; nothing here uses innerHTML.
 
 import { el, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
-import { onState } from "@get-ouroboros/ouroboros-web/src/extend.ts";
+import { setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
-import { panes, primaryPane } from "@get-ouroboros/ouroboros-web/src/panes.ts";
-import type { ToolData } from "@get-ouroboros/ouroboros-web/src/transcript.ts";
+import { primaryPane } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import type { CoursePlan, LearnServerMessage } from "../src/types.ts";
-import { groupByBranch, isPlanTool, latestPlanRow, targetLabel, topLevelOf } from "./learn.ts";
+import { groupByBranch, targetLabel } from "./learn.ts";
 import { failure } from "./parts.ts";
-import { ask, draftUploading, inLobby, learn, LOBBY_ATTR, openWorkspace, subscribe, viewedSessionBusy } from "./state.ts";
+import { ask, draftUploading, inLobby, learn, openWorkspace, subscribe, viewedSessionBusy } from "./state.ts";
 import { enterCreatedWorkspace } from "./workspace.ts";
 import s from "./plan.module.css";
 
@@ -44,8 +44,9 @@ let action: Action = { kind: "idle" };
 let lastRevision: { sessionId: string; revision: number } | undefined;
 
 const watched = new WeakSet<HTMLElement>();
-let scanning = false;
 let queued = false;
+/** The Planner's plan_save tool (upstream passes MCP names raw). */
+const PLAN_TOOL_NAME = "mcp__plan__plan_save";
 
 // --- the card ---
 
@@ -160,87 +161,58 @@ function render(force = false) {
 	root.setAttribute("aria-label", `Course plan: ${plan.name}`);
 }
 
-// --- finding the plan_save rows ---
+// --- placing the card ---
 
-/** Whether every tool row inside the container is a plan_save row, so the container itself can be hidden. */
-function onlyPlanRows(container: HTMLElement, rows: ToolData[]): boolean {
-	const inside = rows.filter((d) => container.contains(d.row));
-	return inside.length > 0 && inside.every((d) => isPlanTool(d.name));
+/** The tool renderer: a completed plan_save call gets a slot the card is moved into; the other calls show nothing. */
+function renderPlanCall(call: ToolCallInfo): HTMLElement | undefined {
+	if (call.status !== "completed") return undefined;
+	// The slot is not in the log when returned: sync once it is. Upstream calls again only when the call changed, and
+	// a new slot then replaces the old one in place.
+	schedule();
+	return el("div", s.slot);
 }
 
-function watch(log: HTMLElement) {
-	if (watched.has(log)) return;
-	watched.add(log);
-	new MutationObserver((records) => {
-		if (!inLobby() && !root.isConnected) return;
-		// Our own card moving is not an event.
-		if (scanning || queued || records.every((r) => [...r.addedNodes, ...r.removedNodes].every((n) => n instanceof HTMLElement && (n === root || n.hasAttribute(LOBBY_ATTR))))) return;
-		queued = true;
-		requestAnimationFrame(() => {
-			queued = false;
-			scan();
-		});
-	}).observe(log, { childList: true, subtree: true });
+function schedule() {
+	if (queued) return;
+	queued = true;
+	requestAnimationFrame(() => {
+		queued = false;
+		sync();
+	});
 }
 
-/** Hides the plan_save rows, places the card after the latest completed one, and renders it. Idempotent. */
-export function scan() {
-	if (scanning || !root) return;
-	scanning = true;
-	try {
-		scanNow();
-	} finally {
-		scanning = false;
-	}
+/** Whether a mutation record only moved the card itself (which sync does, and must not answer). */
+function onlyRoot(r: MutationRecord): boolean {
+	for (const n of r.addedNodes) if (n !== root) return false;
+	for (const n of r.removedNodes) if (n !== root) return false;
+	return true;
 }
 
-function scanNow() {
-	for (const pane of Object.values(panes)) if (pane?.log) watch(pane.log);
-	if (!inLobby()) {
-		root.remove();
-		return;
-	}
+/** Shows the card only in a lobby chat with a plan, in the last plan_save slot of the primary log, else at its end. */
+function sync() {
+	const show = inLobby() && !!learn.plan?.plan;
 	render();
-	if (!learn.plan?.plan) {
+	const log = primaryPane()?.log;
+	if (!show || !log) {
 		root.remove();
 		return;
 	}
-	const rows: { data: ToolData; all: ToolData[]; top?: HTMLElement; log?: HTMLElement }[] = [];
-	for (const pane of Object.values(panes)) {
-		if (!pane) continue;
-		const all = [...pane.tools.values()];
-		for (const data of all) {
-			if (!isPlanTool(data.name)) continue;
-			let top: HTMLElement | undefined;
-			for (const turn of pane.turns.values()) {
-				if (!turn.box.contains(data.row)) continue;
-				top = topLevelOf<HTMLElement>(data.row, turn.box);
-				break;
-			}
-			// The learner never sees the Planner's plan_save calls, only the card.
-			data.row.dataset.metalearnPlan = "";
-			if (top && top !== data.row) {
-				if (onlyPlanRows(top, all)) top.dataset.metalearnPlan = "";
-				else delete top.dataset.metalearnPlan;
-			}
-			rows.push({ data, all, top, log: pane.log });
-		}
+	if (!watched.has(log)) {
+		watched.add(log);
+		new MutationObserver((records) => {
+			if (!records.every(onlyRoot)) schedule();
+		}).observe(log, { childList: true });
 	}
-	const latest = latestPlanRow(rows.map((r) => r.data));
-	const anchor = latest ? rows[latest.index]!.top : undefined;
-	if (anchor) {
-		if (anchor.nextElementSibling !== root) anchor.after(root);
-		return;
-	}
-	// No row to follow: the end of the primary log.
-	const log = primaryPane()?.log;
-	if (log && log.lastElementChild !== root) log.append(root);
+	const slot = Array.from(log.querySelectorAll<HTMLElement>(`.${s.slot}`)).at(-1);
+	if (slot) {
+		if (root.parentElement !== slot) slot.append(root);
+	} else if (log.lastElementChild !== root) log.append(root);
 }
 
 /** Builds the plan card and starts keeping it in the lobby's chat; call once at startup (after initState). */
 export function initPlan() {
 	root = el("section", s.card);
 	root.dataset.metalearnPlanCard = "";
-	subscribe(() => scan());
-	onState(() => scan());
+	setToolRenderer(PLAN_TOOL_NAME, renderPlanCall);
+	subscribe(sync);
 }

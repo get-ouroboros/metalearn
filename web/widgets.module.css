@@ -2,8 +2,6 @@
    fonts and radii are upstream's tokens (global.css), so the cards follow the light and dark themes. Verdicts are
    never colour alone: each carries an icon and a word. */
 
-/* The raw tool row (or the group holding only such rows) is replaced by the card. */
-[data-metalearn-widget] { display: none; }
 /* Closed book: the earlier conversation is hidden (widgets.ts sets the attribute), with a notice where it was. */
 [data-metalearn-closed-book-hidden] { display: none !important; }
 .closedNotice {

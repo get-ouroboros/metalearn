@@ -1,9 +1,6 @@
 /* The course plan card in the lobby chat (plan.ts). Colours, fonts and radii are upstream's tokens (global.css). */
 
-/* The Planner's raw plan_save rows (or the group holding only such rows) are replaced by the card. */
-[data-metalearn-plan] { display: none; }
-
-.card:empty { display: none; }
+.slot { display: contents; }
 .card {
 	box-sizing: border-box; width: 100%; max-width: 44rem; margin: 14px auto; padding: 16px 18px; border: 1px solid var(--line); border-radius: 14px;
 	background: var(--bg); display: flex; flex-direction: column; gap: 12px; min-width: 0;

@@ -4,7 +4,7 @@
 // summary of prose the tutor wrote before a tool call) is dropped like thinking: the tutor puts what the learner should
 // read in a widget's intro, and nothing checks that such prose holds no answer. The learn and plan tools' own calls (grading,
 // levels, notes, reading the workspace) are the tutor's bookkeeping, not part of the conversation, so they do not show
-// at all; the widget calls (and plan_save, the plan card's) stay only as the anchors the page puts their cards after (and hides).
+// at all; the widget calls (and plan_save, the plan card's) stay only as the completed calls the page's tool renderers replace with their cards.
 // Prose before a tool call is never shown. Within one API response the backend tells it apart itself (preToolText:
 // "narration", see tutor-backend.ts) and sends it as narration. Across responses it cannot: a response can end on text
 // and the tutor still call a tool in the same turn (askInWidgets' Stop hook sends it back to put a plain-chat question
@@ -53,10 +53,10 @@ const GENERIC: Record<string, string> = {
 function redactTool(e: ToolEvent): ToolEvent | undefined {
 	const learn = learnName(e.name);
 	const plan = planName(e.name);
-	// plan_save is an anchor like a widget call: the page finds the plan card by the marker in its output.
+	// plan_save is kept like a widget call: the page's tool renderer shows the plan card in place of the call.
 	if ((learn !== undefined && WIDGET_TOOLS.has(learn)) || plan === "plan_save") {
-		// Only the completed call gets through, as the (hidden) row the page puts the card after: it finds the widget by
-		// call id or by the marker in the output. Its input is the model's raw arguments, sent before validation, so a
+		// Only the completed call gets through, as the call a tool renderer replaces with the card: the page finds a
+		// widget by call id or by the marker in the output, and shows the one plan card in the latest plan_save's place. Its input is the model's raw arguments, sent before validation, so a
 		// malformed call can carry an answer key anywhere in it; the summary upstream made from it may be the key too. A
 		// started call would also show its name in the progress line, and a failed one has no card.
 		if (e.status !== "completed") return undefined;

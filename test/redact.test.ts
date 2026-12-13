@@ -244,7 +244,7 @@ test("redactHistory hides the harness's own messages saved before they were sent
 });
 
 
-test("the Planner's calls: plan_save stays as a hidden anchor once completed, plan_get and a failed plan_save are dropped", () => {
+test("the Planner's calls: plan_save stays, for the plan card to replace, once completed, plan_get and a failed plan_save are dropped", () => {
 	const input = { name: "x", subskills: [] };
 	expect(r(tool("mcp__plan__plan_save", { input, summary: "x" }))).toBeUndefined();
 	expect(r(tool("mcp__plan__plan_get", { status: "completed", output: "plan text" }))).toBeUndefined();

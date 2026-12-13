@@ -1,13 +1,16 @@
 // Inline chat widgets: the exam, question and exercise cards the tutor shows by calling the learn MCP tools. Each card
-// is rendered into the transcript right after the tool row that showed it, from the workspace snapshot's widget.
+// stands in the transcript for the tool call that showed it, and is rendered from the workspace snapshot's widget.
 //
-// How a card finds its place (this leans on upstream internals, see the notes in the report): upstream's transcript
-// keeps every tool row in `panes[role].tools` (tool call id -> ToolData: the row's <details>, the call's name, output),
-// and puts the rows into its turn boxes, folding consecutive calls of one tool into a "toolGroup" details and some
-// runs into a "toolSummary" details. After every session state (history is replayed before it, without notifying
-// observers), every live agent tool event and every snapshot, `scan` walks those tools, picks the widget ones, matches
-// each to a widget of the snapshot (by tool call id, else by the marker in the tool output), and puts one element per
-// tool call after the row's top-level container in its turn box, re-placing it when upstream regroups the rows.
+// How a card gets its place: a tool renderer (setToolRenderer in upstream's extend.ts) is registered for each widget
+// tool. Upstream calls it for every call of that tool by the main agent, live and while a history is replayed, and puts
+// the element it returns where the tool row would have been. The renderer returns one stable card per tool call id
+// (nothing for a failed call: the tutor retries it), matches it to a widget of the snapshot (by tool call id, else by
+// the marker in the tool output) and renders it. The snapshot changes without a tool event, so every store change
+// re-syncs the cards kept in `entries`; a card whose call is gone (the pane was cleared or rewound, another session
+// was opened) drops out of `entries` on the next sync.
+//
+// The one thing still done to the transcript's DOM is the closed-book test: while one is open the log's earlier
+// children are hidden, so the pane logs are observed for the log being re-rendered (see `applyClosedBook`).
 //
 // Everything the model wrote (prompts, choices, feedback) is markdown rendered by upstream's renderRich, which builds
 // elements and text nodes only; the learner's own text goes in with textContent. Nothing here uses innerHTML.
@@ -15,12 +18,11 @@
 import { confirmDialog } from "@get-ouroboros/ouroboros-web/src/confirm.ts";
 import { flash } from "@get-ouroboros/ouroboros-web/src/connection.ts";
 import { el, icon, spinner, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
-import { onConnection, onState } from "@get-ouroboros/ouroboros-web/src/extend.ts";
+import { onConnection, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
 import { panes } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import { storageKey } from "@get-ouroboros/ouroboros-web/src/store.ts";
-import type { ToolData } from "@get-ouroboros/ouroboros-web/src/transcript.ts";
-import { type Answers, DONT_KNOW, isClosedBook, openClosedBook, SUGGESTION_FORMATS, TERMINAL_TIMEOUT_MS, type ExamPurpose, type Grade, type QuestionSpec, type TerminalEntry, type Widget } from "../src/types.ts";
+import { type Answers, DONT_KNOW, isClosedBook, openClosedBook, SUGGESTION_FORMATS, TERMINAL_TIMEOUT_MS, type ExamPurpose, type Grade, type QuestionSpec, type TerminalEntry, type Widget, type WidgetKind } from "../src/types.ts";
 import {
 	answerKey,
 	answerProgress,
@@ -50,7 +52,6 @@ import {
 	matchWidget,
 	mergeEntries,
 	parseDraft,
-	planPlacement,
 	progressText,
 	pruneDraft,
 	scoreLine,
@@ -62,7 +63,6 @@ import {
 	VERDICT_LABEL,
 	widgetQuestions,
 	widgetSignature,
-	widgetToolKind,
 } from "./learn.ts";
 import { ask, currentSessionId, currentSnapshot, learn, subscribe } from "./state.ts";
 import s from "./widgets.module.css";
@@ -76,11 +76,10 @@ const DOWN_ICON = { d: "M8 3v10M4 9l4 4 4-4" };
 
 /** One card in the transcript, per widget tool call. */
 interface Entry {
-	key: string;
-	role: string;
 	toolId: string;
-	/** The tool's data when the card was made: a different one under the same id means the pane was cleared and refilled. */
-	data: ToolData;
+	kind: WidgetKind;
+	/** The tool call's result text, as of its last event. */
+	output?: string;
 	root: HTMLElement;
 	/** What the card was last rendered from, so an unchanged one is left alone. */
 	sig?: string;
@@ -486,7 +485,7 @@ function plainTextInput(q: QuestionSpec, label: string, values: Answers, onChang
 		onChange();
 		autosize(area);
 	});
-	// A restored draft or starter opens at its full height, once the card is on the page (scan places it synchronously).
+	// A restored draft or starter opens at its full height, once the card is on the page (upstream appends it as soon as the renderer returns).
 	if (shown) queueMicrotask(() => autosize(area));
 	if (isShort && onEnter) {
 		// A single question sends on Enter, like the chat composer: Shift+Enter or Option+Enter starts a new line. In an
@@ -1165,7 +1164,7 @@ function stampMarks(root: HTMLElement) {
 
 /** Renders the entry's card from the snapshot's widget (undefined: not arrived or gone). */
 function sync(entry: Entry, cause: "state" | "live", widget?: Widget, missing = false) {
-	const kind = widgetToolKind(entry.data.name) ?? "exam";
+	const kind = entry.kind;
 	let view = widget;
 	if (view && entry.sentAnswers && view.status === "open") view = { ...view, status: "submitted", answers: entry.sentAnswers };
 	// A terminal exercise's log arrives with every snapshot: merge it into the open card in place.
@@ -1209,14 +1208,6 @@ function sync(entry: Entry, cause: "state" | "live", widget?: Widget, missing = 
 	entry.quiet = true;
 }
 
-// --- scanning the transcript ---
-
-/** Whether every tool row inside the container is a widget tool's, so the container itself can be hidden. */
-function onlyWidgetRows(container: HTMLElement, rows: ToolData[]): boolean {
-	const inside = rows.filter((d) => container.contains(d.row));
-	return inside.length > 0 && inside.every((d) => widgetToolKind(d.name) !== undefined);
-}
-
 // --- closed book ---
 
 const HIDDEN = "data-metalearn-closed-book-hidden";
@@ -1256,24 +1247,31 @@ function applyClosedBook(log: HTMLElement, open: Widget | undefined, anchor: HTM
 }
 
 let scanning = false;
-/** Mounts, updates, re-places and removes the cards; idempotent, cheap when nothing changed. */
-export function scan(cause: "state" | "live" = "live") {
+/** Re-syncs the cards with the snapshot, drops those whose call is gone and applies the closed book; cheap when nothing changed. */
+export function scan() {
 	if (scanning) return;
 	scanning = true;
 	try {
-		scanNow(cause);
+		scanNow();
 	} finally {
 		scanning = false;
 	}
+}
+
+/** A log mutation made inside our own cards, or by our notice coming and going (upstream places the cards, which is an event). */
+function isOwnMutation(r: MutationRecord): boolean {
+	return (
+		(r.target instanceof Element ? r.target : r.target.parentElement)?.closest("[data-metalearn-widget-card]") != null ||
+		[...r.addedNodes, ...r.removedNodes].every((n) => n instanceof HTMLElement && n.hasAttribute(NOTICE))
+	);
 }
 
 /** Pane logs already watched. */
 const watched = new WeakSet<HTMLElement>();
 let queued = false;
 /**
- * Live tool events are not observable through extend.ts (upstream's `agent` events take the page's default path, and a
- * handler registered for that type would replace the transcript's rendering). So each pane log is watched for DOM
- * changes instead (a tool row appearing, finishing, being grouped), and a scan runs once per frame after them.
+ * The closed-book hiding works on the log's children, so each pane log is watched for them changing (a replayed
+ * history re-renders the log), and a scan runs once per frame after that.
  */
 function watch(log: HTMLElement) {
 	if (watched.has(log)) return;
@@ -1281,84 +1279,65 @@ function watch(log: HTMLElement) {
 	new MutationObserver((records) => {
 		// Outside a workspace with no cards to tidy (the lobby), a scan has nothing to do.
 		if (!learn.currentId && entries.size === 0) return;
-		// Our own cards moving or changing are not events.
-		if (scanning || queued || records.every((r) => [...r.addedNodes, ...r.removedNodes].every((n) => n instanceof HTMLElement && (n.hasAttribute("data-metalearn-widget-card") || n.hasAttribute(NOTICE))))) return;
+		// Our own cards changing, and our own notice coming and going, are not events.
+		if (scanning || queued || records.every(isOwnMutation)) return;
 		queued = true;
 		requestAnimationFrame(() => {
 			queued = false;
-			scan("live");
+			scan();
 		});
 	}).observe(log, { childList: true, subtree: true });
 }
 
-function scanNow(cause: "state" | "live") {
-	for (const pane of Object.values(panes)) if (pane?.log) watch(pane.log);
+/** The widget a card shows, and whether the snapshot has none for a call that finished (it is gone). */
+function widgetOf(entry: Entry, snapshot: ReturnType<typeof currentSnapshot>): { widget?: Widget; missing: boolean } {
+	const widget = snapshot ? matchWidget(snapshot.widgets, entry.toolId, entry.output) : undefined;
+	return { widget, missing: !widget && !!snapshot && entry.output !== undefined };
+}
+
+function scanNow() {
+	const logs = Object.values(panes).flatMap((pane) => (pane?.log ? [pane.log] : []));
+	for (const log of logs) watch(log);
 	const snapshot = currentSnapshot();
-	const wid = learn.currentId;
-	const seen = new Set<string>();
-	const closed = wid && snapshot ? openClosedBook(snapshot.widgets) : undefined;
+	const closed = learn.currentId && snapshot ? openClosedBook(snapshot.widgets) : undefined;
 	const anchors = new Map<HTMLElement, HTMLElement>();
-	const items: { key: string; container: HTMLElement; entry: Entry }[] = [];
-	if (wid) {
-		for (const [role, pane] of Object.entries(panes)) {
-			if (!pane) continue;
-			const rows = [...pane.tools.values()];
-			for (const [toolId, data] of pane.tools) {
-				if (!widgetToolKind(data.name)) continue;
-				const key = `${role}:${toolId}`;
-				let top: HTMLElement | undefined;
-				let turnBox: HTMLElement | undefined;
-				for (const turn of pane.turns.values()) {
-					if (!turn.box.contains(data.row)) continue;
-					turnBox = turn.box;
-					top = topLevelOf<HTMLElement>(data.row, turn.box);
-					break;
-				}
-				// The learner never sees the tutor's widget calls, only their cards; a failed call has no card (the tutor
-				// retries it).
-				data.row.dataset.metalearnWidget = "";
-				if (top && top !== data.row) {
-					if (onlyWidgetRows(top, rows)) top.dataset.metalearnWidget = "";
-					else delete top.dataset.metalearnWidget;
-				}
-				if (data.failed || !top) continue;
-				let entry = entries.get(key);
-				if (entry && (entry.data !== data || !entry.root.isConnected)) {
-					entry.root.remove();
-					entries.delete(key);
-					entry = undefined;
-				}
-				if (!entry) {
-					const root = el("section", s.card);
-					root.dataset.metalearnWidgetCard = "";
-					entry = { key, role, toolId, data, root, quiet: cause === "state", focused: false, sending: false };
-					entries.set(key, entry);
-				}
-				seen.add(key);
-				const widget = snapshot ? matchWidget(snapshot.widgets, toolId, data.output) : undefined;
-				sync(entry, cause, widget, !widget && !!snapshot && data.output !== undefined);
-				if (closed && widget?.id === closed.id && pane.log && turnBox) {
-					const child = topLevelOf<HTMLElement>(turnBox, pane.log);
-					if (child) anchors.set(pane.log, child);
-				}
-				items.push({ key, container: top, entry });
-			}
+	for (const [key, entry] of entries) {
+		// Its call is gone: the pane was cleared, rewound or switched to another session.
+		if (!entry.root.isConnected) {
+			entries.delete(key);
+			continue;
+		}
+		const { widget, missing } = widgetOf(entry, snapshot);
+		sync(entry, "live", widget, missing);
+		if (closed && widget?.id === closed.id) {
+			const log = logs.find((l) => l.contains(entry.root));
+			const child = log && topLevelOf<HTMLElement>(entry.root, log);
+			if (log && child) anchors.set(log, child);
 		}
 	}
-	// Cards whose tool call is gone (the pane was cleared) or failed.
-	for (const [key, entry] of entries) {
-		if (seen.has(key)) continue;
-		entry.root.remove();
-		entries.delete(key);
-	}
-	// Place each card after its container (and the earlier cards of the same container).
-	for (const { key, container, after } of planPlacement(items.map((i) => ({ key: i.key, container: i.container })))) {
-		const root = entries.get(key)!.root;
-		const anchor = after ? entries.get(after)!.root : container;
-		if (anchor.nextElementSibling !== root) anchor.after(root);
-	}
-	for (const pane of Object.values(panes)) if (pane?.log) applyClosedBook(pane.log, closed, anchors.get(pane.log));
+	for (const log of logs) applyClosedBook(log, closed, anchors.get(log));
 	updateBadge(snapshot?.widgets.filter((w) => w.status === "open").length ?? 0);
+}
+
+/** The tool renderer of the widget tools: the call's card (the same element on every event), nothing for a failed call. */
+function renderCall(kind: WidgetKind, call: ToolCallInfo): HTMLElement | undefined {
+	const key = `${call.role}:${call.id}`;
+	let entry = entries.get(key);
+	// The tutor retries a failed call, so it has no card.
+	if (call.status === "failed") {
+		entries.delete(key);
+		return undefined;
+	}
+	if (!entry) {
+		const root = el("section", s.card);
+		root.dataset.metalearnWidgetCard = "";
+		entry = { kind, toolId: call.id, root, quiet: call.replay, focused: false, sending: false };
+		entries.set(key, entry);
+	}
+	entry.output = call.output;
+	const { widget, missing } = widgetOf(entry, currentSnapshot());
+	sync(entry, call.replay ? "state" : "live", widget, missing);
+	return entry.root;
 }
 
 let badge: (n: number) => void = () => {};
@@ -1402,12 +1381,12 @@ function onSubmitShortcut(e: KeyboardEvent) {
 
 /** Registers the observers; call once at startup (after initState). */
 export function initWidgets() {
+	for (const kind of ["exam", "question", "exercise"] as const) setToolRenderer(`mcp__learn__show_${kind}`, (call) => renderCall(kind, call));
 	document.addEventListener("keydown", onSubmitShortcut);
 	subscribe(() => {
-		scan("live");
+		scan();
 		for (const entry of entries.values()) lock(entry);
 	});
-	onState(() => scan("state"));
 	onConnection(() => {
 		for (const entry of entries.values()) lock(entry);
 	});

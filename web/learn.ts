@@ -1,6 +1,6 @@
 // Pure logic of the page, kept free of the DOM and of upstream's page modules so `bun test` can exercise it: matching
-// a session's cwd to a workspace, answer encoding and drafts, scoring, the mapping from tool calls to widgets and the
-// placement of a widget element in the transcript, finding the plan_save row of a course plan, and the formatting of the skill map and the reference list.
+// a session's cwd to a workspace, answer encoding and drafts, scoring, the mapping from tool calls to widgets, the
+// closed-book hiding, and the formatting of the skill map and the reference list.
 
 import { choiceLetter, decodeMatch, decodeMulti, decodeOrder, decodeParts, encodeMatch, encodeMulti, encodeOrder, encodeParts, partLabel } from "../src/answers.ts";
 import {
@@ -13,7 +13,6 @@ import {
 	MAX_REFERENCE_BYTES,
 	MAX_REFERENCES,
 	type Level,
-	PLAN_MARKER_RE,
 	type Misconception,
 	type Phase,
 	type QuestionSpec,
@@ -24,7 +23,6 @@ import {
 	type Verdict,
 	WIDGET_MARKER_RE,
 	type Widget,
-	type WidgetKind,
 	type WorkspaceSnapshot,
 	type WorkspaceSummary,
 	isPlacementExam,
@@ -223,12 +221,6 @@ export const VERDICT_LABEL: Record<Verdict, string> = { correct: "Correct", part
 
 // --- finding a widget from a tool call ---
 
-/** Which widget tool a tool row's name stands for: the raw `mcp__learn__show_exam` or a prettified form ("show exam"). */
-export function widgetToolKind(name: string): WidgetKind | undefined {
-	const m = /show[_ ](exam|question|exercise)\s*\)?\s*$/i.exec(name.trim());
-	return m ? (m[1]!.toLowerCase() as WidgetKind) : undefined;
-}
-
 /** The widget a tool call showed: by tool call id, else by the marker in the tool's output. */
 export function matchWidget(widgets: readonly Widget[], toolUseId: string, output?: string): Widget | undefined {
 	const byId = widgets.find((w) => w.toolUseId === toolUseId);
@@ -239,24 +231,6 @@ export function matchWidget(widgets: readonly Widget[], toolUseId: string, outpu
 	return widgets.find((w) => w.id === id);
 }
 
-/** Whether a tool row's name stands for the Planner's `plan_save`: the raw `mcp__plan__plan_save` or a prettified form ("plan save"). */
-export const isPlanTool = (name: string) => /plan[_ ]save\s*\)?\s*$/i.test(name.trim());
-
-/**
- * The plan_save call whose card the page shows: among the completed calls (not failed, output carrying the plan marker)
- * the highest revision, the later row for equal ones. `rows` are in call order. Returns its index in `rows`.
- */
-export function latestPlanRow(rows: readonly { output?: string; failed: boolean }[]): { index: number; revision: number } | undefined {
-	let best: { index: number; revision: number } | undefined;
-	rows.forEach((row, index) => {
-		const m = row.failed || !row.output ? null : PLAN_MARKER_RE.exec(row.output);
-		if (!m) return;
-		const revision = Number(m[1]);
-		if (!best || revision >= best.revision) best = { index, revision };
-	});
-	return best;
-}
-
 /** "Independent (4/5)". */
 export const targetLabel = (target: TargetLevel) => (target === 5 ? "Full mastery (5/5)" : "Independent (4/5)");
 
@@ -265,19 +239,6 @@ export function topLevelOf<N extends { parentElement: N | null }>(node: N, bound
 	let top = node;
 	while (top.parentElement && top.parentElement !== boundary) top = top.parentElement;
 	return top.parentElement === boundary ? top : undefined;
-}
-
-/**
- * Where each widget element goes: right after its tool row's top-level container, and after the earlier widgets of the
- * same container so they keep call order. `after` is the key of the widget to follow, or undefined to follow the container.
- */
-export function planPlacement<C>(items: readonly { key: string; container: C }[]): { key: string; container: C; after?: string }[] {
-	const last = new Map<C, string>();
-	return items.map(({ key, container }) => {
-		const after = last.get(container);
-		last.set(container, key);
-		return { key, container, after };
-	});
 }
 
 /** The widgets still to answer. */
