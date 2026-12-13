@@ -23,11 +23,10 @@
 
 import type { Role } from "@get-ouroboros/ouroboros-protocol";
 import { el, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
-import { setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/src/extend.ts";
+import { setPaneFoot, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
 import { primaryPane } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import type { CoursePlan, LearnServerMessage } from "../src/types.ts";
-import { claimFoot, releaseFoot } from "./foot.ts";
 import { groupByBranch, targetLabel } from "./learn.ts";
 import { failure } from "./parts.ts";
 import { ask, draftUploading, inLobby, learn, openWorkspace, subscribe, viewedSessionBusy } from "./state.ts";
@@ -45,7 +44,6 @@ let action: Action = { kind: "idle" };
 /** The session and revision of the card last rendered, to clear an error when a new revision arrives. */
 let lastRevision: { sessionId: string; revision: number } | undefined;
 
-const watched = new WeakSet<HTMLElement>();
 let queued = false;
 /** The Planner's plan_save tool (upstream passes MCP names raw). */
 const PLAN_TOOL_NAME = "mcp__plan__plan_save";
@@ -174,6 +172,12 @@ function renderPlanCall(call: ToolCallInfo): HTMLElement | undefined {
 	return el("div", s.slot);
 }
 
+/** A call's element was dropped: the card may have gone with it. A replay may render the call again, so wait a frame then. */
+function slotRemoved(call: ToolCallInfo) {
+	if (call.replay) schedule();
+	else sync();
+}
+
 function schedule() {
 	if (queued) return;
 	queued = true;
@@ -187,9 +191,10 @@ function schedule() {
 let footRole: Role | undefined;
 
 function setFoot(role: Role | undefined) {
-	if (footRole && footRole !== role) releaseFoot(footRole, root);
+	if (footRole === role) return;
+	if (footRole) setPaneFoot(footRole, undefined);
 	footRole = role;
-	if (role) claimFoot(role, root);
+	if (role) setPaneFoot(role, root);
 }
 
 /**
@@ -205,15 +210,7 @@ function sync() {
 		root.remove();
 		return;
 	}
-	const log = pane.log;
-	if (!watched.has(log)) {
-		watched.add(log);
-		// Upstream has no callback for a slot removed by a rewind or clear, which takes the card with it.
-		new MutationObserver(() => {
-			if (!root.isConnected) schedule();
-		}).observe(log, { childList: true });
-	}
-	const slot = Array.from(log.querySelectorAll<HTMLElement>(`.${s.slot}`)).at(-1);
+	const slot = Array.from(pane.log.querySelectorAll<HTMLElement>(`.${s.slot}`)).at(-1);
 	if (slot) {
 		setFoot(undefined);
 		if (root.parentElement !== slot) slot.append(root);
@@ -224,6 +221,6 @@ function sync() {
 export function initPlan() {
 	root = el("section", s.card);
 	root.dataset.metalearnPlanCard = "";
-	setToolRenderer(PLAN_TOOL_NAME, renderPlanCall);
+	setToolRenderer(PLAN_TOOL_NAME, renderPlanCall, { removed: slotRemoved });
 	subscribe(sync);
 }
