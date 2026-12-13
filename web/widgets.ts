@@ -900,7 +900,7 @@ function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () =>
 	const vmNote = root.appendChild(el("p", s.note));
 	vmNote.setAttribute("role", "status");
 	vmNote.hidden = true;
-	const panel = root.appendChild(el("div", s.term));
+	const panel = root.appendChild(el("div", `${s.term} ${s.termVm}`));
 	const hint = el("div", `${s.termHint} ${s.termScreen}`, "The terminal opens when the VM is ready.");
 	const exited = root.appendChild(el("div", s.termExited));
 	exited.hidden = true;
