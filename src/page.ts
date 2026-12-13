@@ -56,6 +56,10 @@ export interface LearnPageOptions {
 	 *  (`learn.log`, `learn.vmSetup`), and serves the VM's image and package mirror under /ext/learn/ (the host also
 	 *  needs `vmPageCsp` as startServer's contentSecurityPolicy). Default false. */
 	vm?: boolean;
+	/** Whether `principal` (undefined in single-user use) may author courses; default: everyone may. For one who may not,
+	 *  `learn.createFromPlan`, `learn.addDraftFile` and `learn.removeDraftFile` are refused, and the page is told
+	 *  (`canAuthor: false` in learn.workspaces) to hide the plan card's controls. */
+	canAuthor?: (principal: string | undefined) => boolean;
 }
 
 export interface LearnPage {
@@ -226,7 +230,12 @@ const snapshotMessage = (snapshot: WorkspaceSnapshot): LearnServerMessage => ({ 
 export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPage {
 	const onError = opts.onError ?? ((e: Error) => console.error(`metalearn: ${e.message}`));
 	// The page compares a session's cwd with `root` to tell the lobby, so it is the principal's own root.
-	const workspacesMessage = (principal?: string): LearnServerMessage => ({ type: "learn.workspaces", workspaces: store.listWorkspaces(principal), root: store.rootOf(principal) });
+	const mayAuthor = (principal?: string) => opts.canAuthor?.(principal) ?? true;
+	const workspacesMessage = (principal?: string): LearnServerMessage => ({ type: "learn.workspaces", workspaces: store.listWorkspaces(principal), root: store.rootOf(principal), ...(!mayAuthor(principal) && { canAuthor: false }) });
+	/** Refuses a request to author a course, for a principal who may not. */
+	const authoring = (principal?: string) => {
+		if (!mayAuthor(principal)) throw new Error("You can't create courses here; courses are given to you and appear in your workspace list.");
+	};
 
 	/** A workspace the principal owns; another user's is reported exactly like an unknown id. */
 	const owned = (id: string, principal?: string) => {
@@ -308,6 +317,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					return true;
 				}
 				case "learn.addDraftFile": {
+					authoring(ctx.principal);
 					const id = lobbySession(msg, ctx.principal);
 					const name = fileName(msg);
 					const data = decodeBase64(msg.data);
@@ -317,12 +327,14 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					return true;
 				}
 				case "learn.removeDraftFile": {
+					authoring(ctx.principal);
 					const id = lobbySession(msg, ctx.principal);
 					store.removeDraftFile(id, fileName(msg), ctx.principal);
 					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
 					return true;
 				}
 				case "learn.createFromPlan": {
+					authoring(ctx.principal);
 					const id = lobbySession(msg, ctx.principal);
 					const ws = store.createFromPlan(id);
 					ctx.reply({ type: "learn.opened", workspaceId: ws.id, sessionId: opts.openWorkspace(ws.id, ctx.principal).sessionId } satisfies LearnServerMessage);

@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, sep } from "node:path";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeBackend, type ClaudeBackendOptions, type Effort, FEEDBACK_LIST_NOTE, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, parseModelSpec } from "@get-ouroboros/ouroboros-server";
 import { TASK_WAIT_MS } from "./defaults.ts";
-import { FEEDBACK_NOTE, lobbySidePrompt, plannerPrompt, SIDE_APPEND, tutorPrompt } from "./prompts.ts";
+import { FEEDBACK_NOTE, lobbyLearnerPrompt, lobbySidePrompt, plannerPrompt, SIDE_APPEND, tutorPrompt } from "./prompts.ts";
 import { askInWidgets } from "./question-guard.ts";
 import { createLearnServer, createPlanServer, LEARN_SERVER, learnTool, PLAN_SERVER, PLAN_TOOLS, planTool, SIDE_TOOLS, TUTOR_TOOLS } from "./tools.ts";
 import { type LearnStoreApi, SCRATCH_DIR } from "./types.ts";
@@ -24,11 +24,12 @@ export const PLANNER_BUILTIN_TOOLS = ["Read", "Grep", "Glob"];
 /** Options every query() of the harness shares (a fresh object per call). The workspace holds the learner's
  *  uploads, which are untrusted data, so nothing in it may configure the agent, and the user's own unrelated
  *  integrations stay out of reach. */
-function isolation() {
+function isolation(userSettings = true) {
 	return {
 		// User settings only (sign-in helpers, permission rules, the user's own hooks): "project" and "local" would load
-		// the workspace's .claude/ settings, hooks, agents, skills and CLAUDE.md files.
-		settingSources: ["user"],
+		// the workspace's .claude/ settings, hooks, agents, skills and CLAUDE.md files. None when the host turned user
+		// settings off (a shared host's account settings and skills must not reach its users' tutors).
+		settingSources: userSettings ? ["user"] : [],
 		// Only the servers passed in mcpServers: no .mcp.json from the workspace, no user or plugin MCP servers.
 		strictMcpConfig: true,
 		settings: {
@@ -65,7 +66,19 @@ export interface TutorBackendConfig {
 	/** A model (`claude:<id>` or a bare id) and effort that win over the session's own at every real (non-idle) query,
 	 *  read each time so a change applies from the next turn. For a host whose admins choose them. */
 	forced?: () => { model?: string; effort?: Effort } | undefined;
+	/** Whether a tool call that needs approval may be put to the learner on the page; default true. False: no permission
+	 *  prompt is ever shown, and such a call is denied with a message to the agent (turns and side chats). */
+	permissionPrompts?: boolean;
+	/** Whether the claude CLI's user settings (and the skills in them) load; default true. False: none do
+	 *  (`settingSources: []`), for turns and idle queries alike. */
+	userSettings?: boolean;
+	/** Whether the session's owner may author courses, read at each query; default: yes. When it returns false the lobby
+	 *  chat gets no plan tools and no draft reading (lobbyLearnerPrompt). */
+	canAuthor?: () => boolean;
 }
+
+/** What the agent is told when a tool call is denied because permission prompts are off. */
+export const NO_PERMISSION_PROMPTS = "Tool calls that need approval are not allowed here.";
 
 export type CodeMode = "sandbox" | "open" | "off";
 
@@ -118,10 +131,14 @@ export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnl
  *  is a coding agent's read-only investigation prompt, and readOnly already leaves setResearch off, so the page never
  *  offers /research. */
 export function tutorBackendOptions(opts: TutorBackendOptions): ClaudeBackendOptions {
-	const { store, sessionId, workspaceId, code, vm, owner, env, forced, outstandingQuestions: _questions, suggestSessions: _suggest, research: _research, ...upstream } = opts;
-	const config: TutorBackendConfig = { store, sessionId, workspaceId, code, vm, owner };
+	const { store, sessionId, workspaceId, code, vm, owner, env, forced, permissionPrompts, userSettings, canAuthor, outstandingQuestions: _questions, suggestSessions: _suggest, research: _research, ...upstream } = opts;
+	const config: TutorBackendConfig = { store, sessionId, workspaceId, code, vm, owner, userSettings, canAuthor };
+	const prompts = permissionPrompts !== false;
 	return {
 		...upstream,
+		// Upstream's canUseTool asks askPermission for what its permission mode escalates; resolving false means no prompt
+		// reaches the page. `configure` below words the denial.
+		...(!prompts && { askPermission: async () => false }),
 		readOnly: true,
 		reviewers: false,
 		readOnlyBash: false,
@@ -129,7 +146,24 @@ export function tutorBackendOptions(opts: TutorBackendOptions): ClaudeBackendOpt
 		taskNote: false,
 		taskWaitMs: TASK_WAIT_MS,
 		preToolText: "narration",
-		configure: (options, { idle, side }) => hostOptions(idle ? { ...options, ...isolation() } : tutorOptions(config, options, side), idle, env, forced),
+		configure: (options, { idle, side }) => {
+			const out = hostOptions(idle ? { ...options, ...isolation(userSettings) } : tutorOptions(config, options, side), idle, env, forced);
+			return prompts ? out : denyPrompts(out);
+		},
+	};
+}
+
+/** Options whose canUseTool says why a denied call was denied. Upstream's canUseTool allows what yolo, its own tools and
+ *  the permission mode allow, and otherwise asks askPermission (always false when prompts are off): a deny is that. */
+function denyPrompts(options: Options): Options {
+	const upstream = options.canUseTool;
+	if (!upstream) return options;
+	return {
+		...options,
+		canUseTool: async (name, input, opts) => {
+			const r = await upstream(name, input, opts);
+			return r?.behavior === "deny" ? { ...r, message: NO_PERMISSION_PROMPTS } : r;
+		},
 	};
 }
 
@@ -288,7 +322,7 @@ export function sandboxFor(dir: string, scratch: string, blocked: string[] = [])
  *  A session without a workspace (the lobby) gets the Planner: the `plan` tools (plan_get, plan_save), Read, Grep and Glob
  *  limited by rule to the chat's draft files, no shell, no edits. Its /btw side chat has no tools at all. */
 export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean): Options {
-	const iso = isolation();
+	const iso = isolation(o.userSettings);
 	const upPre = up.hooks?.PreToolUse ?? [];
 	const feedback = !side && FEEDBACK_SERVER in (up.mcpServers ?? {});
 	const listFeedback = feedback && upPre.some((m) => m.matcher === FEEDBACK_LIST_TOOL);
@@ -300,10 +334,13 @@ export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean):
 	// Upstream's hooks stay as given (options spreads them); metalearn's are appended below.
 
 	if (!workspace) {
-		if (side || !o.sessionId) {
-			// A lobby side chat (or one without a session id): nothing to read, nothing to call.
+		const author = o.canAuthor?.() ?? true;
+		if (side || !o.sessionId || !author) {
+			// A lobby side chat (or one without a session id, or the chat of a user who may not author courses): nothing to
+			// read, nothing to call.
 			options.tools = [];
-			options.systemPrompt = { type: "preset", preset: "claude_code", append: side ? lobbySidePrompt() : withFeedback(lobbySidePrompt()), ...(side && { snapshot: false }) };
+			const chat = author ? lobbySidePrompt() : lobbyLearnerPrompt();
+			options.systemPrompt = { type: "preset", preset: "claude_code", append: side ? chat : withFeedback(chat), ...(side && { snapshot: false }) };
 			options.settings = { ...iso.settings, permissions: { allow: [] } };
 			return options;
 		}

@@ -236,6 +236,11 @@ Every change the learner asks for means a new \`plan_save\` with the full plan, 
 Do not quiz or teach here. If they ask for a lesson, say it starts once the course is created. If \`plan_get\` shows the plan was already created, tell them it lives in its workspace, and offer to plan another course in a new chat. Keep your replies short.`;
 }
 
+/** The lobby chat of a user who may not author courses: no tools, and no planning; their courses are given to them. */
+export function lobbyLearnerPrompt(): string {
+	return "You are in metalearn, a Socratic learning harness, in its lobby: a chat outside any learning workspace. In this lobby the learner can't plan a course: courses are given to them and appear in their workspace list, where they open one to start learning. You have no tools here and cannot teach, quiz or look at files; answer briefly what metalearn is and how this works, and if they ask for a lesson or a new course, say it starts in a course from their workspace list, and that they can't plan one here. Keep it to a few sentences.";
+}
+
 /** The lobby's /btw side chat: no tools. */
 export function lobbySidePrompt(): string {
 	return "You are in metalearn, a Socratic learning harness, in its lobby: a chat outside any learning workspace, where the learner plans a new course with the Planner and then creates it from the plan card. You have no tools here and cannot teach, quiz or look at files; answer briefly what metalearn is and how this works, and if they ask for a lesson, say it starts once a course is created. Keep it to a few sentences.";

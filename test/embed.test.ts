@@ -240,3 +240,46 @@ test("userDir chooses where a user's files go", async () => {
 		a.close();
 	}
 });
+
+// --- options for a host with many users ---
+
+const addWs = (d: any) => ({ ...d, "connect-src": [...(d["connect-src"] ?? ["'self'"]), "wss://gateway.example"] });
+
+test("contentSecurityPolicy and pageHeaders: the host's functions run after the VM's, or alone without it", async () => {
+	const seenCsp: string[] = [];
+	const withVm = await start({
+		contentSecurityPolicy: (d) => (seenCsp.push(String(d["worker-src"])), addWs(d)),
+		pageHeaders: (x) => ({ ...x, "x-host": x["Cross-Origin-Opener-Policy"] ?? "none" }),
+	});
+	const c = await csp(withVm.m);
+	expect(c).toContain("wss://gateway.example");
+	expect(c).toContain("'wasm-unsafe-eval'");
+	expect(seenCsp[0]).toContain("blob:");
+	const h = await headers(withVm.m);
+	expect(h.get("x-host")).toBe("same-origin");
+	expect(h.get("cross-origin-embedder-policy")).toBe("credentialless");
+	const noVm = await start({ vm: false, contentSecurityPolicy: addWs, pageHeaders: (x) => ({ ...x, "x-host": "yes" }) });
+	expect(await csp(noVm.m)).toContain("wss://gateway.example");
+	expect(await csp(noVm.m)).not.toContain("'wasm-unsafe-eval'");
+	const nh = await headers(noVm.m);
+	expect(nh.get("x-host")).toBe("yes");
+	expect(nh.get("cross-origin-opener-policy")).toBeNull();
+});
+
+test("permissionPrompts, userSettings and canAuthor reach the tutor's backend options", async () => {
+	const made: FakeTutor[] = [];
+	const { m } = await start({ permissionPrompts: false, userSettings: false, canAuthor: (o) => o === "x", createTutor: (o) => (made.push(new FakeTutor(o)), made.at(-1)!) });
+	expect(m.sessions.all()).toHaveLength(1);
+	const o = made[0]!.opts;
+	expect(o.permissionPrompts).toBe(false);
+	expect(o.userSettings).toBe(false);
+	expect(o.canAuthor!()).toBe(false);
+	const defaults = made.length;
+	await start({ createTutor: (x) => (made.push(new FakeTutor(x)), made.at(-1)!) });
+	expect(made[defaults]!.opts.permissionPrompts).toBeUndefined();
+});
+
+test("permissionPrompts: false rejects yolo", async () => {
+	await expect(start({ permissionPrompts: false, yolo: true })).rejects.toThrow(/permissionPrompts/);
+	await start({ permissionPrompts: true, yolo: true });
+});

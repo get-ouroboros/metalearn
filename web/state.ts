@@ -12,6 +12,8 @@ export const learn = {
 	workspaces: [] as WorkspaceSummary[],
 	/** The workspaces root, from the last learn.workspaces. */
 	root: undefined as string | undefined,
+	/** Whether this user may author courses, from the last learn.workspaces (absent there: true). */
+	canAuthor: true,
 	snapshots: new Map<string, WorkspaceSnapshot>(),
 	/** The viewed session's working directory, once the first state arrived. */
 	cwd: undefined as string | undefined,
@@ -148,6 +150,7 @@ export function initState() {
 	onServerMessage<LearnServerMessage & { type: "learn.workspaces" }>("learn.workspaces", (m) => {
 		learn.workspaces = m.workspaces;
 		learn.root = m.root;
+		learn.canAuthor = m.canAuthor !== false;
 		learn.listed = true;
 		// A workspace that is gone loses its snapshot.
 		for (const id of learn.snapshots.keys()) if (!m.workspaces.some((w) => w.id === id)) learn.snapshots.delete(id);

@@ -627,7 +627,7 @@ export type LearnClientMessage =
 /** Server -> client. */
 export type LearnServerMessage =
 	/** Every workspace, most recently updated first; sent on connect and after any change. */
-	| { type: "learn.workspaces"; id?: string; workspaces: WorkspaceSummary[]; root: string }
+	| { type: "learn.workspaces"; id?: string; workspaces: WorkspaceSummary[]; root: string; /** False when the host does not let this user author courses (LearnPageOptions.canAuthor): the page hides the plan card's attachments and create button. Absent: true. */ canAuthor?: boolean }
 	/** One workspace in full; sent on learn.get (as the reply) and to every client after a change to it. */
 	| { type: "learn.workspace"; id?: string; snapshot: WorkspaceSnapshot }
 	/** Reply to learn.createFromPlan / learn.open: the session to switch to. */

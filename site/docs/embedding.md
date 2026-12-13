@@ -38,13 +38,13 @@ await ml.stop();
 | `token` | Access token for the page and the WebSocket |
 | `model`, `effort` | Tutor model and effort, as for the [CLI](./cli) |
 | `code` | `"sandbox"`, `"open"` or `"off"`: how the tutor runs code (`--no-sandbox` is `"open"`, `--no-run-code` is `"off"`) |
-| `yolo` | Skip permission prompts |
+| `yolo` | Skip permission prompts. Throws with `permissionPrompts: false` |
 | `terminal` | Allow terminal exercises; default on unless `code` is `"off"` |
 | `vm` | Allow terminal exercises that run in a Linux VM in the learner's browser; default `true`, and always off with `code: "off"` (see [Running code](./running-code)) |
 | `webDir` | The built page to serve; default the package's prebuilt `web/dist` |
 | `onWarning` | Called with warnings instead of printing them |
-| `env`, `tutor`, `createTutor` | Host hooks; see [Host hooks](#host-hooks) |
-| `authenticate`, `userDir` | Serve many users from one process; see [Many users in one process](#many-users-in-one-process) |
+| `env`, `tutor`, `createTutor`, `permissionPrompts`, `userSettings`, `contentSecurityPolicy`, `pageHeaders` | Host hooks; see [Host hooks](#host-hooks) |
+| `authenticate`, `userDir`, `canAuthor` | Serve many users from one process; see [Many users in one process](#many-users-in-one-process) |
 
 It returns `{ url, host, port, token, store, sessions, open, publish, stop() }`. `store` is the SQLite store and `sessions` the session manager. `open(workspaceId, userId?)` and `publish(msg, userId?)` are for [many users](#many-users-in-one-process).
 
@@ -59,6 +59,9 @@ For an app that meters or governs the tutor. `owner` is the user a session belon
 | `env` | Extra environment for every query of the tutor and its side chats, idle ones (the model list) included, e.g. `{ ANTHROPIC_BASE_URL: "http://127.0.0.1:9000" }`. It is merged over `process.env`, which the Agent SDK would otherwise replace. A function `(owner) => env` is asked at each query. |
 | `tutor` | `(owner) => ({ model, effort })`, read at every real query. What it returns wins over the session's own model and effort, including a chat saved earlier with another model, and the page shows it for new and resumed sessions. `model` is `claude:<id>` or a bare id. A change applies from the next turn; a chat that is already open keeps showing the old pick until it is reopened. |
 | `createTutor` | Makes the tutor's backends (and its side chats') from the options metalearn built. `createTutorBackend` and `tutorBackendOptions`, from `@get-ouroboros/metalearn/tutor-backend`, let you wrap its `configure` or change the backend. |
+| `permissionPrompts` | Default `true`. With `false`, no tool permission prompt ever reaches the page: a tool call of the tutor, its side chats or the lobby Planner that would need approval is denied, and the agent is told "Tool calls that need approval are not allowed here.". `yolo: true` with it throws, and a saved session's own `/yolo` is not restored. A `/yolo` typed in the page is upstream's: block its `setYolo` message in your gateway. |
+| `userSettings` | Default `true`. With `false` the tutor loads no Claude Code user settings or skills (`settingSources: []`), idle queries included. |
+| `contentSecurityPolicy`, `pageHeaders` | Upstream's `startServer` options, applied after metalearn's own: your function gets the directives (or headers) as left by the VM's changes, or as they are without the VM, and returns the ones to send. Use them, for example, to add your gateway's WebSocket origin to `connect-src`. |
 
 ```ts
 import { ClaudeBackend } from "@get-ouroboros/ouroboros-server";
@@ -85,6 +88,8 @@ Pass `authenticate: (req) => userId | undefined` (upstream's option: undefined a
 - `userDir: (userId) => dir` chooses where each user's `settings.json` and `feedback.jsonl` live; the default is `<home>/users/<id as a folder name>`. The wake lock stays shared.
 - The handle's `open(workspaceId, userId?)` opens (or reuses) a workspace's session for its owner, and throws "There is no workspace" for someone else's. `publish(msg, userId?)` sends a message to one user's clients, or to all without `userId`.
 - A host builds courses and reads progress through `store` with owners: `store.savePlan(sessionId, plan, userId)` then `store.createFromPlan(sessionId)` makes a workspace owned by `userId`, and `store.listWorkspaces(userId)` lists theirs. Store changes are published to the owner only; data without an owner (made before `authenticate` was used) is shown to nobody.
+
+- `canAuthor: (userId) => boolean` says who may author courses; default everyone. For a user who may not, the page hides the plan card's attachments and create button, refuses `learn.createFromPlan`, `learn.addDraftFile` and `learn.removeDraftFile`, and the lobby chat gets no plan tools and no file reading (it says courses are given to them and appear in their workspace list). Courses you build through `store` are unaffected. Choosing a user's model and effort is `tutor`'s job, above.
 
 ## Copy a course between workspaces
 

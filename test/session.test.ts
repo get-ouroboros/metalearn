@@ -323,6 +323,28 @@ test("/yolo is saved with the session, reaches its tutor, and comes back on resu
 	}
 });
 
+test("with permissionPrompts: false a saved /yolo session resumes with yolo off, on the session and its tutor", async () => {
+	const first = setup();
+	const ws = first.store.createWorkspace({ name: "A" });
+	const { sessionId } = openWorkspace(first.deps, first.sessions, ws.id);
+	const s1 = first.sessions.get(sessionId).session;
+	await s1.chat(TUTOR, "teach me");
+	s1.setYolo(true);
+	first.deps.stores.flushHistory();
+	expect(loadSaved(sessionId, first.deps.sessionsDir, [TUTOR]).yolo).toBe(true);
+
+	for (const reopen of [(d: SessionDeps, m: ReturnType<typeof createSessionManager>) => openWorkspace(d, m, ws.id), (d: SessionDeps, m: ReturnType<typeof createSessionManager>) => resumeSession(d, m, sessionId)]) {
+		const tutors: FakeTutor[] = [];
+		const deps: SessionDeps = { ...first.deps, permissionPrompts: false, stores: new SessionStores(), createTutor: (o) => (tutors.push(new FakeTutor(o)), tutors.at(-1)!) };
+		const sessions = createSessionManager(deps);
+		closers.push(() => sessions.closeAll());
+		reopen(deps, sessions);
+		expect(sessions.get(sessionId).session.snapshot().yolo).toBe(false);
+		expect(tutors[0]!.opts.yolo).toBe(false);
+		sessions.closeAll();
+	}
+});
+
 test("resumeSession: a session from an unknown folder is refused", async () => {
 	const first = setup();
 	const s = first.sessions.add("x1");

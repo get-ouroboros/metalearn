@@ -36,6 +36,11 @@ export * from "./types.ts";
 /** The built page (`bun run build`) inside this package. */
 const defaultWebDir = join(import.meta.dir, "..", "web", "dist");
 
+/** `a` then `b`, each applied to what the one before returned; undefined when neither is given. */
+function composed<T, A extends unknown[]>(a: ((x: T, ...rest: A) => T) | undefined, b: ((x: T, ...rest: A) => T) | undefined): ((x: T, ...rest: A) => T) | undefined {
+	return a && b ? (x, ...rest) => b(a(x, ...rest), ...rest) : (a ?? b);
+}
+
 export interface MetalearnOptions {
 	/** Where the workspaces, saved sessions, settings and feedback live. Default: $METALEARN_HOME, else ~/.metalearn
 	 *  (upstream's appHome). When given, everything goes under it (sessions/, settings.json, feedback.jsonl) and the
@@ -53,8 +58,29 @@ export interface MetalearnOptions {
 	effort?: Effort;
 	/** The tutor's code running: "sandbox" (default), "open" (no OS sandbox) or "off". */
 	code?: CodeMode;
-	/** Skip the tutor's permission prompts. */
+	/** Skip the tutor's permission prompts. Throws with `permissionPrompts: false`, which says no call is ever approved. */
 	yolo?: boolean;
+	/** Whether a tool call of the tutor, its side chats or the lobby Planner that needs approval may be put to the learner
+	 *  on the page. Default true. False: no permission prompt ever reaches the page; such a call is denied, and the agent
+	 *  is told "Tool calls that need approval are not allowed here.". Combined with `yolo` it throws, and a saved session's
+	 *  own /yolo is not restored. (A /yolo typed in the page is upstream's: a host blocks it, e.g. setYolo in its gateway.) */
+	permissionPrompts?: boolean;
+	/** Whether the claude CLI's user settings and the skills in them load for the tutor, idle queries included. Default
+	 *  true. False: none do (`settingSources: []`), so a shared host's own account settings never reach its users. */
+	userSettings?: boolean;
+	/** Whether `owner` (the principal from `authenticate`; undefined in single-user use) may author courses. Default:
+	 *  everyone may. For one who may not: the page refuses learn.createFromPlan, learn.addDraftFile and
+	 *  learn.removeDraftFile, hides the plan card's attachments and create button, and the lobby chat gets no plan tools
+	 *  and no file reading (it tells them courses are given to them and appear in their workspace list). Courses made
+	 *  through `store` by the host are unaffected. Choosing the model and effort per owner is `tutor`'s. */
+	canAuthor?: (owner: string | undefined) => boolean;
+	/** Adjusts the page's Content-Security-Policy directives, after metalearn's own (the VM's, when it is on): given the
+	 *  directives so far, returns the ones to send, e.g. to add a gateway's WebSocket origin to connect-src. Default:
+	 *  metalearn's. */
+	contentSecurityPolicy?: ServerOptions["contentSecurityPolicy"];
+	/** Adjusts the page's response headers, after metalearn's own (the VM's cross-origin isolation, when it is on): given
+	 *  the headers so far, returns the ones to send. Default: metalearn's. */
+	pageHeaders?: ServerOptions["pageHeaders"];
 	/** The learner's shells for terminal exercises. Default: code !== "off". */
 	terminal?: boolean;
 	/** Lets the tutor set terminal exercises that run in an Alpine Linux VM in the learner's browser (`environment: "vm"`).
@@ -108,6 +134,7 @@ export interface Metalearn {
  *  `authenticate` no session is opened at start: each user's first connection opens their own the same way. */
 export async function startMetalearn(options: MetalearnOptions = {}): Promise<Metalearn> {
 	const warn = options.onWarning ?? ((m: string) => console.warn(m));
+	if (options.permissionPrompts === false && options.yolo) throw new Error("yolo: can't be combined with permissionPrompts: false; yolo approves every tool call, which that option exists to prevent");
 	const code = options.code ?? "sandbox";
 	let spec = DEFAULTS.tutor.model;
 	if (options.model !== undefined) {
@@ -158,6 +185,9 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			store,
 			tutor: { spec: `claude:${spec}`, effort: options.effort ?? DEFAULTS.tutor.effort },
 			yolo: options.yolo ?? false,
+			permissionPrompts: options.permissionPrompts,
+			userSettings: options.userSettings,
+			canAuthor: options.canAuthor,
 			code,
 			vm,
 			sessionsDir: paths.sessionsDir,
@@ -170,6 +200,9 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			env: options.env,
 			forceTutor: options.tutor,
 		};
+		// metalearn's own policy and headers (the VM's), then the host's.
+		const csp = composed(vm ? vmPageCsp : undefined, options.contentSecurityPolicy);
+		const headers = composed<Record<string, string>, [file: string]>(vm ? vmPageHeaders : undefined, options.pageHeaders);
 		const manager = (sessions = createSessionManager(deps));
 		manager.subscribe(() => wakeLock.setBusy(manager.busy));
 		// A user's first session: their newest workspace's, else a new chat in their own lobby.
@@ -179,7 +212,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			else manager.create(undefined, principal);
 		};
 		if (!authenticate) openFirst();
-		const page = learnPage(store, { sessions: manager, terminal, vm, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), multiUser: !!authenticate, onError: (e) => warn(e.message) });
+		const page = learnPage(store, { sessions: manager, terminal, vm, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), multiUser: !!authenticate, canAuthor: options.canAuthor, onError: (e) => warn(e.message) });
 		const s = (server = startServer({
 			sessions: manager,
 			port: options.port ?? 0,
@@ -192,7 +225,8 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			webDir: options.webDir ?? defaultWebDir,
 			appName: APP_NAME,
 			extensions: [page.extension],
-			...(vm && { contentSecurityPolicy: vmPageCsp, pageHeaders: vmPageHeaders }),
+			...(csp && { contentSecurityPolicy: csp }),
+			...(headers && { pageHeaders: headers }),
 			onConnect: page.onConnect,
 			onMessage: page.onMessage,
 		}));

@@ -449,7 +449,7 @@ test("run: a widget submitted while the command ran is rejected, not logged", as
 
 // --- several users ---
 
-function multiSetup(multiUser = true) {
+function multiSetup(multiUser = true, canAuthor?: (p: string | undefined) => boolean) {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-page-multi-")));
 	dirs.push(base);
 	const store = new LearnStore(join(base, "home"));
@@ -461,7 +461,7 @@ function multiSetup(multiUser = true) {
 		all: (principal?: string) => [...live].filter(([, s]) => principal === undefined || s.owner === principal).map(([id, s]) => ({ id, owner: s.owner, session: session(id, s.cwd) })),
 	};
 	const opened: [string, string | undefined][] = [];
-	const page = learnPage(store, { sessions, openWorkspace: (id, p) => (opened.push([id, p]), { sessionId: `session-${id}` }), multiUser, onError: () => {} });
+	const page = learnPage(store, { sessions, openWorkspace: (id, p) => (opened.push([id, p]), { sessionId: `session-${id}` }), multiUser, canAuthor, onError: () => {} });
 	const replies: any[] = [];
 	const as = (principal: string | undefined) => (msg: Record<string, unknown>) => page.onMessage(msg as never, { reply: (m) => void replies.push(m), principal });
 	const alice = store.createWorkspace({ name: "Alice course", owner: "alice" });
@@ -749,4 +749,37 @@ test("the learn extension serves /ext/learn/vm/ only with vm on", async () => {
 	const off = handlers(false);
 	expect(off.name).toBe("learn");
 	expect(off.onRequest).toBeUndefined();
+});
+
+test("canAuthor: a user who may not author courses is refused the authoring messages and told so", () => {
+	const { as, replies, store, page } = multiSetup(true, (p) => p === "alice");
+	// bob may not: every authoring request is refused with a sentence, nothing is stored
+	for (const msg of [
+		{ type: "learn.createFromPlan", sessionId: "lb" },
+		{ type: "learn.addDraftFile", sessionId: "lb", name: "a.md", data: Buffer.from("x").toString("base64") },
+		{ type: "learn.removeDraftFile", sessionId: "lb", name: "a.md" },
+	])
+		expect(refused(as("bob"), msg)).toContain("can't create courses");
+	expect(store.planSnapshot("lb").files).toEqual([]);
+	// alice may: the same messages get past the check (and fail only for lack of a plan)
+	expect(refused(as("alice"), { type: "learn.createFromPlan", sessionId: "la" })).toContain("no plan");
+	// the page is told: canAuthor false for bob, absent for alice
+	as("bob")({ type: "learn.list" });
+	as("alice")({ type: "learn.list" });
+	expect(replies[0].canAuthor).toBe(false);
+	expect(replies[1].canAuthor).toBeUndefined();
+	const sent: any[] = [];
+	page.onConnect((m) => sent.push(m), { sessionId: "lb", session: { cwd: store.rootOf("bob") }, principal: "bob" });
+	expect(sent[0]).toMatchObject({ type: "learn.workspaces", canAuthor: false });
+	// other messages still work for bob
+	as("bob")({ type: "learn.get", workspaceId: multiBob(store) });
+});
+
+const multiBob = (store: LearnStore) => store.listWorkspaces("bob")[0]!.id;
+
+test("without canAuthor everyone may author", () => {
+	const { as, replies } = multiSetup();
+	as("bob")({ type: "learn.list" });
+	expect(replies[0].canAuthor).toBeUndefined();
+	expect(refused(as("bob"), { type: "learn.createFromPlan", sessionId: "lb" })).toContain("no plan");
 });

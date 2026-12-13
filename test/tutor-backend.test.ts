@@ -5,8 +5,8 @@ import { join } from "node:path";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeBackend, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, FEEDBACK_TOOL, SUGGEST_TOOL } from "@get-ouroboros/ouroboros-server";
 import { LearnStore } from "../src/db.ts";
-import { FEEDBACK_NOTE, lobbySidePrompt, plannerPrompt, SIDE_APPEND } from "../src/prompts.ts";
-import { createTutorBackend, linkHosts, SANDBOX_DENY_READ, scratchDir, tutorBackendOptions, tutorOptions } from "../src/tutor-backend.ts";
+import { FEEDBACK_NOTE, lobbyLearnerPrompt, lobbySidePrompt, plannerPrompt, SIDE_APPEND } from "../src/prompts.ts";
+import { createTutorBackend, linkHosts, NO_PERMISSION_PROMPTS, SANDBOX_DENY_READ, scratchDir, tutorBackendOptions, tutorOptions } from "../src/tutor-backend.ts";
 import { LEARN_SERVER, learnTool, PLAN_SERVER, PLAN_TOOLS, planTool, SIDE_TOOLS, TUTOR_TOOLS } from "../src/tools.ts";
 
 const dirs: string[] = [];
@@ -452,4 +452,65 @@ test("configure: without env or forced, nothing changes", () => {
 	const out = opts.configure!({ cwd: dir, model: "own", effort: "high" }, { idle: false, side: false });
 	expect(out).toMatchObject({ model: "own", effort: "high" });
 	expect(out.env).toBeUndefined();
+});
+
+// --- host options ---
+
+const base = (store: LearnStore, extra: object = {}) => ({ role: "tutor", cwd: store.workspacesRoot, model: "m", store, ...extra }) as never;
+
+test("userSettings: false leaves settingSources empty for turns, side chats and idle queries", () => {
+	const { store, ws, dir } = setup();
+	const opts = tutorBackendOptions(base(store, { workspaceId: ws.id, userSettings: false }));
+	expect(opts.configure!({ cwd: dir }, { idle: true, side: false }).settingSources).toEqual([]);
+	expect(opts.configure!(upstream(scratchDir(dir)), { idle: false, side: false }).settingSources).toEqual([]);
+	expect(opts.configure!(upstream(scratchDir(dir)), { idle: false, side: true }).settingSources).toEqual([]);
+	const lobby = tutorBackendOptions(base(store, { sessionId: "l1", userSettings: false }));
+	expect(lobby.configure!(upstream(store.workspacesRoot), { idle: false, side: false }).settingSources).toEqual([]);
+	const on = tutorBackendOptions(base(store, { workspaceId: ws.id }));
+	expect(on.configure!({ cwd: dir }, { idle: true, side: false }).settingSources).toEqual(["user"]);
+});
+
+test("permissionPrompts: false makes askPermission resolve false and canUseTool deny with a clear message", async () => {
+	const { store, ws, dir } = setup();
+	const on = tutorBackendOptions(base(store, { workspaceId: ws.id, askPermission: async () => true }));
+	expect(await on.askPermission!({} as never)).toBe(true);
+	for (const side of [false, true]) {
+		const ask: string[] = [];
+		const opts = tutorBackendOptions(base(store, { workspaceId: ws.id, permissionPrompts: false, askPermission: async () => (ask.push("asked"), true) }));
+		expect(await opts.askPermission!({} as never)).toBe(false);
+		expect(ask).toEqual([]);
+		// upstream's canUseTool, as the claude backend builds it: asks askPermission, denies on false
+		const up = { ...upstream(scratchDir(dir)), canUseTool: async (name: string, input: Record<string, unknown>) => ((await opts.askPermission!({} as never)) ? { behavior: "allow" as const, updatedInput: input } : { behavior: "deny" as const, message: "The user denied this tool call." }) };
+		const out = opts.configure!(up, { idle: false, side });
+		const r = await out.canUseTool!("Bash", { command: "ls" }, {} as never);
+		expect(r).toEqual({ behavior: "deny", message: NO_PERMISSION_PROMPTS });
+		expect(NO_PERMISSION_PROMPTS).toContain("not allowed");
+	}
+	// what upstream allows itself (yolo, its own tools) stays allowed
+	const opts = tutorBackendOptions(base(store, { workspaceId: ws.id, permissionPrompts: false }));
+	const allowed = opts.configure!({ ...upstream(scratchDir(dir)), canUseTool: async (_n: string, input: Record<string, unknown>) => ({ behavior: "allow" as const, updatedInput: input }) }, { idle: false, side: false });
+	expect((await allowed.canUseTool!("x", {}, {} as never))?.behavior).toBe("allow");
+	// the lobby Planner too
+	const lobby = tutorBackendOptions(base(store, { sessionId: "l1", permissionPrompts: false }));
+	expect(await lobby.askPermission!({} as never)).toBe(false);
+});
+
+test("canAuthor false: the lobby gets no tools, no plan server and no draft reading, and the learner prompt", () => {
+	const { store } = setup();
+	let author = false;
+	const o = tutorOptions({ store, sessionId: "lobby-1", canAuthor: () => author }, upstream(store.workspacesRoot), false);
+	expect(o.tools).toEqual([]);
+	expect(Object.keys(o.mcpServers ?? {})).toEqual([FEEDBACK_SERVER]);
+	expect(PLAN_SERVER in (o.mcpServers ?? {})).toBe(false);
+	expect(allow(o)).toEqual([]);
+	expect(JSON.stringify(o.hooks)).not.toContain("Read|Grep|Glob");
+	expect(prompt(o)).toContain(lobbyLearnerPrompt());
+	expect(prompt(o)).toContain(FEEDBACK_NOTE);
+	expect(prompt(o)).not.toContain(plannerPrompt());
+	// read at each query: once allowed, the Planner is back
+	author = true;
+	expect(tutorOptions({ store, sessionId: "lobby-1", canAuthor: () => author }, upstream(store.workspacesRoot), false).tools).toEqual(["Read", "Grep", "Glob"]);
+	// a workspace is unaffected
+	const w = store.createWorkspace({ name: "x" });
+	expect(tutorOptions({ store, workspaceId: w.id, sessionId: "s", canAuthor: () => false }, upstream(scratchDir(store.dirOf(w.id))), false).tools).toContain("WebFetch");
 });

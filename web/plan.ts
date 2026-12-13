@@ -190,7 +190,7 @@ function onlyRoot(r: MutationRecord): boolean {
 
 /** Shows the card only in a lobby chat with a plan, in the last plan_save slot of the primary log, else at its end. */
 function sync() {
-	const show = inLobby() && !!learn.plan?.plan;
+	const show = inLobby() && learn.canAuthor && !!learn.plan?.plan;
 	render();
 	const log = primaryPane()?.log;
 	if (!show || !log) {

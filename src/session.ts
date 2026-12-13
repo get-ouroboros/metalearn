@@ -37,6 +37,13 @@ export interface SessionDeps {
 	store: LearnStoreApi;
 	tutor: TutorConfig;
 	yolo: boolean;
+	/** Whether tool calls that need approval may be put to the learner; default true. False: none is ever shown, such a
+	 *  call is denied, and a saved session's own /yolo is not restored. */
+	permissionPrompts?: boolean;
+	/** Whether the claude CLI's user settings and skills load for the tutor; default true. */
+	userSettings?: boolean;
+	/** Whether `owner` (undefined in single-user use) may author courses, asked at each query; default: everyone may. */
+	canAuthor?: (owner: string | undefined) => boolean;
 	/** Whether the tutor runs code (default "sandbox"). */
 	code?: CodeMode;
 	/** Whether terminal exercises may run in the learner's browser VM (default false). */
@@ -150,7 +157,11 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 	const listFeedback: TutorBackendOptions["listFeedback"] = feedback && (() => feedback.list());
 	const { env, forceTutor } = deps;
 	// Asked at each query, so the owner's current values apply from the next one.
-	const host: Pick<TutorBackendOptions, "env" | "forced"> = {
+	const { permissionPrompts, userSettings, canAuthor } = deps;
+	const host: Pick<TutorBackendOptions, "env" | "forced" | "permissionPrompts" | "userSettings" | "canAuthor"> = {
+		...(permissionPrompts !== undefined && { permissionPrompts }),
+		...(userSettings !== undefined && { userSettings }),
+		...(canAuthor && { canAuthor: () => canAuthor(owner) }),
 		...(env && { env: typeof env === "function" ? () => env(owner) : env }),
 		...(forceTutor && { forced: () => forceTutor(owner) }),
 	};
@@ -190,7 +201,7 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 	cwd ??= deps.store.rootOf(owner);
 	const role = tutorRole(deps.tutor, resume?.role, deps.forceTutor?.(owner));
 	// --yolo for every session, or a resumed session's own /yolo.
-	const yolo = deps.yolo || !!resume?.yolo;
+	const yolo = deps.permissionPrompts === false ? false : deps.yolo || !!resume?.yolo;
 	const store = new SessionStore({ id, cwd, yolo, roles: { [TUTOR]: { spec: role.spec, effort: role.effort, sessionId: resume?.sessionId, costUsd: resume?.costUsd } } }, deps.sessionsDir);
 	const session = new Session({
 		create: backendFactory(deps, id, cwd, store, resume, owner),

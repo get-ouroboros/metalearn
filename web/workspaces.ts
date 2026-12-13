@@ -101,6 +101,12 @@ function buildAttachments(): HTMLElement {
 	return box;
 }
 
+const PLAN_TITLE = "Plan a new course";
+const PLAN_INTRO = "Tell the Planner below what you want to learn and why. It drafts a course plan you can reshape in the chat, then you create the course from it.";
+const LEARNER_TITLE = "Welcome";
+const LEARNER_INTRO = "Courses are given to you and appear in your workspaces below. Open one to start learning, or ask here what metalearn is.";
+let title: HTMLElement;
+let intro: HTMLElement;
 let box: HTMLElement;
 let error: HTMLElement;
 let status: HTMLElement;
@@ -108,11 +114,18 @@ let fileList: HTMLUListElement;
 let shownFiles = "";
 let shownSession: string | undefined;
 
+/** The card's title and intro: planning for an author, a welcome for a user who can't author courses. */
+function renderIntro() {
+	title.textContent = learn.canAuthor ? PLAN_TITLE : LEARNER_TITLE;
+	intro.textContent = learn.canAuthor ? PLAN_INTRO : LEARNER_INTRO;
+	card.setAttribute("aria-label", learn.canAuthor ? "Plan a new course" : "Your workspaces");
+}
+
 /** Lists the plan snapshot's draft files; the drop zone and the remove buttons go once the course is created. */
 function renderFiles() {
 	const snap = learn.plan;
 	const created = !!snap?.plan?.workspaceId;
-	const sig = JSON.stringify([snap?.sessionId, snap?.files, created]);
+	const sig = JSON.stringify([snap?.sessionId, snap?.files, created, learn.canAuthor]);
 	if (sig === shownFiles) return;
 	if (created || snap?.sessionId !== shownSession) {
 		error.textContent = "";
@@ -120,7 +133,7 @@ function renderFiles() {
 	}
 	shownSession = snap?.sessionId;
 	shownFiles = sig;
-	box.hidden = created;
+	box.hidden = created || !learn.canAuthor;
 	fileList.replaceChildren(
 		...(snap?.files ?? []).map((file) => {
 			const li = el("li", s.attachment);
@@ -158,8 +171,8 @@ function place() {
 export function initWorkspaces() {
 	card = el("section", s.lobby);
 	card.setAttribute("aria-label", "Plan a new course");
-	card.append(el("h2", s.lobbyTitle, "Plan a new course"));
-	card.append(el("p", s.text, "Tell the Planner below what you want to learn and why. It drafts a course plan you can reshape in the chat, then you create the course from it."));
+	title = card.appendChild(el("h2", s.lobbyTitle, PLAN_TITLE));
+	intro = card.appendChild(el("p", s.text, PLAN_INTRO));
 	card.append(buildAttachments());
 	section = card.appendChild(el("div", s.lobbyList));
 	section.hidden = true;
@@ -167,6 +180,7 @@ export function initWorkspaces() {
 	list = section.appendChild(el("ul", s.list));
 	subscribe(() => {
 		renderList();
+		renderIntro();
 		renderFiles();
 		place();
 	});
