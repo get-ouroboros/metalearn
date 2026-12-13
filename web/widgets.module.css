@@ -2,8 +2,9 @@
    fonts and radii are upstream's tokens (global.css), so the cards follow the light and dark themes. Verdicts are
    never colour alone: each carries an icon and a word. */
 
-/* Closed book: the earlier conversation is hidden (widgets.ts sets the attribute), with a notice where it was. */
-[data-metalearn-closed-book-hidden] { display: none !important; }
+/* Closed book: the earlier conversation is hidden (widgets.ts sets a pane cutoff), with a notice where it was. */
+/* Stopgap (widgets.ts): an open test with no card in this log hides the whole transcript but the notice. */
+[data-metalearn-closed-book-all] > :not([data-metalearn-closed-notice]) { display: none !important; }
 .closedNotice {
 	display: flex; align-items: center; gap: 8px; max-width: 46rem; margin-block: 14px; padding: 9px 14px; border-radius: 10px;
 	background: var(--sunken); color: var(--text-soft); font-size: 13px; line-height: 1.5;

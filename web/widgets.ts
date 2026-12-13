@@ -9,8 +9,7 @@
 // re-syncs the cards kept in `entries`; a card whose call is gone (the pane was cleared or rewound, another session
 // was opened) drops out of `entries` on the next sync.
 //
-// The one thing still done to the transcript's DOM is the closed-book test: while one is open the log's earlier
-// children are hidden, so the pane logs are observed for the log being re-rendered (see `applyClosedBook`).
+// The closed-book test hides the transcript before its card with upstream's setPaneCutoff (see `applyClosedBook`).
 //
 // Everything the model wrote (prompts, choices, feedback) is markdown rendered by upstream's renderRich, which builds
 // elements and text nodes only; the learner's own text goes in with textContent. Nothing here uses innerHTML.
@@ -18,9 +17,11 @@
 import { confirmDialog } from "@get-ouroboros/ouroboros-web/src/confirm.ts";
 import { flash } from "@get-ouroboros/ouroboros-web/src/connection.ts";
 import { el, icon, spinner, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
-import { onConnection, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/src/extend.ts";
-import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
+import type { Role } from "@get-ouroboros/ouroboros-protocol";
+import { onConnection, setPaneCutoff, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import { panes } from "@get-ouroboros/ouroboros-web/src/panes.ts";
+import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
+import { claimFoot, releaseFoot } from "./foot.ts";
 import { storageKey } from "@get-ouroboros/ouroboros-web/src/store.ts";
 import { type Answers, DONT_KNOW, isClosedBook, MAX_TERMINAL_OUTPUT, openClosedBook, SUGGESTION_FORMATS, TERMINAL_TIMEOUT_MS, terminalEnvironment, VM_SCRIPT_TIMEOUT_MS, vmNodeAddress, type ExamPurpose, type ExercisePayload, type Grade, type QuestionSpec, type TerminalEntry, type VmScriptResult, type Widget, type WidgetKind } from "../src/types.ts";
 import {
@@ -32,7 +33,6 @@ import {
 	choiceLetter,
 	commandProblem,
 	cwdLabel,
-	closedBookHideCount,
 	closedBookNotice,
 	decodeMatch,
 	decodeMulti,
@@ -59,7 +59,6 @@ import {
 	stripAnsi,
 	submitShortcut,
 	terminalReady,
-	topLevelOf,
 	VERDICT_LABEL,
 	widgetQuestions,
 	widgetSignature,
@@ -79,6 +78,7 @@ const DOWN_ICON = { d: "M8 3v10M4 9l4 4 4-4" };
 
 /** One card in the transcript, per widget tool call. */
 interface Entry {
+	role: Role;
 	toolId: string;
 	kind: WidgetKind;
 	/** The tool call's result text, as of its last event. */
@@ -1554,40 +1554,72 @@ function sync(entry: Entry, cause: "state" | "live", widget?: Widget, missing = 
 
 // --- closed book ---
 
-const HIDDEN = "data-metalearn-closed-book-hidden";
-const NOTICE = "data-metalearn-closed-book-notice";
-const notices = new WeakMap<HTMLElement, HTMLElement>();
+/** The cutoff set now and its key (role, call and kind), so an unchanged one is not set again (setting rebuilds the placeholder). */
+let cutoff: { role: Role; key: string } | undefined;
+
+function closedPlaceholder(kind: Widget["payload"]["kind"]): HTMLElement {
+	const notice = el("div", s.closedNotice);
+	notice.setAttribute("role", "status");
+	notice.append(icon(LOCK_ICON), el("span", undefined, closedBookNotice(kind, true)));
+	return notice;
+}
+
+// STOPGAP: upstream's cutoff needs a tool call id in the log, so an open test whose card is not in the log (in another
+// chat of the workspace, or in this one after a rewind or clear removed it, or before its tool row arrives) cannot be
+// hidden with it. Until upstream has a cutoff that hides everything (see HANDOFF.md), each pane's stable log gets an
+// attribute that CSS hides its children by, and a notice as the pane's foot. No observer: it is CSS.
+const HIDE_ALL = "data-metalearn-closed-book-all";
+const HIDE_ALL_NOTICE = "data-metalearn-closed-notice";
+/** The panes carrying the attribute and the notice (per role: a foot belongs to one role). */
+const hiddenAll = new Map<Role, { log: HTMLElement; notice: HTMLElement }>();
+
+function unhide(role: Role, e: { log: HTMLElement; notice: HTMLElement }) {
+	e.log.removeAttribute(HIDE_ALL);
+	releaseFoot(role, e.notice);
+	hiddenAll.delete(role);
+}
+
+/** Hides every pane's whole transcript behind a notice while `open` (fails closed); `here`: the test is this chat's. */
+function hideAll(open: Widget | undefined, here: boolean) {
+	for (const [role, e] of hiddenAll) if (!open || panes[role]?.log !== e.log) unhide(role, e);
+	if (!open) return;
+	const text = closedBookNotice(open.payload.kind, here);
+	for (const pane of Object.values(panes)) {
+		if (!pane?.log) continue;
+		let e = hiddenAll.get(pane.role);
+		if (!e) {
+			const notice = el("div", s.closedNotice);
+			notice.setAttribute(HIDE_ALL_NOTICE, "");
+			notice.setAttribute("role", "status");
+			notice.append(icon(LOCK_ICON), el("span"));
+			hiddenAll.set(pane.role, (e = { log: pane.log, notice }));
+		}
+		const span = e.notice.lastElementChild as HTMLElement;
+		if (span.textContent !== text) span.textContent = text;
+		e.log.setAttribute(HIDE_ALL, "");
+		// Taken back if another module's foot replaced it.
+		claimFoot(pane.role, e.notice);
+	}
+}
 
 /**
- * While a closed-book test is open, hides the log's children before the one holding the test's card (all of them when
- * the card is not in this log), and shows one notice where they were. Attribute-based, so it undoes cleanly; run on
- * every scan, since a replayed history re-renders the log. `anchor` is the child holding the card, if it is in `log`.
+ * While a closed-book test is open, hides the transcript before its card (upstream's setPaneCutoff, which reapplies
+ * itself after every replay, rewind and session switch) with a notice where it was. The card's own tool call is the
+ * cutoff, so it applies to the role whose transcript holds the card. Cleared when no test is open. While the open test
+ * has no card here (another chat's, or this chat's after a rewind or clear, or not placed yet) the whole transcript is
+ * hidden instead (`hideAll`).
  */
-function applyClosedBook(log: HTMLElement, open: Widget | undefined, anchor: HTMLElement | undefined) {
-	const kids = [...log.children].filter((c): c is HTMLElement => c instanceof HTMLElement && !c.hasAttribute(NOTICE));
-	const hidden = open ? closedBookHideCount(kids.length, anchor ? kids.indexOf(anchor) : undefined) : 0;
-	kids.forEach((k, i) => k.toggleAttribute(HIDDEN, i < hidden));
-	let notice = notices.get(log);
-	if (!open) {
-		notice?.remove();
-		notices.delete(log);
-		return;
-	}
-	if (!notice) {
-		notice = el("div", s.closedNotice);
-		notice.setAttribute(NOTICE, "");
-		notice.setAttribute("role", "status");
-		notice.append(icon(LOCK_ICON), el("span"));
-		notices.set(log, notice);
-	}
-	// This chat is the test's when its card is here, or (before the card's tool row arrives) when the widget was shown here.
-	const here = !!anchor || (open.sessionId !== undefined && open.sessionId === currentSessionId());
-	const text = closedBookNotice(open.payload.kind, here);
-	const span = notice.lastElementChild as HTMLElement;
-	if (span.textContent !== text) span.textContent = text;
-	// Right before the first visible child, else at the end.
-	const first = kids[hidden];
-	if (first ? notice.nextElementSibling !== first : log.lastElementChild !== notice) log.insertBefore(notice, first ?? null);
+function applyClosedBook(open: Widget | undefined, snapshot: ReturnType<typeof currentSnapshot>) {
+	const hit = open ? [...entries.values()].find((e) => widgetOf(e, snapshot).widget?.id === open.id) : undefined;
+	hideAll(hit ? undefined : open, !!open && open.sessionId !== undefined && open.sessionId === currentSessionId());
+	const key = hit && open ? `${hit.role}:${hit.toolId}:${open.payload.kind}` : undefined;
+	if (key === cutoff?.key) return;
+	if (cutoff) setPaneCutoff(cutoff.role, undefined);
+	cutoff = undefined;
+	if (!hit || !open || !key) return;
+	const kind = open.payload.kind;
+	cutoff = { role: hit.role, key };
+	setPaneCutoff(hit.role, { before: hit.toolId, placeholder: () => closedPlaceholder(kind) });
 }
 
 let scanning = false;
@@ -1602,37 +1634,6 @@ export function scan() {
 	}
 }
 
-/** A log mutation made inside our own cards, or by our notice coming and going (upstream places the cards, which is an event). */
-function isOwnMutation(r: MutationRecord): boolean {
-	return (
-		(r.target instanceof Element ? r.target : r.target.parentElement)?.closest("[data-metalearn-widget-card]") != null ||
-		[...r.addedNodes, ...r.removedNodes].every((n) => n instanceof HTMLElement && n.hasAttribute(NOTICE))
-	);
-}
-
-/** Pane logs already watched. */
-const watched = new WeakSet<HTMLElement>();
-let queued = false;
-/**
- * The closed-book hiding works on the log's children, so each pane log is watched for them changing (a replayed
- * history re-renders the log), and a scan runs once per frame after that.
- */
-function watch(log: HTMLElement) {
-	if (watched.has(log)) return;
-	watched.add(log);
-	new MutationObserver((records) => {
-		// Outside a workspace with no cards to tidy (the lobby), a scan has nothing to do.
-		if (!learn.currentId && entries.size === 0) return;
-		// Our own cards changing, and our own notice coming and going, are not events.
-		if (scanning || queued || records.every(isOwnMutation)) return;
-		queued = true;
-		requestAnimationFrame(() => {
-			queued = false;
-			scan();
-		});
-	}).observe(log, { childList: true, subtree: true });
-}
-
 /** The widget a card shows, and whether the snapshot has none for a call that finished (it is gone). */
 function widgetOf(entry: Entry, snapshot: ReturnType<typeof currentSnapshot>): { widget?: Widget; missing: boolean } {
 	const widget = snapshot ? matchWidget(snapshot.widgets, entry.toolId, entry.output) : undefined;
@@ -1640,11 +1641,8 @@ function widgetOf(entry: Entry, snapshot: ReturnType<typeof currentSnapshot>): {
 }
 
 function scanNow() {
-	const logs = Object.values(panes).flatMap((pane) => (pane?.log ? [pane.log] : []));
-	for (const log of logs) watch(log);
 	const snapshot = currentSnapshot();
 	const closed = learn.currentId && snapshot ? openClosedBook(snapshot.widgets) : undefined;
-	const anchors = new Map<HTMLElement, HTMLElement>();
 	for (const [key, entry] of entries) {
 		// Its call is gone: the pane was cleared, rewound or switched to another session.
 		if (!entry.root.isConnected) {
@@ -1653,13 +1651,8 @@ function scanNow() {
 		}
 		const { widget, missing } = widgetOf(entry, snapshot);
 		sync(entry, "live", widget, missing);
-		if (closed && widget?.id === closed.id) {
-			const log = logs.find((l) => l.contains(entry.root));
-			const child = log && topLevelOf<HTMLElement>(entry.root, log);
-			if (log && child) anchors.set(log, child);
-		}
 	}
-	for (const log of logs) applyClosedBook(log, closed, anchors.get(log));
+	applyClosedBook(closed, snapshot);
 	if (snapshot) reapVms(snapshot.widgets);
 	updateBadge(snapshot?.widgets.filter((w) => w.status === "open").length ?? 0);
 }
@@ -1676,12 +1669,15 @@ function renderCall(kind: WidgetKind, call: ToolCallInfo): HTMLElement | undefin
 	if (!entry) {
 		const root = el("section", s.card);
 		root.dataset.metalearnWidgetCard = "";
-		entry = { kind, toolId: call.id, root, quiet: call.replay, focused: false, sending: false };
+		entry = { kind, role: call.role, toolId: call.id, root, quiet: call.replay, focused: false, sending: false };
 		entries.set(key, entry);
 	}
 	entry.output = call.output;
 	const { widget, missing } = widgetOf(entry, currentSnapshot());
 	sync(entry, call.replay ? "state" : "live", widget, missing);
+	// A replay shows the card without a snapshot change: the closed book must follow it.
+	const snap = currentSnapshot();
+	applyClosedBook(learn.currentId && snap ? openClosedBook(snap.widgets) : undefined, snap);
 	return entry.root;
 }
 

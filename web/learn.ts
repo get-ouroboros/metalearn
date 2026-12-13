@@ -234,24 +234,8 @@ export function matchWidget(widgets: readonly Widget[], toolUseId: string, outpu
 /** "Independent (4/5)". */
 export const targetLabel = (target: TargetLevel) => (target === 5 ? "Full mastery (5/5)" : "Independent (4/5)");
 
-/** The ancestor of `node` that is a direct child of `boundary` (the node itself when it is one); undefined when outside it. */
-export function topLevelOf<N extends { parentElement: N | null }>(node: N, boundary: N): N | undefined {
-	let top = node;
-	while (top.parentElement && top.parentElement !== boundary) top = top.parentElement;
-	return top.parentElement === boundary ? top : undefined;
-}
-
 /** The widgets still to answer. */
 export const openWidgets = (widgets: readonly Widget[]) => widgets.filter((w) => w.status === "open");
-
-/**
- * Closed-book hiding: how many of a log's first children to hide. `anchor` is the index of the child holding the open
- * test's card: everything before it goes. With no anchor (another chat of the workspace, or the card not placed yet)
- * everything goes.
- */
-export function closedBookHideCount(count: number, anchor: number | undefined): number {
-	return anchor === undefined || anchor < 0 ? count : Math.min(anchor, count);
-}
 
 /** The notice shown where the history was hidden; `here` is whether the test's card is in this transcript. */
 export function closedBookNotice(kind: Widget["payload"]["kind"], here: boolean): string {

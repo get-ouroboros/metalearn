@@ -9,10 +9,10 @@
 // card is one element shared by every revision, and `sync` keeps it in the last slot of the primary log, so the latest
 // revision's row is where it stands and an earlier one leaves nothing in the chat. A slot is not in the log yet when
 // the renderer returns it, so the renderer schedules a sync; a childList observer on the primary log re-syncs after
-// every rebuild, new turn and rewind (a rewind may remove the turn holding the card). Live and replayed calls go the
+// every rebuild and rewind that leaves the card unattached (a rewind may remove the turn holding the card). Live and replayed calls go the
 // same way; the card renders from the plan snapshot (`learn.plan`), which may arrive after the replay, so it is only
-// filled and shown once there is one. With no slot to stand in (the transcript was lost) the card is kept as the last
-// child of the primary log, so later messages go above it.
+// filled and shown once there is one. With no slot to stand in (the transcript was lost) the card is the primary pane's foot
+// (setPaneFoot), so later messages go above it.
 //
 // Create course asks the server to turn the plan into a workspace (the draft files become its references), then
 // switches to its session and starts the placement (enterCreatedWorkspace). It is disabled while the lobby session is
@@ -21,11 +21,13 @@
 // (`action`), so they show only on that session's card, and an error goes when a new revision arrives. Once the plan has a workspace the card says so and offers Open course.
 // Everything model-written goes in as textContent or through upstream's renderRich; nothing here uses innerHTML.
 
+import type { Role } from "@get-ouroboros/ouroboros-protocol";
 import { el, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
 import { setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
 import { primaryPane } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import type { CoursePlan, LearnServerMessage } from "../src/types.ts";
+import { claimFoot, releaseFoot } from "./foot.ts";
 import { groupByBranch, targetLabel } from "./learn.ts";
 import { failure } from "./parts.ts";
 import { ask, draftUploading, inLobby, learn, openWorkspace, subscribe, viewedSessionBusy } from "./state.ts";
@@ -181,32 +183,41 @@ function schedule() {
 	});
 }
 
-/** Whether a mutation record only moved the card itself (which sync does, and must not answer). */
-function onlyRoot(r: MutationRecord): boolean {
-	for (const n of r.addedNodes) if (n !== root) return false;
-	for (const n of r.removedNodes) if (n !== root) return false;
-	return true;
+/** The role whose log holds the card as its foot, to clear it when the card moves into a slot or goes. */
+let footRole: Role | undefined;
+
+function setFoot(role: Role | undefined) {
+	if (footRole && footRole !== role) releaseFoot(footRole, root);
+	footRole = role;
+	if (role) claimFoot(role, root);
 }
 
-/** Shows the card only in a lobby chat with a plan, in the last plan_save slot of the primary log, else at its end. */
+/**
+ * Shows the card only in a lobby chat with a plan: in the last plan_save slot of the primary log, else as the log's
+ * foot (upstream keeps it last through replays, rewinds and new messages).
+ */
 function sync() {
 	const show = inLobby() && learn.canAuthor && !!learn.plan?.plan;
 	render();
-	const log = primaryPane()?.log;
-	if (!show || !log) {
+	const pane = primaryPane();
+	if (!show || !pane) {
+		setFoot(undefined);
 		root.remove();
 		return;
 	}
+	const log = pane.log;
 	if (!watched.has(log)) {
 		watched.add(log);
-		new MutationObserver((records) => {
-			if (!records.every(onlyRoot)) schedule();
+		// Upstream has no callback for a slot removed by a rewind or clear, which takes the card with it.
+		new MutationObserver(() => {
+			if (!root.isConnected) schedule();
 		}).observe(log, { childList: true });
 	}
 	const slot = Array.from(log.querySelectorAll<HTMLElement>(`.${s.slot}`)).at(-1);
 	if (slot) {
+		setFoot(undefined);
 		if (root.parentElement !== slot) slot.append(root);
-	} else if (log.lastElementChild !== root) log.append(root);
+	} else setFoot(pane.role);
 }
 
 /** Builds the plan card and starts keeping it in the lobby's chat; call once at startup (after initState). */

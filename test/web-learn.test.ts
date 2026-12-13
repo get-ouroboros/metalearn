@@ -8,7 +8,6 @@ import {
 	buildAnswers,
 	progressText,
 	chooseAttachments,
-	closedBookHideCount,
 	closedBookNotice,
 	decodeMatch,
 	decodeMulti,
@@ -35,7 +34,6 @@ import {
 	stripDataUrl,
 	targetLabel,
 	timeAgo,
-	topLevelOf,
 	widgetQuestions,
 	widgetSignature,
 	workspaceForCwd,
@@ -160,24 +158,6 @@ test("matchWidget: by tool call id first, else by the marker in the output", () 
 	expect(matchWidget(ws, "toolu_zzz", "no marker")).toBeUndefined();
 	expect(matchWidget(ws, "toolu_zzz", widgetMarker(99))).toBeUndefined();
 	expect(matchWidget(ws, "toolu_zzz")).toBeUndefined();
-});
-
-interface N {
-	name: string;
-	parentElement: N | null;
-}
-const node = (name: string, parent: N | null = null): N => ({ name, parentElement: parent });
-
-test("topLevelOf climbs to the direct child of the boundary", () => {
-	const box = node("box");
-	const group = node("group", box);
-	const summary = node("summary", box);
-	const row = node("row", group);
-	const nested = node("nested", node("inner", summary));
-	expect(topLevelOf(row, box)).toBe(group);
-	expect(topLevelOf(group, box)).toBe(group);
-	expect(topLevelOf(nested, box)).toBe(summary);
-	expect(topLevelOf(node("stray", node("other")), box)).toBeUndefined();
 });
 
 test("widgetSignature changes with status, answers and grades, not with identity", () => {
@@ -349,16 +329,6 @@ test("buildAnswers re-encodes full but non-canonical match and order values from
 
 test("pruneDraft keeps match and order values as they are", () => {
 	expect(pruneDraft([matchQ, orderQ], { m: "1,,,", o: "2", other: "x" })).toEqual({ m: "1,,,", o: "2" });
-});
-
-test("closedBookHideCount hides everything before the anchor, or everything without one", () => {
-	expect(closedBookHideCount(5, 3)).toBe(3);
-	expect(closedBookHideCount(5, 0)).toBe(0);
-	expect(closedBookHideCount(3, undefined)).toBe(3);
-	expect(closedBookHideCount(0, undefined)).toBe(0);
-	expect(closedBookHideCount(2, 9)).toBe(2);
-	// An anchor not found among the children fails closed.
-	expect(closedBookHideCount(2, -1)).toBe(2);
 });
 
 test("closedBookNotice names the kind and where the test is", () => {
