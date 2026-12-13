@@ -21,7 +21,6 @@ import type { Role } from "@get-ouroboros/ouroboros-protocol";
 import { onConnection, setPaneCutoff, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import { panes } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
-import { claimFoot, releaseFoot } from "./foot.ts";
 import { storageKey } from "@get-ouroboros/ouroboros-web/src/store.ts";
 import { type Answers, DONT_KNOW, isClosedBook, MAX_TERMINAL_OUTPUT, openClosedBook, SUGGESTION_FORMATS, TERMINAL_TIMEOUT_MS, terminalEnvironment, VM_SCRIPT_TIMEOUT_MS, vmNodeAddress, type ExamPurpose, type ExercisePayload, type Grade, type QuestionSpec, type TerminalEntry, type VmScriptResult, type Widget, type WidgetKind } from "../src/types.ts";
 import {
@@ -33,6 +32,7 @@ import {
 	choiceLetter,
 	commandProblem,
 	cwdLabel,
+	closedBookCutoffs,
 	closedBookNotice,
 	decodeMatch,
 	decodeMulti,
@@ -1554,72 +1554,38 @@ function sync(entry: Entry, cause: "state" | "live", widget?: Widget, missing = 
 
 // --- closed book ---
 
-/** The cutoff set now and its key (role, call and kind), so an unchanged one is not set again (setting rebuilds the placeholder). */
-let cutoff: { role: Role; key: string } | undefined;
+/** The cutoffs set now by role, with their keys (call, kind and text), so an unchanged one is not set again (setting rebuilds the placeholder). */
+const cutoffs = new Map<Role, string>();
 
-function closedPlaceholder(kind: Widget["payload"]["kind"]): HTMLElement {
+function closedPlaceholder(kind: Widget["payload"]["kind"], here: boolean): HTMLElement {
 	const notice = el("div", s.closedNotice);
 	notice.setAttribute("role", "status");
-	notice.append(icon(LOCK_ICON), el("span", undefined, closedBookNotice(kind, true)));
+	notice.append(icon(LOCK_ICON), el("span", undefined, closedBookNotice(kind, here)));
 	return notice;
 }
 
-// STOPGAP: upstream's cutoff needs a tool call id in the log, so an open test whose card is not in the log (in another
-// chat of the workspace, or in this one after a rewind or clear removed it, or before its tool row arrives) cannot be
-// hidden with it. Until upstream has a cutoff that hides everything (see HANDOFF.md), each pane's stable log gets an
-// attribute that CSS hides its children by, and a notice as the pane's foot. No observer: it is CSS.
-const HIDE_ALL = "data-metalearn-closed-book-all";
-const HIDE_ALL_NOTICE = "data-metalearn-closed-notice";
-/** The panes carrying the attribute and the notice (per role: a foot belongs to one role). */
-const hiddenAll = new Map<Role, { log: HTMLElement; notice: HTMLElement }>();
-
-function unhide(role: Role, e: { log: HTMLElement; notice: HTMLElement }) {
-	e.log.removeAttribute(HIDE_ALL);
-	releaseFoot(role, e.notice);
-	hiddenAll.delete(role);
-}
-
-/** Hides every pane's whole transcript behind a notice while `open` (fails closed); `here`: the test is this chat's. */
-function hideAll(open: Widget | undefined, here: boolean) {
-	for (const [role, e] of hiddenAll) if (!open || panes[role]?.log !== e.log) unhide(role, e);
-	if (!open) return;
-	const text = closedBookNotice(open.payload.kind, here);
-	for (const pane of Object.values(panes)) {
-		if (!pane?.log) continue;
-		let e = hiddenAll.get(pane.role);
-		if (!e) {
-			const notice = el("div", s.closedNotice);
-			notice.setAttribute(HIDE_ALL_NOTICE, "");
-			notice.setAttribute("role", "status");
-			notice.append(icon(LOCK_ICON), el("span"));
-			hiddenAll.set(pane.role, (e = { log: pane.log, notice }));
-		}
-		const span = e.notice.lastElementChild as HTMLElement;
-		if (span.textContent !== text) span.textContent = text;
-		e.log.setAttribute(HIDE_ALL, "");
-		// Taken back if another module's foot replaced it.
-		claimFoot(pane.role, e.notice);
-	}
-}
-
 /**
- * While a closed-book test is open, hides the transcript before its card (upstream's setPaneCutoff, which reapplies
- * itself after every replay, rewind and session switch) with a notice where it was. The card's own tool call is the
- * cutoff, so it applies to the role whose transcript holds the card. Cleared when no test is open. While the open test
- * has no card here (another chat's, or this chat's after a rewind or clear, or not placed yet) the whole transcript is
- * hidden instead (`hideAll`).
+ * While a closed-book test is open, hides the transcript with upstream's setPaneCutoff (reapplied after every replay,
+ * rewind and session switch) and a notice where it was. A role has one cutoff: when the test's card is in a role's
+ * transcript, that role hides what is before the card (`before`, the card's tool call); otherwise (another chat's test,
+ * this chat's after a rewind or clear, or not placed yet) every pane hides its whole transcript (`all`, fails closed).
+ * Cleared when no test is open.
  */
 function applyClosedBook(open: Widget | undefined, snapshot: ReturnType<typeof currentSnapshot>) {
 	const hit = open ? [...entries.values()].find((e) => widgetOf(e, snapshot).widget?.id === open.id) : undefined;
-	hideAll(hit ? undefined : open, !!open && open.sessionId !== undefined && open.sessionId === currentSessionId());
-	const key = hit && open ? `${hit.role}:${hit.toolId}:${open.payload.kind}` : undefined;
-	if (key === cutoff?.key) return;
-	if (cutoff) setPaneCutoff(cutoff.role, undefined);
-	cutoff = undefined;
-	if (!hit || !open || !key) return;
-	const kind = open.payload.kind;
-	cutoff = { role: hit.role, key };
-	setPaneCutoff(hit.role, { before: hit.toolId, placeholder: () => closedPlaceholder(kind) });
+	const roles = Object.values(panes).flatMap((pane) => (pane?.log ? [pane.role] : []));
+	const want = closedBookCutoffs(open && { kind: open.payload.kind, sessionId: open.sessionId }, hit, roles, currentSessionId());
+	for (const role of cutoffs.keys()) {
+		if (want.has(role)) continue;
+		setPaneCutoff(role, undefined);
+		cutoffs.delete(role);
+	}
+	for (const [role, c] of want) {
+		if (cutoffs.get(role) === c.key) continue;
+		cutoffs.set(role, c.key);
+		const notice = () => closedPlaceholder(c.kind, c.here);
+		setPaneCutoff(role, "before" in c ? { before: c.before, placeholder: notice } : { all: true, placeholder: notice });
+	}
 }
 
 let scanning = false;
@@ -1681,6 +1647,16 @@ function renderCall(kind: WidgetKind, call: ToolCallInfo): HTMLElement | undefin
 	return entry.root;
 }
 
+/** A widget call's card left the log. A rewind or clear: forget it and reapply the closed book at once, so a test whose
+ *  card went switches its pane to the whole-transcript cutoff before the cutoff (anchored on the gone card) shows the
+ *  transcript again. A replay renders the call again, with the same card. */
+function callRemoved(call: ToolCallInfo) {
+	if (call.replay) return;
+	entries.delete(`${call.role}:${call.id}`);
+	const snap = currentSnapshot();
+	applyClosedBook(learn.currentId && snap ? openClosedBook(snap.widgets) : undefined, snap);
+}
+
 let badge: (n: number) => void = () => {};
 /** Lets the Workspace panel show how many widgets are open. */
 export function onOpenCount(fn: (n: number) => void) {
@@ -1722,7 +1698,7 @@ function onSubmitShortcut(e: KeyboardEvent) {
 
 /** Registers the observers; call once at startup (after initState). */
 export function initWidgets() {
-	for (const kind of ["exam", "question", "exercise"] as const) setToolRenderer(`mcp__learn__show_${kind}`, (call) => renderCall(kind, call));
+	for (const kind of ["exam", "question", "exercise"] as const) setToolRenderer(`mcp__learn__show_${kind}`, (call) => renderCall(kind, call), { removed: callRemoved });
 	document.addEventListener("keydown", onSubmitShortcut);
 	subscribe(() => {
 		scan();

@@ -245,6 +245,31 @@ export function closedBookNotice(kind: Widget["payload"]["kind"], here: boolean)
 		: `A closed-book ${noun} is open in another chat of this workspace. The conversation comes back once you submit it.`;
 }
 
+/** What one role's cutoff is for an open closed-book test: before the card's call, or everything. */
+/** A role's closed-book cutoff: what is before the card's call (in the chat holding it), or the whole transcript. */
+export type ClosedCutoff =
+	| { key: string; kind: Widget["payload"]["kind"]; here: true; before: string }
+	| { key: string; kind: Widget["payload"]["kind"]; here: boolean; all: true };
+
+/**
+ * The cutoff each role gets (a role has one): the role whose transcript holds the card (`hit`) hides what is before its
+ * call; with no card in a log (`hit` undefined) every role in `roles` hides all of its transcript. Empty with no test.
+ */
+export function closedBookCutoffs(
+	open: { kind: Widget["payload"]["kind"]; sessionId?: string } | undefined,
+	hit: { role: string; toolId: string } | undefined,
+	roles: readonly string[],
+	currentSessionId: string | undefined,
+): Map<string, ClosedCutoff> {
+	const out = new Map<string, ClosedCutoff>();
+	if (!open) return out;
+	const { kind } = open;
+	if (hit) return out.set(hit.role, { key: `before:${hit.toolId}:${kind}`, kind, here: true, before: hit.toolId });
+	const here = open.sessionId !== undefined && open.sessionId === currentSessionId;
+	for (const role of roles) out.set(role, { key: `all:${kind}:${here}`, kind, here, all: true });
+	return out;
+}
+
 /** A one-line signature of what a widget shows, so an unchanged one is not re-rendered (and loses nothing typed). */
 // An open terminal exercise's log is left out: the page keeps it itself (a snapshot follows every command and must not
 // re-render the card under the learner's hands); once the card is read-only the log is part of what it shows.

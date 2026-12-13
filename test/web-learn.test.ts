@@ -8,6 +8,7 @@ import {
 	buildAnswers,
 	progressText,
 	chooseAttachments,
+	closedBookCutoffs,
 	closedBookNotice,
 	decodeMatch,
 	decodeMulti,
@@ -457,4 +458,19 @@ test("targetLabel names the two target levels", () => {
 test("groupByBranch also groups planned subskills", () => {
 	const groups = groupByBranch([{ id: "a", branch: "x" }, { id: "b" }, { id: "c", branch: "x" }]);
 	expect(groups.map((g) => [g.branch, g.items.map((i) => i.id)])).toEqual([["x", ["a", "c"]], [undefined, ["b"]]]);
+});
+
+test("closedBookCutoffs gives each role one cutoff: before the card where it is, else everything", () => {
+	const roles = ["tutor", "tester"];
+	expect(closedBookCutoffs(undefined, undefined, roles, "s1").size).toBe(0);
+	const open = { kind: "exam" as const, sessionId: "s1" };
+	const hit = closedBookCutoffs(open, { role: "tutor", toolId: "t9" }, roles, "s1");
+	expect([...hit.keys()]).toEqual(["tutor"]);
+	expect(hit.get("tutor")).toMatchObject({ before: "t9", here: true });
+	const all = closedBookCutoffs(open, undefined, roles, "s1");
+	expect([...all.keys()]).toEqual(roles);
+	expect(all.get("tester")).toMatchObject({ here: true, all: true });
+	expect(all.get("tester")).not.toHaveProperty("before");
+	expect(closedBookCutoffs(open, undefined, roles, "s2").get("tutor")?.here).toBe(false);
+	expect(closedBookCutoffs({ kind: "exam" }, undefined, roles, undefined).get("tutor")?.here).toBe(false);
 });
