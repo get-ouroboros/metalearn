@@ -22,7 +22,7 @@ import { onConnection, setToolRenderer, type ToolCallInfo } from "@get-ouroboros
 import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
 import { panes } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import { storageKey } from "@get-ouroboros/ouroboros-web/src/store.ts";
-import { type Answers, DONT_KNOW, isClosedBook, openClosedBook, SUGGESTION_FORMATS, TERMINAL_TIMEOUT_MS, type ExamPurpose, type Grade, type QuestionSpec, type TerminalEntry, type Widget, type WidgetKind } from "../src/types.ts";
+import { type Answers, DONT_KNOW, isClosedBook, MAX_TERMINAL_OUTPUT, openClosedBook, SUGGESTION_FORMATS, TERMINAL_TIMEOUT_MS, terminalEnvironment, VM_SCRIPT_TIMEOUT_MS, type ExamPurpose, type ExercisePayload, type Grade, type QuestionSpec, type TerminalEntry, type VmScriptResult, type Widget, type WidgetKind } from "../src/types.ts";
 import {
 	answerKey,
 	answerProgress,
@@ -65,6 +65,7 @@ import {
 	widgetSignature,
 } from "./learn.ts";
 import { ask, currentSessionId, currentSnapshot, learn, subscribe } from "./state.ts";
+import type { Vm } from "./vm.ts";
 import s from "./widgets.module.css";
 
 const PURPOSE_LABEL: Record<ExamPurpose, string> = { placement: "Placement quiz", checkpoint: "Checkpoint", final: "Final exam" };
@@ -648,6 +649,123 @@ interface TermState {
 }
 const terminals = new Map<string, TermState>();
 
+// --- "vm" terminal exercises ---
+//
+// The learner's commands run in an Alpine Linux VM in this page (web/vm.ts, loaded on first use so its 13 MB kernel is
+// a chunk of its own). One VM per open widget, kept here across re-renders of the card and closed when the widget is no
+// longer open or the page is left. The tutor's `setup` and `verify` scripts run in it but are never shown.
+
+/** Where a widget's VM is: booting (`status` is what the panel says; `vm` once it runs and the setup is under way),
+ *  failed to boot (`error`, in plain language), up but the tutor's setup failed (the exercise can't be done; the tutor
+ *  has been told), or ready for commands. */
+type VmState = { kind: "booting"; status: string; vm?: Vm } | { kind: "failed"; error: string } | { kind: "setup-failed"; vm: Vm } | { kind: "ready"; vm: Vm };
+
+interface VmSession {
+	state: VmState;
+	/** The VM booted afresh although the exercise had been worked on before (a page reload). */
+	restarted: boolean;
+	/** The next logged command carries `vmRestarted` (and the prompt shows the fresh shell's home until then). */
+	markRestart: boolean;
+	/** Settles when booting and setup are over (never rejects). */
+	ready: Promise<void>;
+	closed: boolean;
+}
+
+/** The VM of a session, whatever its state (none before it runs or after it failed to boot). */
+const vmOf = (v: VmSession): Vm | undefined => (v.state.kind === "failed" ? undefined : v.state.vm);
+const vmSessions = new Map<string, VmSession>();
+
+const widgetKey = (w: Pick<Widget, "workspaceId" | "id">) => `${w.workspaceId}:${w.id}`;
+
+/** The payload of a terminal exercise that runs in the VM (undefined for host terminals and other widgets). */
+const vmPayload = (w: Widget): ExercisePayload | undefined => (w.payload.kind === "exercise" && isTerminalWidget(w) && terminalEnvironment(w.payload) === "vm" ? w.payload : undefined);
+
+/** The widget's VM session, booting the VM on first use. */
+function vmSession(w: Widget, st: TermState): VmSession {
+	const key = widgetKey(w);
+	const existing = vmSessions.get(key);
+	if (existing) return existing;
+	const restarted = st.log.length > 0 || !!w.setupResult;
+	const session: VmSession = { state: { kind: "booting", status: "Starting the Linux VM…" }, restarted, markRestart: restarted, ready: Promise.resolve(), closed: false };
+	vmSessions.set(key, session);
+	session.ready = bootVmSession(w, st, session);
+	return session;
+}
+
+async function bootVmSession(w: Widget, st: TermState, v: VmSession): Promise<void> {
+	const repaint = () => st.paint?.();
+	try {
+		const { bootVm } = await import("./vm.ts");
+		const vm = await bootVm({
+			features: vmPayload(w)?.vmFeatures,
+			onProgress: (text) => {
+				if (v.state.kind === "booting") v.state.status = text;
+				repaint();
+			},
+		});
+		if (v.closed) {
+			vm.close();
+			return;
+		}
+		v.state = { kind: "booting", status: "Preparing the exercise…", vm };
+		// What the tutor is told: the features' provisioning output, then the setup script's.
+		let result: VmScriptResult | undefined = vm.provision;
+		const setup = vmPayload(w)?.setup;
+		if (setup && (!result || result.ok)) {
+			repaint();
+			const ran = await vm.runScript(setup, VM_SCRIPT_TIMEOUT_MS);
+			result = result ? { ...ran, output: `${result.output}${ran.output}`.slice(0, MAX_TERMINAL_OUTPUT), durationMs: result.durationMs + ran.durationMs } : ran;
+		}
+		if (v.closed) return;
+		if (result) {
+			// The server keeps the first report; send ours only when it has none.
+			if (!currentSnapshot()?.widgets.find((x) => x.id === w.id)?.setupResult) {
+				try {
+					await ask({ type: "learn.vmSetup", workspaceId: w.workspaceId, widgetId: w.id, sessionId: currentSessionId(), result });
+				} catch {
+					// the tutor isn't told; the learner's terminal still works when setup did
+				}
+			}
+		}
+		v.state = result && !result.ok ? { kind: "setup-failed", vm } : { kind: "ready", vm };
+	} catch (e) {
+		vmOf(v)?.close();
+		v.state = { kind: "failed", error: e instanceof Error ? e.message : String(e) };
+	}
+	repaint();
+}
+
+function closeVm(key: string) {
+	const v = vmSessions.get(key);
+	if (!v) return;
+	vmSessions.delete(key);
+	v.closed = true;
+	vmOf(v)?.close();
+}
+
+/** Closes the VM of every widget that is no longer open in the snapshot. */
+function reapVms(widgets: readonly Widget[]) {
+	for (const key of vmSessions.keys()) {
+		const w = widgets.find((x) => widgetKey(x) === key);
+		if (!w || w.status !== "open") closeVm(key);
+	}
+}
+window.addEventListener("pagehide", () => {
+	for (const key of vmSessions.keys()) closeVm(key);
+});
+
+const failedScript = (output: string): VmScriptResult => ({ ok: false, output, exitCode: null, durationMs: 0 });
+
+/** The tutor's verify script run for a submission (a failed result, with the reason, when the VM is not usable). */
+async function runVerify(w: Widget, script: string): Promise<VmScriptResult> {
+	const v = vmSessions.get(widgetKey(w));
+	if (!v) return failedScript("The VM was not started.");
+	await v.ready;
+	if (v.state.kind === "failed") return failedScript(v.state.error);
+	const vm = vmOf(v);
+	return vm ? vm.runScript(script, VM_SCRIPT_TIMEOUT_MS) : failedScript("The VM could not start.");
+}
+
 function termState(w: Widget): TermState {
 	const key = `${w.workspaceId}:${w.id}`;
 	let st = terminals.get(key);
@@ -661,12 +779,15 @@ function termState(w: Widget): TermState {
 
 const commandsOf = (st: TermState) => st.log.map((e) => e.command);
 const lastCwd = (log: readonly TerminalEntry[]) => log[log.length - 1]?.cwd ?? ".";
+/** The directory command `e` ran in: the previous command's, or "." (the start) for the first one and after a VM restart
+ *  (a fresh VM's shell starts in the home folder, whatever the old one's last directory was). */
+const cwdBefore = (log: readonly TerminalEntry[], e: TerminalEntry) => (e.vmRestarted ? "." : (log.find((x) => x.seq === e.seq - 1)?.cwd ?? "."));
 
 /** One command and what it printed, as a terminal shows it; `before` is the directory it ran in. */
-function termEntryView(e: TerminalEntry, before: string): HTMLElement {
+function termEntryView(e: TerminalEntry, before: string, home?: string): HTMLElement {
 	const box = el("div", s.termEntry);
 	const cmd = box.appendChild(el("div", s.termCmd));
-	cmd.append(el("span", s.termPrompt, `${cwdLabel(before)} $`), el("span", s.termText, e.command));
+	cmd.append(el("span", s.termPrompt, `${cwdLabel(before, home)} $`), el("span", s.termText, e.command));
 	const output = stripAnsi(e.output).replace(/\n+$/, "");
 	if (output) box.append(el("pre", s.termOut, output));
 	for (const status of entryStatus(e)) {
@@ -678,7 +799,7 @@ function termEntryView(e: TerminalEntry, before: string): HTMLElement {
 }
 
 /** The log pane: shows `visible()` entries (each with the directory it ran in), appending new ones and rebuilding when the view was cleared. */
-function termLogPane(visible: () => TerminalEntry[], before: (e: TerminalEntry) => string, emptyText: string): { log: HTMLElement; paint: () => void } {
+function termLogPane(visible: () => TerminalEntry[], before: (e: TerminalEntry) => string, emptyText: string, home?: string): { log: HTMLElement; paint: () => void } {
 	const log = el("div", s.termLog);
 	log.setAttribute("role", "log");
 	log.setAttribute("aria-live", "polite");
@@ -695,7 +816,7 @@ function termLogPane(visible: () => TerminalEntry[], before: (e: TerminalEntry) 
 		}
 		hint.remove();
 		const added = items.length > shown.length || !same;
-		for (let i = shown.length; i < items.length; i++) log.append(termEntryView(items[i]!, before(items[i]!)));
+		for (let i = shown.length; i < items.length; i++) log.append(termEntryView(items[i]!, before(items[i]!), home));
 		shown = items;
 		if (!items.length) log.append(hint);
 		if (added) log.scrollTop = log.scrollHeight;
@@ -703,16 +824,51 @@ function termLogPane(visible: () => TerminalEntry[], before: (e: TerminalEntry) 
 	return { log, paint };
 }
 
+/** The VM's state above the terminal: boot progress, why it can't run, or what the learner should know once it does. */
+function paintVm(note: HTMLElement, v: VmSession) {
+	const { state } = v;
+	const busy = state.kind === "booting";
+	const text =
+		state.kind === "booting"
+			? state.status
+			: state.kind === "failed"
+				? `${state.error} You can still submit with a note for the tutor.`
+				: state.kind === "setup-failed"
+					? "The exercise could not be set up in the VM. The tutor has been told and will fix it; you can't run commands until then."
+					: v.restarted
+						? "The Linux VM restarted (the page was reloaded): the exercise's setup ran again, and the changes you made in it earlier are gone."
+						: "";
+	note.hidden = !text;
+	note.setAttribute("role", state.kind === "failed" || state.kind === "setup-failed" ? "alert" : "status");
+	note.replaceChildren(...(busy ? [spinner(), document.createTextNode(` ${text}`)] : [document.createTextNode(text)]));
+}
+
 /** The terminal of an open exercise: the log, the command line, and the notice and errors around them. */
 function terminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () => void): HTMLElement {
 	const root = el("div", s.termWrap);
-	const notice = root.appendChild(el("p", s.note, `Commands run for real on this computer, in this workspace's scratch folder, with your permissions. No interactive programs (editors, pagers, prompts). Each command stops after ${Math.round(TERMINAL_TIMEOUT_MS / 1000)} s.`));
+	const vmMode = vmPayload(w) !== undefined;
+	const v = vmMode ? vmSession(w, st) : undefined;
+	const home = vmMode ? "~" : undefined;
+	const limits = `No interactive programs (editors, pagers, prompts). Each command stops after ${Math.round(TERMINAL_TIMEOUT_MS / 1000)} s.`;
+	const notice = root.appendChild(
+		el(
+			"p",
+			s.note,
+			vmMode
+				? `Commands run in an Alpine Linux VM in your browser, as the user “user” (sudo works) in its home folder. Nothing in it touches your computer's files, and it can install packages with apk but reaches nothing else on the internet. ${limits}`
+				: `Commands run for real on this computer, in this workspace's scratch folder, with your permissions. ${limits}`,
+		),
+	);
 	notice.style.marginTop = "14px";
+	const vmNote = root.appendChild(el("p", s.note));
+	vmNote.setAttribute("role", "status");
+	vmNote.hidden = true;
 	const panel = root.appendChild(el("div", s.term));
 	const { log, paint: paintLog } = termLogPane(
 		() => st.log.filter((e) => e.seq > st.clearedBefore),
-		(e) => st.log.find((x) => x.seq === e.seq - 1)?.cwd ?? ".",
+		(e) => cwdBefore(st.log, e),
 		"Type a command and press Enter.",
+		home,
 	);
 	panel.append(log);
 	const row = panel.appendChild(el("div", s.termRow));
@@ -733,10 +889,12 @@ function terminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () => v
 
 	const paint = () => {
 		paintLog();
-		prompt.textContent = `${cwdLabel(lastCwd(st.log))} $`;
+		prompt.textContent = `${cwdLabel(v?.markRestart ? "." : lastCwd(st.log), home)} $`;
 		if (area.value !== st.input) area.value = st.input;
-		area.toggleAttribute("data-busy", st.running);
-		area.disabled = st.running || !learn.online || entry.sending;
+		const usable = !v || v.state.kind === "ready";
+		if (v) paintVm(vmNote, v);
+		area.toggleAttribute("data-busy", st.running || !usable);
+		area.disabled = st.running || !usable || !learn.online || entry.sending;
 		running.replaceChildren(...(st.running ? [spinner(), document.createTextNode("running…")] : []));
 		error.textContent = st.error;
 		autosize(area);
@@ -747,6 +905,8 @@ function terminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () => v
 	const run = async () => {
 		const command = st.input;
 		if (st.running || !command.trim()) return;
+		const vm = v?.state.kind === "ready" ? v.state.vm : undefined;
+		if (v && !vm) return;
 		const problem = commandProblem(command);
 		if (problem) {
 			st.error = problem;
@@ -758,10 +918,18 @@ function terminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () => v
 		st.error = "";
 		paint();
 		try {
-			const r = await ask<{ type: "learn.ran"; widgetId: number; entry: TerminalEntry }>(
-				{ type: "learn.run", workspaceId: w.workspaceId, widgetId: w.id, command },
-				{ timeoutMs: TERMINAL_TIMEOUT_MS + 20_000 },
-			);
+			let r: { entry: TerminalEntry };
+			if (v && vm) {
+				const result = await vm.run(command);
+				try {
+					r = await ask<{ type: "learn.ran"; widgetId: number; entry: TerminalEntry }>({ type: "learn.log", workspaceId: w.workspaceId, widgetId: w.id, entry: { ...result, ...(v.markRestart ? { vmRestarted: true } : {}) } });
+				} catch (e) {
+					throw new Error(`The command ran, but it could not be logged for the tutor: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+				}
+				v.markRestart = false;
+			} else {
+				r = await ask<{ type: "learn.ran"; widgetId: number; entry: TerminalEntry }>({ type: "learn.run", workspaceId: w.workspaceId, widgetId: w.id, command }, { timeoutMs: TERMINAL_TIMEOUT_MS + 20_000 });
+			}
 			st.log = mergeEntries(st.log, [r.entry]);
 			st.input = "";
 			st.draft = "";
@@ -828,13 +996,14 @@ function terminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () => v
 const terminalInput = (root: HTMLElement) => root.querySelector<HTMLTextAreaElement>("textarea[data-ml-term]");
 
 /** A terminal exercise's whole log, read-only. */
-function terminalReadOnly(log: readonly TerminalEntry[]): HTMLElement {
+function terminalReadOnly(log: readonly TerminalEntry[], home?: string): HTMLElement {
 	const wrap = el("div", s.termWrap);
 	const panel = wrap.appendChild(el("div", s.term));
 	const pane = termLogPane(
 		() => [...log],
-		(e) => log.find((x) => x.seq === e.seq - 1)?.cwd ?? ".",
+		(e) => cwdBefore(log, e),
 		"No commands were run.",
+		home,
 	);
 	panel.append(pane.log);
 	pane.paint();
@@ -971,7 +1140,15 @@ async function send(entry: Entry, w: Widget, questions: QuestionSpec[], values: 
 	error.textContent = "";
 	lock(entry);
 	try {
-		await ask({ type: "learn.submit", workspaceId: w.workspaceId, widgetId: w.id, sessionId, answers }, { timeoutMs: 60_000 });
+		const verifyScript = vmPayload(w)?.verify;
+		let verify: VmScriptResult | undefined;
+		if (verifyScript) {
+			const button = entry.root.querySelector<HTMLButtonElement>("button[data-primary]");
+			if (button) button.textContent = "Checking\u2026";
+			verify = await runVerify(w, verifyScript);
+			lock(entry);
+		}
+		await ask({ type: "learn.submit", workspaceId: w.workspaceId, widgetId: w.id, sessionId, answers, ...(verify ? { verify } : {}) }, { timeoutMs: 60_000 });
 		dropDraft(w.workspaceId, w.id);
 		entry.sending = false;
 		entry.sentAnswers = answers;
@@ -1111,7 +1288,7 @@ function renderReadOnly(w: Widget, status: Widget["status"]): HTMLElement {
 	if ((p.kind === "question" || p.kind === "exercise") && p.intro) root.append(markdown(s.instructions, p.intro));
 	if (p.kind === "exercise") root.append(markdown(s.instructions, p.task));
 	const terminal = isTerminalWidget(w);
-	if (terminal) root.append(terminalReadOnly(mergeEntries(terminals.get(`${w.workspaceId}:${w.id}`)?.log ?? [], w.terminal)));
+	if (terminal) root.append(terminalReadOnly(mergeEntries(terminals.get(`${w.workspaceId}:${w.id}`)?.log ?? [], w.terminal), vmPayload(w) ? "~" : undefined));
 	const list = root.appendChild(el("div", `${s.questions}${p.kind === "exam" ? "" : ` ${s.single}`}`));
 	questions.forEach((q, i) => {
 		const set = list.appendChild(el("div", s.question));
@@ -1316,6 +1493,7 @@ function scanNow() {
 		}
 	}
 	for (const log of logs) applyClosedBook(log, closed, anchors.get(log));
+	if (snapshot) reapVms(snapshot.widgets);
 	updateBadge(snapshot?.widgets.filter((w) => w.status === "open").length ?? 0);
 }
 

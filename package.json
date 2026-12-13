@@ -10,6 +10,7 @@
   "type": "module",
   "scripts": {
     "build": "vite build web",
+    "vm:dev": "bun --bun vite --config scripts/vm-dev.config.ts",
     "prestart": "bun run build",
     "start": "bun src/index.ts",
     "test": "bun test",
@@ -51,6 +52,7 @@
     "src",
     "web/*.ts",
     "!web/vite.config.ts",
+    "!web/vm-dev.ts",
     "web/*.css",
     "web/dist",
     "third_party",

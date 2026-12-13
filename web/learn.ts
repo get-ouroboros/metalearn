@@ -271,10 +271,10 @@ export const widgetSignature = (w: Widget) => JSON.stringify([w.status, w.answer
 /** Whether the widget is a terminal exercise. */
 export const isTerminalWidget = (w: Pick<Widget, "payload">) => isTerminalExercise(w.payload);
 
-/** The shell's directory as the prompt shows it: "." is the scratch folder itself, other relative paths hang off it, absolute ones stand. */
-export function cwdLabel(cwd: string | undefined): string {
-	if (!cwd || cwd === "." || cwd === "./") return "scratch";
-	return cwd.startsWith("/") || cwd.startsWith("~") ? cwd : `scratch/${cwd.replace(/^\.\//, "")}`;
+/** The shell's directory as the prompt shows it: "." is the shell's home (`home`: the scratch folder, or "~" in a VM), other relative paths hang off it, absolute ones stand. */
+export function cwdLabel(cwd: string | undefined, home = "scratch"): string {
+	if (!cwd || cwd === "." || cwd === "./") return home;
+	return cwd.startsWith("/") || cwd.startsWith("~") ? cwd : `${home}/${cwd.replace(/^\.\//, "")}`;
 }
 
 /** Terminal output without its colour and cursor escape sequences (the panel shows plain text). */
@@ -289,8 +289,9 @@ export function mergeEntries(current: readonly TerminalEntry[], incoming: readon
 }
 
 /** The notes under an entry's output: a failure, a timeout, an exit of the shell, cut output. Empty for a clean run. */
-export function entryStatus(e: Pick<TerminalEntry, "exitCode" | "timedOut" | "shellExited" | "truncated">): { kind: "error" | "info"; text: string }[] {
+export function entryStatus(e: Pick<TerminalEntry, "exitCode" | "timedOut" | "shellExited" | "truncated" | "vmRestarted">): { kind: "error" | "info"; text: string }[] {
 	const out: { kind: "error" | "info"; text: string }[] = [];
+	if (e.vmRestarted) out.push({ kind: "info", text: "the VM had restarted before this command: the setup ran again and earlier changes in it were gone" });
 	if (e.timedOut) out.push({ kind: "error", text: `timed out after ${Math.round(TERMINAL_TIMEOUT_MS / 1000)} s; the shell was restarted` });
 	else if (e.shellExited) out.push({ kind: "info", text: `${e.exitCode ? `exit code ${e.exitCode}; ` : ""}the shell exited; the next command starts a new one` });
 	else if (e.exitCode !== null && e.exitCode !== 0) out.push({ kind: "error", text: `exit code ${e.exitCode}` });
