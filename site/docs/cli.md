@@ -10,7 +10,8 @@ metalearn [rc|remote-control|update] [options]
 | `--effort <level>` | `low`, `medium`, `high`, `xhigh` or `max`; default `medium` |
 | `--port <n>` | Port; default 4318 (a free port if taken, unless given explicitly) |
 | `--yolo` | Skip permission prompts |
-| `--no-run-code` | The tutor cannot run code (no shell, no file writes), and terminal exercises are off |
+| `--no-vm` | No terminal exercises in a Linux VM in the browser (they are on unless `--no-run-code`). See [VM exercises](./running-code#vm-exercises) |
+| `--no-run-code` | The tutor cannot run code (no shell, no file writes), and terminal exercises are off, VM exercises included |
 | `--no-sandbox` | The tutor runs code without the OS sandbox; only permission prompts guard it |
 | `--open` | Open the browser at startup |
 | `--remote` | Also serve the page to your tailnet over HTTPS via Tailscale, for a phone; prints the Phone URL and a QR code. `rc` and `remote-control` as the first argument mean the same. See [Remote access](./remote-access) |

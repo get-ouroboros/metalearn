@@ -11,21 +11,28 @@ export default defineConfig({
 	head: [["link", { rel: "icon", type: "image/svg+xml", href: "/metalearn/favicon.svg" }]],
 	themeConfig: {
 		nav: [
-			{ text: "Guide", link: "/guide/getting-started", activeMatch: "/guide/" },
+			{ text: "Docs", link: "/docs/getting-started", activeMatch: "/docs/" },
 			{ text: "Releases", link: "https://github.com/get-ouroboros/metalearn/releases" },
 		],
 		sidebar: {
-			"/guide/": [
+			"/docs/": [
 				{
 					text: "Guide",
 					items: [
-						{ text: "Getting started", link: "/guide/getting-started" },
-						{ text: "How it works", link: "/guide/how-it-works" },
-						{ text: "Running code & terminal exercises", link: "/guide/running-code" },
-						{ text: "CLI options", link: "/guide/cli" },
-						{ text: "Remote access", link: "/guide/remote-access" },
-						{ text: "Storage & privacy", link: "/guide/storage" },
-						{ text: "Embedding in another app", link: "/guide/embedding" },
+						{ text: "Getting started", link: "/docs/getting-started" },
+						{ text: "How it works", link: "/docs/how-it-works" },
+						{ text: "Running code & terminal exercises", link: "/docs/running-code" },
+						{ text: "CLI options", link: "/docs/cli" },
+						{ text: "Remote access", link: "/docs/remote-access" },
+						{ text: "Storage & privacy", link: "/docs/storage" },
+					],
+				},
+				{
+					text: "Develop",
+					items: [
+						{ text: "Embedding in another app", link: "/docs/embedding" },
+						{ text: "Development & releases", link: "/docs/development" },
+						{ text: "Architecture", link: "/docs/architecture" },
 					],
 				},
 			],

@@ -32,49 +32,49 @@ const features = [
 		kicker: "Your material",
 		title: "A workspace built from your own references.",
 		body: "Create a workspace for what you want to learn and why, then upload files, paste notes or add links. The tutor reads them as data and teaches from them.",
-		link: "/guide/how-it-works",
+		link: "/docs/how-it-works",
 		cta: "The flow",
 	},
 	{
 		kicker: "Placement",
 		title: "A quiz first, so nothing you know is retaught.",
 		body: "The tutor breaks the topic into subskills and sets a placement exam from easy to hard. Blanks and \"I don't know\" are fine. Nothing is taught until it is graded.",
-		link: "/guide/how-it-works",
+		link: "/docs/how-it-works",
 		cta: "How placement works",
 	},
 	{
 		kicker: "Socratic",
 		title: "A tutor that asks instead of lecturing.",
 		body: "Questions make you predict, explain and apply. A wrong answer gets a narrower question, not the answer. A direct explanation comes only after a few failed attempts.",
-		link: "/guide/how-it-works",
+		link: "/docs/how-it-works",
 		cta: "How it teaches",
 	},
 	{
 		kicker: "Evidence",
 		title: "Levels are earned, and the harness enforces it.",
 		body: "A level goes up one step at a time, and each step needs two or more correct checks, at least one of them unprompted. The tutor can't skip ahead: the harness refuses.",
-		link: "/guide/how-it-works#levels-are-earned-enforced-by-the-harness",
+		link: "/docs/how-it-works#levels-are-earned-enforced-by-the-harness",
 		cta: "The rules",
 	},
 	{
 		kicker: "Widgets",
 		title: "Exams, questions, exercises and a real terminal.",
 		body: "Every question is an interactive widget in the chat: multiple choice, match, order, short and long answers, code. Technical topics can get terminal exercises in a real shell.",
-		link: "/guide/running-code",
+		link: "/docs/running-code",
 		cta: "Running code",
 	},
 	{
 		kicker: "Closed book",
 		title: "Tests with the earlier conversation hidden.",
 		body: "For unprompted checks and every final exam, the page hides the earlier conversation until you submit, so you can't scroll to the answer and the tutor can't hint.",
-		link: "/guide/how-it-works#closed-book-tests",
+		link: "/docs/how-it-works#closed-book-tests",
 		cta: "Closed-book tests",
 	},
 	{
 		kicker: "Local",
 		title: "It runs on your machine, with your Claude login.",
 		body: "A local server on 127.0.0.1 and a local database. Your data lives in ~/.metalearn. Uses your Claude Code login or ANTHROPIC_API_KEY; Claude models only.",
-		link: "/guide/storage",
+		link: "/docs/storage",
 		cta: "Storage & privacy",
 	},
 ];
@@ -103,7 +103,7 @@ const features = [
 			<p class="platform">macOS (Apple Silicon) · Linux (x86_64) · needs a Claude Code login or ANTHROPIC_API_KEY</p>
 
 			<div class="actions">
-				<a class="btn primary" :href="withBase('/guide/getting-started')">Get started</a>
+				<a class="btn primary" :href="withBase('/docs/getting-started')">Get started</a>
 				<a class="btn" href="https://github.com/get-ouroboros/metalearn">GitHub</a>
 			</div>
 
@@ -131,7 +131,7 @@ const features = [
 <span class="p">$</span> metalearn --open</code></pre>
 			<p class="note">
 				It opens a local page where you create a workspace. Prefer to build it yourself? See
-				<a :href="withBase('/guide/getting-started#build-from-source')">build from source</a>.
+				<a :href="withBase('/docs/getting-started#build-from-source')">build from source</a>.
 			</p>
 		</section>
 	</div>

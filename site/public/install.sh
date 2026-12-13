@@ -134,12 +134,12 @@ main() {
   say "  2. Run: metalearn --open"
   say "  3. It opens a local page where you create a workspace."
   say ""
-  say "Docs: $DOCS/guide/getting-started"
+  say "Docs: $DOCS/docs/getting-started"
 }
 
 unsupported() {
   err "metalearn binaries are only published for macOS on Apple Silicon (darwin-arm64) and Linux on x86_64 with glibc (linux-x64)."
-  err "To build from source, see $DOCS/guide/getting-started#build-from-source"
+  err "To build from source, see $DOCS/docs/getting-started#build-from-source"
   exit 1
 }
 
