@@ -43,6 +43,16 @@ function composed<T, A extends unknown[]>(a: ((x: T, ...rest: A) => T) | undefin
 	return a && b ? (x, ...rest) => b(a(x, ...rest), ...rest) : (a ?? b);
 }
 
+/** `make(principal)`, made on a principal's first call and returned again after. */
+function perUser<T>(make: (principal: string) => T): (principal: string) => T {
+	const made = new Map<string, T>();
+	return (p) => {
+		let v = made.get(p);
+		if (v === undefined) made.set(p, (v = make(p)));
+		return v;
+	};
+}
+
 export interface MetalearnOptions {
 	/** Where the workspaces, saved sessions, settings and feedback live. Default: $METALEARN_HOME, else ~/.metalearn
 	 *  (upstream's appHome). When given, everything goes under it (sessions/, settings.json, feedback.jsonl) and the
@@ -124,6 +134,18 @@ export interface MetalearnOptions {
 	/** With `authenticate`: the folder holding a user's settings.json and feedback.jsonl. Default:
 	 *  <home>/users/<the user id as a folder name, as under the workspaces root>. */
 	userDir?: (principal: string) => string;
+	/** For a server many people share (an embedding gateway): upstream's `startServer({ hosted: true })`, so the page can't
+	 *  act on the host. The server refuses every host-wide message (restart, updates, remote access, `setSettings`,
+	 *  `ntfyTest`, `listDirs`, `newSession` with a `cwd`, `setYolo`) and drops `hostWide` extensions; there are no host
+	 *  settings, per-user ones included (no `settings` message, no phone notifications, no settings.json read), and no
+	 *  wake lock keeps the host awake while sessions are busy. Feedback stays per user.
+	 *  Default false. */
+	hosted?: boolean;
+	/** The host's own message policy: upstream's `authorizeMessage`, run for every client message after metalearn's (which
+	 *  re-reads `tutor`'s fix and never refuses), with the same arguments; its verdict is the server's (undefined or true
+	 *  lets the message through, an object with a string `type` replaces it, false or a throw refuses it). It runs before
+	 *  the `hosted` refusals, so it sees host-wide messages too. Default: none. */
+	authorizeMessage?: ServerOptions["authorizeMessage"];
 }
 
 export interface Metalearn {
@@ -170,9 +192,11 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 	const terminal = hostTerminalOption !== false ? createTerminalRunner() : undefined;
 	const hostTerminal = typeof hostTerminalOption === "function" ? hostTerminalOption : hostTerminalOption ? undefined : () => false;
 	const authenticate = options.authenticate;
-	const settings = new SettingsStore(paths.settings);
-	const wakeLock = new WakeLock(settings.get());
-	settings.subscribe((s) => wakeLock.setSettings(s));
+	// A hosted server has no host settings and must not keep the host awake for its users' sessions.
+	const hosted = options.hosted ?? false;
+	const settings = hosted ? undefined : new SettingsStore(paths.settings);
+	const wakeLock = settings && new WakeLock(settings.get());
+	if (settings && wakeLock) settings.subscribe((s) => wakeLock.setSettings(s));
 	let sessions: SessionManager | undefined;
 	let server: ReturnType<typeof startServer> | undefined;
 	let unpublish: (() => void) | undefined;
@@ -184,21 +208,17 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			terminal?.closeAll();
 			await sessions?.closeAll();
 			stores.flushHistory();
-			wakeLock.dispose();
+			wakeLock?.dispose();
 			store.close();
 		})());
 
 	try {
 		const feedback = new FeedbackStore(paths.feedback);
-		// One settings and one feedback store per user, made on first use: the server's and the tutor's feedback must be
-		// the same instance, so a report is listed back at once.
+		// One settings and one feedback store per user, each made on first use: the server's and the tutor's feedback must
+		// be the same instance, so a report is listed back at once. A hosted server has no settings, so none are made.
 		const userDir = options.userDir ?? ((p: string) => join(home, "users", encodeOwner(p)));
-		const users = new Map<string, { settings: SettingsStore; feedback: FeedbackStore }>();
-		const userOf = (p: string) => {
-			let u = users.get(p);
-			if (!u) users.set(p, (u = { settings: new SettingsStore(join(userDir(p), "settings.json")), feedback: new FeedbackStore(join(userDir(p), "feedback.jsonl")) }));
-			return u;
-		};
+		const settingsOf = perUser((p) => new SettingsStore(join(userDir(p), "settings.json")));
+		const feedbackOf = perUser((p) => new FeedbackStore(join(userDir(p), "feedback.jsonl")));
 		const deps: SessionDeps = {
 			store,
 			tutor: { spec: `claude:${spec}`, effort: options.effort ?? DEFAULTS.tutor.effort },
@@ -214,7 +234,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			onNotice: warn,
 			onSaveError: (e) => warn(`could not save the session: ${e.message}`),
 			feedback,
-			...(authenticate && { feedbackFor: (p: string) => userOf(p).feedback }),
+			...(authenticate && { feedbackFor: feedbackOf }),
 			createTutor: options.createTutor,
 			env: options.env,
 			forceTutor: options.tutor,
@@ -224,7 +244,17 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 		const csp = composed(vm ? vmPageCsp : undefined, options.contentSecurityPolicy);
 		const headers = composed<Record<string, string>, [file: string]>(vm ? vmPageHeaders : undefined, options.pageHeaders);
 		const manager = (sessions = createSessionManager(deps));
-		manager.subscribe(() => wakeLock.setBusy(manager.busy));
+		// metalearn's part never refuses: it re-reads the tutor's fix so the Session's own refusals use the current one.
+		// The host's policy then decides.
+		const hostAuthorize = options.authorizeMessage;
+		const authorize: ServerOptions["authorizeMessage"] =
+			options.tutor || hostAuthorize
+				? (msg, ctx) => {
+						if (options.tutor) syncTutorFixed(deps, manager, ctx.sessionId);
+						return hostAuthorize?.(msg, ctx);
+					}
+				: undefined;
+		if (wakeLock) manager.subscribe(() => wakeLock.setBusy(manager.busy));
 		// A user's first session: their newest workspace's, else a new chat in their own lobby.
 		const openFirst = (principal?: string) => {
 			const latest = store.listWorkspaces(principal)[0];
@@ -238,10 +268,9 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			port: options.port ?? 0,
 			host: options.host,
 			token: options.token,
-			settings,
-			wakeLock,
+			...(settings && wakeLock && { settings, wakeLock }),
 			feedback,
-			...(authenticate && { authenticate, onFirstSession: (p: string) => openFirst(p), settingsFor: (p: string) => userOf(p).settings, feedbackFor: (p: string) => userOf(p).feedback }),
+			...(authenticate && { authenticate, onFirstSession: (p: string) => openFirst(p), ...(!hosted && { settingsFor: settingsOf }), feedbackFor: feedbackOf }),
 			webDir: options.webDir ?? defaultWebDir,
 			appName: APP_NAME,
 			extensions: [page.extension],
@@ -255,7 +284,8 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 				page.onConnect(send, ctx);
 			},
 			onMessage: page.onMessage,
-			...(options.tutor && { authorizeMessage: (_msg, ctx) => void syncTutorFixed(deps, manager, ctx.sessionId) }),
+			...(authorize && { authorizeMessage: authorize }),
+			...(hosted && { hosted: true }),
 		}));
 		unpublish = page.publishTo((msg, principal) => s.publish(msg, principal));
 		return {

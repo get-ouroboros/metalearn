@@ -380,3 +380,59 @@ test("with tutor fixed for a user, the server refuses their model and effort cha
 		admin.close();
 	}
 });
+
+test("hosted: the server refuses host-wide messages and sends no settings; authorizeMessage runs after the tutor's fix", async () => {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	let memberFix: { effort?: "low" } | undefined = { effort: "low" };
+	const seenByHost: { type: string; principal?: string }[] = [];
+	const m = await startMetalearn({
+		home: join(base, "home"),
+		onWarning: () => {},
+		createTutor: (o) => new FakeTutor(o),
+		authenticate: (req) => req.headers.get("x-user") ?? undefined,
+		tutor: (owner) => (owner === "member" ? memberFix : undefined),
+		hosted: true,
+		authorizeMessage: (msg, ctx) => {
+			seenByHost.push({ type: msg.type, principal: ctx.principal });
+			if (msg.type === "rename") return false;
+			if (msg.type === "setEffort" && msg.effort === "max") return { ...msg, effort: "medium" };
+			return undefined;
+		},
+	});
+	running.push(m);
+	const member = await connect(m, "member");
+	try {
+		await member.waitFor((x) => x.type === "learn.workspaces");
+		for (const [type, id, extra] of [
+			["setSettings", "s1", { settings: { checkUpdates: false } }],
+			["listDirs", "d1", {}],
+			["restart", "r1", {}],
+			["setYolo", "y1", { yolo: true }],
+			["newSession", "n1", { cwd: "/" }],
+		] as const) {
+			member.ws.send(JSON.stringify({ type, id, ...extra }));
+			expect((await member.waitFor((x) => x.type === "rejected" && x.id === id)).message).toMatch(/not available on this server/);
+		}
+		expect(member.got.some((x) => x.type === "settings")).toBe(false);
+		expect(existsSync(join(base, "home", "users", "member", "settings.json"))).toBe(false);
+		// the host's policy sees every message with its principal, host-wide ones included
+		expect(seenByHost.map((s) => s.type)).toEqual(expect.arrayContaining(["setSettings", "listDirs", "restart"]));
+		expect(seenByHost.every((s) => s.principal === "member")).toBe(true);
+		// its refusal is the server's
+		member.ws.send(JSON.stringify({ type: "rename", title: "x", id: "x1" }));
+		expect((await member.waitFor((x) => x.type === "rejected" && x.id === "x1")).message).toBe("Not allowed.");
+		// metalearn's part still runs first: the fix is re-read before the host's verdict, and the Session refuses
+		const tutorOf = () => m.sessions.all("member")[0]!.session.snapshot().roles.tutor!;
+		member.ws.send(JSON.stringify({ type: "setEffort", role: "tutor", effort: "high", id: "e1" }));
+		expect((await member.waitFor((x) => x.type === "rejected" && x.id === "e1")).message).toMatch(/set by your administrator/);
+		memberFix = undefined;
+		// the host's rewrite goes through, with the fix lifted by metalearn's part of the same message
+		member.ws.send(JSON.stringify({ type: "setEffort", role: "tutor", effort: "max", id: "e2" }));
+		for (let i = 0; i < 100 && tutorOf().effort !== "medium"; i++) await Bun.sleep(10);
+		expect(tutorOf().effort).toBe("medium");
+		expect(member.got.some((x) => x.type === "rejected" && x.id === "e2")).toBe(false);
+	} finally {
+		member.close();
+	}
+});
