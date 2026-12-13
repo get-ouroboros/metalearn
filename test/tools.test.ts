@@ -565,7 +565,9 @@ test("show_exercise: vm_features are deduped, vm only, and shown by widget_get",
 	expect((await call({ ...ex, vm_features: ["git"] })).text).toContain("need environment vm");
 	expect((await call({ ...ex, environment: "host", vm_features: ["git"] })).isError).toBe(true);
 	expect((await call({ ...ex, format: "text", vm_features: ["git"] })).text).toContain("terminal format only");
-	expect((await call({ ...ex, environment: "vm", vm_features: ["k3s"] })).isError).toBe(true);
+	expect((await call({ ...ex, environment: "vm", vm_features: ["docker"] })).isError).toBe(true);
+	expect((await call({ ...ex, environment: "vm", setup: "true", vm_features: ["k3s", "git"] })).isError).toBe(false);
+	expect(s.store.listWidgets(s.id).at(-1)!.payload).toMatchObject({ vmFeatures: ["k3s", "git"] });
 	expect((await call({ ...ex, environment: "vm", setup: "true", vm_features: ["git", "git"] })).isError).toBe(false);
 	const w = s.store.listWidgets(s.id).at(-1)!;
 	expect(w.payload).toMatchObject({ vmFeatures: ["git"] });

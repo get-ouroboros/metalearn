@@ -295,13 +295,39 @@ export const terminalEnvironment = (payload: ExercisePayload): TerminalEnvironme
  *  - "git": git for offline work (the VM's network reaches only the Alpine mirror): `apk add git`, an identity and
  *    settings for `user` and root (init.defaultBranch main, core.pager cat, core.editor true, advice off), /srv/git
  *    owned by `user` for local bare "remote" repositories, and the `ml-git` helper for setup scripts (see
- *    VM_GIT_HELPER_USAGE). */
-export const VM_FEATURES = ["git"] as const;
+ *    VM_GIT_HELPER_USAGE).
+ *  - "k3s": a single-node Kubernetes cluster (k3s from Alpine's community repository, after `apk add iptables`, so
+ *    iptables uses nf_tables). The VM boots unkernel's SMP kernel with VM_K3S_CPUS CPUs and VM_K3S_MEMORY_MIB of
+ *    memory, which a browser runs only on a cross-origin isolated page; elsewhere provisioning fails and says so. Pods
+ *    pull images through the server's allowlisted registry route (VM_REGISTRY_PATH, VM_REGISTRY_IMAGES). `kubectl` works
+ *    for root and for `user`. */
+export const VM_FEATURES = ["git", "k3s"] as const;
 export type VmFeature = (typeof VM_FEATURES)[number];
-/** Guest memory of the VM. */
+/** Guest memory of the VM (without the "k3s" feature). */
 export const VM_MEMORY_MIB = 512;
-/** Provisioning the features of a VM running longer is stopped. */
-export const VM_PROVISION_TIMEOUT_MS = 5 * 60_000;
+/** Guest memory of a VM with the "k3s" feature (smaller sizes are tried when the browser can't allocate it). */
+export const VM_K3S_MEMORY_MIB = 3072;
+/** CPUs of a VM with the "k3s" feature: more than one selects unkernel's SMP kernel, the one with cpusets, memory
+ *  cgroups, keys and br_netfilter that the kubelet and containerd need. */
+export const VM_K3S_CPUS = 2;
+/** Provisioning the features of a VM running longer is stopped (k3s downloads about 110 MB of packages, then starts). */
+export const VM_PROVISION_TIMEOUT_MS = 10 * 60_000;
+/** Same-origin URL path of the container registry route the "k3s" feature's containerd pulls images through: the page
+ *  routes the guest's plain-HTTP registry requests here with the registry path (`/v2/...`) appended, like
+ *  VM_APK_PATH (apkRouteBase), and the server proxies them to Docker Hub for VM_REGISTRY_IMAGES only (src/vm-host.ts). */
+export const VM_REGISTRY_PATH = "/ext/learn/vm/registry";
+/** The Docker Hub repositories the registry route serves (any tag or digest), and so the only images pods in the "k3s"
+ *  VM can run: k3s's own (pause, CoreDNS) and a few small ones for exercises. Official images are `library/<name>`
+ *  (`nginx` in a pod spec). The tutor prompt quotes the list. */
+export const VM_REGISTRY_IMAGES = [
+	"rancher/mirrored-pause",
+	"rancher/mirrored-coredns-coredns",
+	"library/busybox",
+	"library/alpine",
+	"library/nginx",
+	"library/httpd",
+	"library/redis",
+] as const;
 /** What the "git" feature's `ml-git` helper does (installed at /usr/local/bin/ml-git; run as root in setup, it acts as
  *  `user`, so what it makes belongs to the learner). The tutor prompt quotes it. */
 export const VM_GIT_HELPER_USAGE = `ml-git repo DIR [COMMITS]      make a repository at DIR with COMMITS (default 3) small commits on main
@@ -320,8 +346,8 @@ export const VM_SCRIPT_TIMEOUT_MS = 180_000;
  *  server (src/vm-host.ts). */
 export const VM_DISTRO_PATH = "/ext/learn/vm/alpine.erofs";
 /** Same-origin URL path of the Alpine package mirror the VM's `apk` reaches: the page routes the guest's plain-HTTP
- *  requests to dl-cdn.alpinelinux.org here with the package path in the `path` query parameter, and the server proxies
- *  them (src/vm-host.ts). */
+ *  requests to dl-cdn.alpinelinux.org here with the package path appended (`/t/<token>` may precede this path, see
+ *  apkRouteBase), and the server proxies them (src/vm-host.ts). */
 export const VM_APK_PATH = "/ext/learn/vm/apk";
 
 /** What a "vm" terminal exercise's `setup` or `verify` script did, as the page reported it. */

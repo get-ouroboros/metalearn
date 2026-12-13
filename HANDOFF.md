@@ -1,14 +1,15 @@
 # Handoff: what the ouroboros packages still need for clean reuse
 
-metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouroboros-web` **6.1.0**. This lists only what needs a change in the upstream ouroboros packages.
+metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouroboros-web` **6.2.0**. This lists only what needs a change in the upstream ouroboros packages.
 
 ## Still open
 
-### Authenticate extension routes for URLs the page can't add a query to
+Nothing.
 
-Without `authenticate`, a request under `/ext/<name>/` must carry `?token=`. The browser VM's `apk` reaches metalearn's package-mirror route through unkernel's `fetchRoutes`, which builds each request URL by appending the guest's path to a fixed base string (`base + "/alpine/v3.24/main/aarch64/x.apk"`), so the token can't sit in the base as a query. metalearn works around it in its own route: the base is `/ext/learn/vm/apk?token=…&path=`, so the guest path lands as the raw value of `path`, and `proxyApk` (`src/vm-host.ts`) reads it from the raw query (not decoded, so a `+` in a package name survives). Both halves of that URL format (`apkRouteBase` for the page, `apkPathOf` for the server) live in `src/vm-urls.ts`.
+## Resolved in 6.2.0
 
-Upstream change: also accept the token in a path segment for extension routes (for example `/ext/<token>/<name>/...`, or a `/t/<token>/ext/<name>/...` prefix), or set an HttpOnly, SameSite=Strict cookie with the token when the page loads with `?token=`, so same-origin subresource requests (workers, `fetch` from a library) are authenticated without the query. metalearn would then route the mirror under a plain path and drop the `path` parameter.
+- The token in a path for extension routes: a request to `/t/<token>/ext/<name>/...` reaches the extension's `onRequest` with `/t/<token>` stripped from `url`. The browser VM's `apk` and the "k3s" feature's registry requests go through unkernel's `fetchRoutes`, which appends the guest's path to a fixed base string, so `apkRouteBase` and `registryRouteBase` (`src/vm-urls.ts`) now return `<origin>/t/<token>/ext/learn/vm/apk` and `.../registry` (no prefix without a token: with `authenticate` the cookie decides). `proxyApk` and `proxyRegistry` (`src/vm-host.ts`) read the guest path from `url.pathname` after their prefix, as real path segments, and ignore a query (containerd adds `?ns=docker.io`). The `path=` parameter, `apkPathOf` and `routePathOf` are gone. The path is never decoded, so a `+` in a package name survives and `%2F` is refused by the allowlists.
+- Cross-origin isolation for the page: `startServer`'s `pageHeaders`. When the VM mode is on, `startMetalearn` and the CLI pass `vmPageHeaders` (`src/vm-host.ts`), which adds `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless` (not `require-corp`, so cross-origin images in the transcript still load). The page can then run unkernel's SMP kernel, which the "k3s" feature needs; the dev page (`scripts/vm-dev.config.ts`) sets the same headers. The routes' own responses are same-origin and need no `Cross-Origin-Resource-Policy`.
 
 ## Resolved in 6.1.0
 

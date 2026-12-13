@@ -2,7 +2,7 @@
 // commands in the learner's shell and a verify script, and prints what the page would report. Dev only
 // (`bun run vm:dev`); the production build doesn't include it.
 
-import { VM_SCRIPT_TIMEOUT_MS } from "../src/types.ts";
+import { VM_FEATURES, VM_SCRIPT_TIMEOUT_MS } from "../src/types.ts";
 import type { Vm } from "./vm.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -23,7 +23,7 @@ $("boot").addEventListener("click", async () => {
 	const t0 = performance.now();
 	try {
 		const { bootVm } = await import("./vm.ts");
-		const features = (["git"] as const).filter((f) => $<HTMLInputElement>(`f-${f}`).checked);
+		const features = VM_FEATURES.filter((f) => $<HTMLInputElement>(`f-${f}`).checked);
 		vm = await bootVm({ features, onProgress: (text) => (status.textContent = text) });
 		status.textContent = `ready (booted in ${Math.round(performance.now() - t0)} ms)`;
 		enable(true);

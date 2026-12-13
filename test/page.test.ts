@@ -728,7 +728,7 @@ const learnHandlers = (vm: boolean) => setup(undefined, vm).page.extension({ ses
 
 test("the learn extension serves /ext/learn/vm/ only with vm on", async () => {
 	const handlers = learnHandlers;
-	const url = new URL("http://localhost/ext/learn/vm/apk?path=/nope");
+	const url = new URL("http://localhost/ext/learn/vm/apk/nope");
 	const on = handlers(true);
 	expect(on.name).toBe("learn");
 	expect((await on.onRequest?.(new Request(url), url, {}))?.status).toBe(404); // the vm handler's own answer: not an allowed path

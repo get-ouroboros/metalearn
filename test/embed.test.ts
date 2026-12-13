@@ -45,6 +45,9 @@ test("serves the page on a free port with the token, opens a lobby session, and 
 	await expect(fetch(`http://127.0.0.1:${m.port}/?token=${m.token}`)).rejects.toThrow();
 });
 
+/** The page's response headers. */
+const headers = async (m: Metalearn) => (await fetch(`http://127.0.0.1:${m.port}/`, { headers: { host: new URL(m.url).host } })).headers;
+
 /** The page's Content-Security-Policy header. */
 const csp = async (m: Metalearn) => (await fetch(`http://127.0.0.1:${m.port}/`, { headers: { host: new URL(m.url).host } })).headers.get("content-security-policy") ?? "";
 
@@ -52,6 +55,17 @@ test("the VM mode follows code running: its page policy is on by default, and of
 	expect(await csp((await start()).m)).toContain("'wasm-unsafe-eval'");
 	expect(await csp((await start({ vm: false })).m)).not.toContain("'wasm-unsafe-eval'");
 	expect(await csp((await start({ code: "off", vm: true })).m)).not.toContain("'wasm-unsafe-eval'");
+});
+
+test("the page is cross-origin isolated only with the VM mode on", async () => {
+	const on = await headers((await start()).m);
+	expect(on.get("cross-origin-opener-policy")).toBe("same-origin");
+	expect(on.get("cross-origin-embedder-policy")).toBe("credentialless");
+	for (const opts of [{ vm: false }, { code: "off" as const, vm: true }]) {
+		const off = await headers((await start(opts)).m);
+		expect(off.get("cross-origin-opener-policy")).toBeNull();
+		expect(off.get("cross-origin-embedder-policy")).toBeNull();
+	}
 });
 
 test("a second launch on the same home reopens the newest workspace's session", async () => {

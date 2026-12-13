@@ -6,7 +6,7 @@
 // draws it), and answers come from widgets instead of free chat.
 
 import { answerLines, decodeParts, partLabel } from "./answers.ts";
-import { type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, isVmExercise, type QuestionSpec, MAX_VM_SCRIPT_CHARS, TERMINAL_TIMEOUT_MS, VM_GIT_HELPER_USAGE, type TerminalEntry, type VmScriptResult, type Widget, type WidgetPayload } from "./types.ts";
+import { type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, isVmExercise, type QuestionSpec, MAX_VM_SCRIPT_CHARS, TERMINAL_TIMEOUT_MS, VM_GIT_HELPER_USAGE, VM_REGISTRY_IMAGES, type TerminalEntry, type VmScriptResult, type Widget, type WidgetPayload } from "./types.ts";
 
 /** The start of each message the harness sends to the tutor on the learner's behalf (PLACEMENT_REQUEST and formatSubmission build them from these). */
 const PLACEMENT_PREFIX = "I'm ready to start. Begin the placement.";
@@ -136,7 +136,7 @@ Two environments (\`environment\`):
 The vm in detail:
 - busybox \`ash\` and busybox tools (no bash, unless your setup runs \`apk add bash\`; GNU tools only if installed with \`apk add\`). The learner is the user \`user\` with passwordless \`sudo\`, starting in /home/user. \`setup\` and \`verify\` run as root.
 - \`setup\` (POSIX sh, at most ${MAX_VM_SCRIPT_CHARS} characters) runs in a fresh VM before the terminal opens: create files, users, a broken config, \`apk add\` packages; chown what the learner should edit to \`user\`. A page reload boots the VM afresh and runs it again, so make it idempotent and quick (each \`apk add\` costs seconds). If it fails you are sent the output and must show a corrected exercise.
-- A plain VM has only Alpine's base system (busybox; no git). \`vm_features\` in \`show_exercise\` opts in to extra software that the page installs before your \`setup\` runs; the only feature is \`["git"]\`. Do not \`apk add git\` in setup when you list it.
+- A plain VM has only Alpine's base system (busybox; no git). \`vm_features\` in \`show_exercise\` opts in to extra software that the page installs before your \`setup\` runs: \`"git"\` and \`"k3s"\` (modules below). Do not \`apk add\` them in setup when you list them.
 - Network: only the Alpine package mirror, through \`apk\`. No curl to the internet. No TTY and empty stdin (no editors, pagers or password prompts); each command is limited to ${TERMINAL_TIMEOUT_MS / 1000} s. The shell keeps its directory and variables between commands.
 - The VM lives in the learner's browser: you cannot look inside it with your tools. You see it only through the command log and your optional \`verify\` script, which runs as root when they submit and whose output and exit code come with the submission. Have verify print facts (file contents, \`id\`, \`stat -c\`, test results), not verdicts, and change nothing; you judge them.
 - Commands the learner ran before a reload are in the log, but their changes in the VM are gone: log lines after a reload are marked "VM restarted (setup ran again)". Grade with that in mind.
@@ -154,6 +154,13 @@ ${VM_GIT_HELPER_USAGE}
   - A repo with history to explore (log, diff, blame, checkout an old commit): \`ml-git repo /home/user/proj 6\`.
   - A remote with a colleague's new commit, so the learner must fetch or pull before pushing: \`ml-git repo /home/user/proj 3 && ml-git remote origin /home/user/proj && ml-git as Alex alex@example.com -- git clone /srv/git/origin.git /tmp/alex && cd /tmp/alex && ml-git as Alex alex@example.com -- git commit --allow-empty -m "Alex's change" && ml-git as Alex alex@example.com -- git push origin main\` (the clone is made as the learner, so it is theirs; \`rm -rf /tmp/alex\` when done).
   - A merge conflict on two branches: \`ml-git repo /home/user/proj 2\`, \`su user -c 'git -C /home/user/proj switch -c feature'\`, \`ml-git commit /home/user/proj "Feature edit" notes.txt "feature version"\`, \`su user -c 'git -C /home/user/proj switch main'\`, \`ml-git commit /home/user/proj "Main edit" notes.txt "main version"\`: merging feature into main then conflicts in notes.txt.
+
+The k3s module (\`vm_features: ["k3s"]\`):
+- The page installs k3s (single-node Kubernetes), starts it and waits until the node is Ready and the \`default\` service account exists, before your \`setup\` runs. \`kubectl\` works as root in setup and verify, and as \`user\` for the learner. The first boot takes a few minutes (downloads, then about a minute for k3s), so use it only for Kubernetes exercises, and keep setup short.
+- Pods can pull only these Docker Hub images: ${VM_REGISTRY_IMAGES.join(", ")} (k3s's own pause and CoreDNS images are among them). Official images by short name: \`nginx\`, \`busybox:1.37\`, \`alpine\`, \`httpd\`, \`redis\`. Any other image fails with ErrImagePull.
+- Limits: NetworkPolicy objects are accepted but NOT enforced, so never set an exercise that relies on enforcement. No hostPort, no LoadBalancer services, no Ingress controller, no metrics (\`kubectl top\` fails) and no default StorageClass (hostPath volumes work). ClusterIP and NodePort services, Deployments, ConfigMaps, Secrets, Jobs, probes, rollouts, RBAC, namespaces and DNS work.
+- Setup should wait for what it creates: \`kubectl rollout status deploy/web --timeout=120s\` or \`kubectl wait --for=condition=Available deploy/web --timeout=120s\`. Verify can print facts with \`kubectl get ... -o jsonpath\` (replicas, image, labels, pod phase).
+- If provisioning fails because the page cannot run the multi-CPU VM that k3s needs (the setup-failed message says so), do not retry k3s: set a non-k3s exercise or explain the concept instead.
 ` : ""}
 - Use them for hands-on subskills: the learner doing the thing beats describing it. Set the scenario up first with your own tools (files, a git repo, a broken config in the scratch folder); the learner's shell starts in the same folder.
 - ${vm ? "The host shell" : "The shell"} is REAL and NOT sandboxed: it runs with the learner's own permissions on their computer. Never ask for anything destructive, anything outside the scratch folder, installs, sudo, or network use, unless the task truly needs it and says so.${vm ? " (The vm has none of these concerns.)" : ""}
@@ -171,7 +178,7 @@ export function setupFailedNotice(widget: Widget, result: VmScriptResult): strin
 		"",
 		fenced(out.length > VERIFY_OUTPUT_CHARS ? `${out.slice(0, VERIFY_OUTPUT_CHARS)}\n[output cut: ${out.length - VERIFY_OUTPUT_CHARS} more characters]` : out || "(no output)"),
 		"",
-		"The learner cannot do this exercise as it is. The failure may be in provisioning the `vm_features` (the git feature: an install that failed; the output above says which) rather than in your script: if so, drop or change the feature, or the exercise. Otherwise fix the setup script (check it is POSIX sh for busybox ash, each `apk add` package name exists in Alpine, and it needs no network but the package mirror) and show a corrected exercise with `show_exercise`, which replaces this one. In your intro, say briefly that the first one failed to prepare.",
+		"The learner cannot do this exercise as it is. The failure may be in provisioning the `vm_features` (an install that failed, or for k3s a cluster that did not come up or a page that cannot run the multi-CPU VM; the output above says which) rather than in your script: if so, drop or change the feature, or the exercise. Otherwise fix the setup script (check it is POSIX sh for busybox ash, each `apk add` package name exists in Alpine, and it needs no network but the package mirror) and show a corrected exercise with `show_exercise`, which replaces this one. In your intro, say briefly that the first one failed to prepare.",
 	].join("\n");
 }
 

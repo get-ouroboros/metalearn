@@ -20,6 +20,7 @@
 	<p>Boots the exercise VM of web/vm.ts without the ouroboros server. Dev only: <code>bun run vm:dev</code>.</p>
 	<p>Status: <span id="status">not started</span></p>
 	<label><input id="f-git" type="checkbox" style="width:auto"> git</label>
+	<label><input id="f-k3s" type="checkbox" style="width:auto"> k3s</label>
 	<button id="boot" type="button">Boot the VM</button>
 	<label for="setup">Setup script (runs as root after boot)</label>
 	<textarea id="setup" spellcheck="false">mkdir -p /home/user/work && echo hello > /home/user/work/hello.txt && chown -R user /home/user/work</textarea>

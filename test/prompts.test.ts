@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { formatSubmission, isHarnessMessage, setupFailedNotice, lobbySidePrompt, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, plannerPrompt, SIDE_APPEND, tutorPrompt } from "../src/prompts.ts";
-import { DONT_KNOW, VM_GIT_HELPER_USAGE, type ExamPayload, QuestionPayload, type ExercisePayload, type TerminalEntry, type Widget, type WidgetPayload } from "../src/types.ts";
+import { DONT_KNOW, VM_GIT_HELPER_USAGE, VM_REGISTRY_IMAGES, type ExamPayload, QuestionPayload, type ExercisePayload, type TerminalEntry, type Widget, type WidgetPayload } from "../src/types.ts";
 
 const widget = (id: number, payload: WidgetPayload): Widget => ({ id, workspaceId: "w", payload, status: "submitted", createdAt: "2026-01-01T00:00:00Z" });
 
@@ -228,10 +228,11 @@ test("the tutor prompt covers the VM only when it is on", () => {
 	const on = tutorPrompt({ ...info, vm: true });
 	for (const w of ["**host**", "**vm**", "Alpine Linux 3.24 (aarch64)", "busybox", "apk add bash", "passwordless", "/home/user", "run as root", "Linux administration", "30 s", "No TTY", "idempotent", "facts", "VM restarted", "only the Alpine package mirror"]) expect(on).toContain(w);
 	expect(on).toContain("git on a repo you made");
-	for (const w of ["vm_features", '["git"]', "do not `apk add git`".replace("do", "Do"), "Learner <learner@example.com>", "core.editor true", "git commit -m", "git merge --no-edit", "never `-i`", "/srv/git/origin.git", "su user -c", "chown -R user:user", "ml-git repo /home/user/proj 6", "ml-git as Alex alex@example.com -- git push", "merging feature into main"]) expect(on).toContain(w);
+	for (const w of ["vm_features", '["git"]', "Do not `apk add` them", "Learner <learner@example.com>", "core.editor true", "git commit -m", "git merge --no-edit", "never `-i`", "/srv/git/origin.git", "su user -c", "chown -R user:user", "ml-git repo /home/user/proj 6", "ml-git as Alex alex@example.com -- git push", "merging feature into main"]) expect(on).toContain(w);
 	expect(on).toContain(VM_GIT_HELPER_USAGE);
 	expect(on).toContain("```\n" + VM_GIT_HELPER_USAGE + "\n```");
-	expect(on.toLowerCase()).not.toContain("k3s");
+	for (const w of ['vm_features: ["k3s"]', "ErrImagePull", "NOT enforced", "hostPort", "LoadBalancer", "Ingress", "StorageClass", "kubectl rollout status", "kubectl wait --for=condition=Available", "jsonpath", "multi-CPU", "a few minutes", "busybox:1.37", ...VM_REGISTRY_IMAGES]) expect(on).toContain(w);
+	expect(on).not.toContain("the only feature");
 	// vm without terminal exercises says nothing about either
 	expect(tutorPrompt({ ...info, terminal: false, vm: true })).not.toContain("Alpine");
 });
@@ -256,5 +257,7 @@ test("the setup-failed notice names the widget, the output and the fix", () => {
 	expect(text).toContain("apk: boom");
 	expect(text).toContain("show a corrected exercise");
 	expect(text).toContain("provisioning");
+	expect(text).toContain("multi-CPU");
+	expect(text).not.toContain("git feature");
 	expect(setupFailedNotice(widget(9, vmEx), { ok: false, output: "", exitCode: null, durationMs: 1 })).toContain("did not finish");
 });

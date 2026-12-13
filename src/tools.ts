@@ -434,7 +434,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 					.array(z.enum(VM_FEATURES))
 					.optional()
 					.describe(
-						`Only with environment vm, optional. Extra software the page installs before your setup runs; a plain VM has only Alpine's base system (busybox, no git). The only feature is git: git configured for the learner (identity, branch main, no pager or editor), /srv/git for bare remotes, and the ml-git helper for your setup. Do not \`apk add\` git in setup when you list it here.`,
+						`Only with environment vm, optional. Extra software the page installs before your setup runs; a plain VM has only Alpine's base system (busybox, no git). git: git configured for the learner (identity, branch main, no pager or editor), /srv/git for bare remotes, and the ml-git helper for your setup. k3s: a single-node Kubernetes cluster with kubectl for root and the learner, pulling only the allowlisted images (see the prompt); it takes minutes to start, so use it only for Kubernetes exercises. Do not \`apk add\` git or k3s in setup when you list them here.`,
 					),
 			},
 			guarded((a, extra) => {

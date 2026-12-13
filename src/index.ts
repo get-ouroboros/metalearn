@@ -29,7 +29,7 @@ import { type CliCommand, type CliConfig, CliError, HELP, parseCli, relaunchArgs
 import { APP_NAME } from "./defaults.ts";
 import { LearnStore } from "./db.ts";
 import { learnPage } from "./page.ts";
-import { vmPageCsp } from "./vm-host.ts";
+import { vmPageCsp, vmPageHeaders } from "./vm-host.ts";
 import { createTerminalRunner } from "./terminal.ts";
 import { createSessionManager, openWorkspace, resumeSession, SessionStores, type SessionDeps } from "./session.ts";
 
@@ -230,7 +230,7 @@ const serve = (p: number) =>
 		appName: APP_NAME,
 		remoteControl: remote,
 		extensions: [page.extension],
-		...(cfg.vm && { contentSecurityPolicy: vmPageCsp }),
+		...(cfg.vm && { contentSecurityPolicy: vmPageCsp, pageHeaders: vmPageHeaders }),
 		onConnect: page.onConnect,
 		onMessage: page.onMessage,
 		// /restart: from source, rebuild the web UI, then relaunch on the same URL; the binary only relaunches into an

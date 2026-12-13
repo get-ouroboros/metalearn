@@ -1,7 +1,7 @@
 // Vite's dev server for web/vm-dev.html (`bun run vm:dev`): the VM test page, plus a dev-only middleware that serves
 // what the real server serves under /ext/learn/ (src/page.ts) through the same vmHandler (src/vm-host.ts): the Alpine
 // image at VM_DISTRO_PATH and the package mirror proxy at VM_APK_PATH (no token in dev). Not part of the production
-// build.
+// build. The page is cross-origin isolated (COOP same-origin, COEP credentialless, as vmPageHeaders in src/vm-host.ts), which unkernel's SMP kernel and so the "k3s" feature need.
 
 import { defineWebConfig } from "@get-ouroboros/ouroboros-web/vite-config";
 import type { Plugin } from "vite";
@@ -35,4 +35,5 @@ const vmRoutes = (): Plugin => ({
 });
 
 const base = defineWebConfig({ root: `${import.meta.dirname}/../web` });
-export default { ...base, plugins: [...(base.plugins ?? []), vmRoutes()] };
+const isolation = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "credentialless" };
+export default { ...base, server: { ...base.server, headers: { ...base.server?.headers, ...isolation } }, plugins: [...(base.plugins ?? []), vmRoutes()] };

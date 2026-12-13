@@ -20,7 +20,7 @@ import {
 import { APP_NAME, DEFAULTS } from "./defaults.ts";
 import { encodeOwner, LearnStore } from "./db.ts";
 import { learnPage } from "./page.ts";
-import { vmPageCsp } from "./vm-host.ts";
+import { vmPageCsp, vmPageHeaders } from "./vm-host.ts";
 import { createSessionManager, openWorkspace, type SessionDeps, SessionStores } from "./session.ts";
 import { createTerminalRunner } from "./terminal.ts";
 import type { CodeMode } from "./tutor-backend.ts";
@@ -192,7 +192,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			webDir: options.webDir ?? defaultWebDir,
 			appName: APP_NAME,
 			extensions: [page.extension],
-			...(vm && { contentSecurityPolicy: vmPageCsp }),
+			...(vm && { contentSecurityPolicy: vmPageCsp, pageHeaders: vmPageHeaders }),
 			onConnect: page.onConnect,
 			onMessage: page.onMessage,
 		}));
