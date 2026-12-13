@@ -18,6 +18,7 @@ import {
 	type SessionFork,
 	SessionManager,
 	SessionStore,
+	type ApiUsage,
 } from "@get-ouroboros/ouroboros-server";
 import { TUTOR } from "./defaults.ts";
 import { redactHistory, redacting, withSend } from "./redact.ts";
@@ -67,6 +68,8 @@ export interface SessionDeps {
 	/** The model and effort the tutor must use for `owner`, read at every real query: they win over the session's own
 	 *  (saved or chosen on the page). `model` is `claude:<id>` or a bare id. (`tutor` above is the default config.) */
 	forceTutor?: (owner: string | undefined) => { model?: string; effort?: Effort } | undefined;
+	/** Called once per Claude API response of the tutor, its side chats and the lobby Planner, with the session's owner. */
+	onUsage?: (owner: string | undefined, usage: ApiUsage) => void;
 }
 
 /** The saved-session stores of every session built (closed ones too), so their transcripts can be flushed on removal,
@@ -157,13 +160,14 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 	const listFeedback: TutorBackendOptions["listFeedback"] = feedback && (() => feedback.list());
 	const { env, forceTutor } = deps;
 	// Asked at each query, so the owner's current values apply from the next one.
-	const { permissionPrompts, userSettings, canAuthor } = deps;
-	const host: Pick<TutorBackendOptions, "env" | "forced" | "permissionPrompts" | "userSettings" | "canAuthor"> = {
+	const { permissionPrompts, userSettings, canAuthor, onUsage } = deps;
+	const host: Pick<TutorBackendOptions, "env" | "forced" | "permissionPrompts" | "userSettings" | "canAuthor" | "onApiUsage"> = {
 		...(permissionPrompts !== undefined && { permissionPrompts }),
 		...(userSettings !== undefined && { userSettings }),
 		...(canAuthor && { canAuthor: () => canAuthor(owner) }),
 		...(env && { env: typeof env === "function" ? () => env(owner) : env }),
 		...(forceTutor && { forced: () => forceTutor(owner) }),
+		...(onUsage && { onApiUsage: (u: ApiUsage) => onUsage(owner, u) }),
 	};
 	let first = true;
 	return (kind, { side, ...o }) => {

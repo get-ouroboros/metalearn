@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ClaudeBackend, loadSaved } from "@get-ouroboros/ouroboros-server";
+import { type ApiUsage, ClaudeBackend, loadSaved } from "@get-ouroboros/ouroboros-server";
 import { LearnStore } from "../src/db.ts";
 import { TUTOR } from "../src/defaults.ts";
 import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, closeSideChatsOnClosedBook } from "../src/session.ts";
@@ -569,4 +569,20 @@ test("feedbackFor serves the sessions that have an owner, feedback the others", 
 	const report = { title: "t", details: "d", category: "bug" } as never;
 	for (const t of tutors) void t.opts.onFeedback?.(report);
 	expect(added).toEqual(["shared:u", "alice:o"]);
+});
+
+test("onUsage gets the owner and each usage reported by a backend, side chats included", () => {
+	const seen: [string | undefined, unknown][] = [];
+	const { deps, tutors } = setup({ onUsage: (owner, u) => void seen.push([owner, u]) });
+	const dir = deps.sessionsDir;
+	const ask = { askPermission: async () => true, askQuestion: async () => undefined };
+	const usage = { input: 1, output: 2 } as unknown as ApiUsage;
+	for (const side of [false, true]) {
+		backendFactory(deps, "s1", dir, new SessionStores().get("s1") as never, undefined, "alice")("claude", { role: TUTOR, model: "m", effort: "low", side, ...ask });
+		tutors.at(-1)!.opts.onApiUsage!(usage);
+	}
+	expect(seen).toEqual([["alice", usage], ["alice", usage]]);
+	const plain = setup();
+	backendFactory(plain.deps, "s1", dir, new SessionStores().get("s1") as never)("claude", { role: TUTOR, model: "m", effort: "low", ...ask });
+	expect(plain.tutors.at(-1)!.opts.onApiUsage).toBeUndefined();
 });

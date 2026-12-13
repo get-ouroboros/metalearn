@@ -16,6 +16,7 @@ import {
 	startServer,
 	type ServerOptions,
 	WakeLock,
+	type ApiUsage,
 } from "@get-ouroboros/ouroboros-server";
 import { APP_NAME, DEFAULTS } from "./defaults.ts";
 import { encodeOwner, LearnStore } from "./db.ts";
@@ -25,6 +26,7 @@ import { createSessionManager, openWorkspace, type SessionDeps, SessionStores } 
 import { createTerminalRunner } from "./terminal.ts";
 import type { CodeMode } from "./tutor-backend.ts";
 
+export type { ApiUsage };
 export { APP_NAME, DEFAULTS } from "./defaults.ts";
 export { LearnStore } from "./db.ts";
 export { learnPage, type LearnPage, type LearnPageOptions } from "./page.ts";
@@ -101,6 +103,10 @@ export interface MetalearnOptions {
 	/** The model and effort the tutor must use for the owner, read at every real query: they win over the session's own,
 	 *  saved or chosen on the page, and over `model` and `effort`. `model` is `claude:<id>` or a bare id. */
 	tutor?: SessionDeps["forceTutor"];
+	/** Called once per Claude API response of the tutor, its /btw side chats and the lobby Planner (subagent and
+	 *  `unattributed` remainders included), with the session's owner: the principal from `authenticate`, undefined in
+	 *  single-user use. A throw is ignored. */
+	onUsage?: SessionDeps["onUsage"];
 	/** Signs users in: maps a request to a user id (the principal), or undefined to refuse it (401). With it one process
 	 *  serves many users, each seeing only their own workspaces, chats, plans, settings and feedback, and the access token
 	 *  is not used. Without it metalearn is single-user. A host that builds courses or reads progress for a user goes
@@ -199,6 +205,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			createTutor: options.createTutor,
 			env: options.env,
 			forceTutor: options.tutor,
+			onUsage: options.onUsage,
 		};
 		// metalearn's own policy and headers (the VM's), then the host's.
 		const csp = composed(vm ? vmPageCsp : undefined, options.contentSecurityPolicy);

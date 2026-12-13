@@ -111,6 +111,18 @@ test("env and tutor options reach the tutor's backend options", async () => {
 	expect(m.sessions.all()[0]!.session.snapshot().roles.tutor).toMatchObject({ spec: "claude:forced", effort: "low" });
 });
 
+test("onUsage gets each response's usage with the session's owner", async () => {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	const made: FakeTutor[] = [];
+	const got: unknown[] = [];
+	const m = await startMetalearn({ home: join(base, "home"), onWarning: () => {}, createTutor: (o) => (made.push(new FakeTutor(o)), made.at(-1)!), onUsage: (owner, u) => void got.push([owner, u]) });
+	running.push(m);
+	const usage = { model: "claude-opus-5-5", input: 1, output: 2, cacheWrite: 3, cacheRead: 4 };
+	made[0]!.opts.onApiUsage!(usage);
+	expect(got).toEqual([[undefined, usage]]);
+});
+
 test("createTutorBackend and tutorBackendOptions are exported", async () => {
 	const api = await import("../src/embed.ts");
 	expect(typeof api.createTutorBackend).toBe("function");
