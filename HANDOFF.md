@@ -1,10 +1,19 @@
 # Handoff: what the ouroboros packages still need for clean reuse
 
-metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouroboros-web` **5.1.0**. This lists only what needs a change in the upstream ouroboros packages.
+metalearn is built on `@get-ouroboros/ouroboros-server` and `@get-ouroboros/ouroboros-web` **6.1.0**. This lists only what needs a change in the upstream ouroboros packages.
 
 ## Still open
 
-Nothing at the moment.
+### Authenticate extension routes for URLs the page can't add a query to
+
+Without `authenticate`, a request under `/ext/<name>/` must carry `?token=`. The browser VM's `apk` reaches metalearn's package-mirror route through unkernel's `fetchRoutes`, which builds each request URL by appending the guest's path to a fixed base string (`base + "/alpine/v3.24/main/aarch64/x.apk"`), so the token can't sit in the base as a query. metalearn works around it in its own route: the base is `/ext/learn/vm/apk?token=…&path=`, so the guest path lands as the raw value of `path`, and `proxyApk` (`src/vm-host.ts`) reads it from the raw query (not decoded, so a `+` in a package name survives). Both halves of that URL format (`apkRouteBase` for the page, `apkPathOf` for the server) live in `src/vm-urls.ts`.
+
+Upstream change: also accept the token in a path segment for extension routes (for example `/ext/<token>/<name>/...`, or a `/t/<token>/ext/<name>/...` prefix), or set an HttpOnly, SameSite=Strict cookie with the token when the page loads with `?token=`, so same-origin subresource requests (workers, `fetch` from a library) are authenticated without the query. metalearn would then route the mirror under a plain path and drop the `path` parameter.
+
+## Resolved in 6.1.0
+
+- The page can compile WebAssembly: `startServer`'s `contentSecurityPolicy`. When the VM mode is on, metalearn passes `vmPageCsp` (`src/vm-host.ts`): `script-src` gains `'wasm-unsafe-eval'`, and `worker-src` is `'self' blob:` because unkernel's web entry starts its workers from `blob:` URLs (they inherit the page's policy, so the kernel compiles there too).
+- Extension HTTP routes: `ExtensionHandlers.name` and `onRequest`. `learnPage`'s extension is named `learn`, and its `onRequest` serves the Alpine image (`VM_DISTRO_PATH`, with `Range`) and the package mirror (`VM_APK_PATH`) through `vmHandler`. The VM mode is now on by default whenever code running is (`--no-vm` turns it off), and the dev page (`bun run vm:dev`) is only a test harness.
 
 ## Resolved in 5.1.0
 
