@@ -3,7 +3,14 @@
 // handlers (Request -> Response): the learn page's extension serves them under /ext/learn/ (page.ts), and the dev page's
 // Vite middleware (web/vm-dev.html) calls them too. `vmPageCsp` and `vmPageHeaders` are the page policy and
 // headers the VM needs.
+//
+// The immutable files these routes proxy (`.apk` packages, registry blobs and manifests fetched by digest) are also kept
+// on the server's disk (VmCache, below), in a `metalearn/vm` directory next to unkernel's download cache, and are
+// answered with `cache-control: immutable` so the browser keeps them too. APKINDEX files and manifests fetched by tag
+// change, so they are always proxied (`no-cache`).
 
+import { mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
+import { dirname, join, resolve, sep } from "node:path";
 import type { CspDirectives } from "@get-ouroboros/ouroboros-server";
 import { VM_APK_PATH, VM_DISTRO_PATH, VM_REGISTRY_IMAGES, VM_REGISTRY_PATH } from "./types.ts";
 
@@ -55,6 +62,162 @@ export function vmPageHeaders(h: Record<string, string>): Record<string, string>
 	return { ...h, "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "credentialless" };
 }
 
+const IMMUTABLE = "public, max-age=31536000, immutable";
+const CACHE_KEY = /^[A-Za-z0-9._+-]+(\/[A-Za-z0-9._+-]+)*$/;
+
+/** unkernel's cache directory's sibling `metalearn/vm` ($UNKERNEL_CACHE_DIR / $XDG_CACHE_HOME / ~/.cache, as unkernel picks
+ *  it), so one place holds everything the VM downloads. unkernel is loaded lazily, as in distroPath. */
+async function defaultCacheDir(): Promise<string> {
+	const { defaultCacheDir: unkernelDir } = await import("unkernel/node");
+	return join(dirname(unkernelDir()), "metalearn", "vm");
+}
+
+/** The size cap in bytes: METALEARN_VM_CACHE_MAX_MB (default 2048). */
+function defaultMaxBytes(): number {
+	const mb = Number(process.env.METALEARN_VM_CACHE_MAX_MB);
+	return (Number.isFinite(mb) && mb > 0 ? mb : 2048) * 1024 * 1024;
+}
+
+/** What VmCache.fill checks before it keeps a download. */
+export interface VmCacheEntry {
+	/** The content type to answer with. */
+	type: string;
+	/** The content-length the upstream announced: the bytes received must match. */
+	length?: number;
+	/** `sha256:<hex>` the bytes must hash to (blobs and manifests fetched by digest). */
+	digest?: string;
+}
+
+/** A disk cache of the immutable VM downloads, below `dir` (default: see defaultCacheDir; resolved on first use). A file is
+ *  `<dir>/<key>` plus a `<key>.json` sidecar with its content type (and digest); keys are built only from validated
+ *  path components (`apk/alpine/v3.24/main/aarch64/x.apk`, `blobs/sha256/<hex>`, `manifests/sha256/<hex>`).
+ *
+ *  A miss is filled by teeing the upstream body: one branch goes to the client, the other to `<file>.<id>.tmp`, hashed
+ *  and counted as it goes. Only a complete download whose length (when announced) and sha256 (when the key is a digest) match is
+ *  renamed into place, so a reader never sees a partial file. If the client goes away the download still finishes into
+ *  the cache (the other branch keeps reading). A key already being filled is not downloaded twice: the later request
+ *  just proxies. When the files exceed `maxBytes`, the least recently used (by mtime, touched on a hit) are deleted
+ *  until 90% of it remains. Any disk failure only turns caching off for that file, with one warning. */
+export class VmCache {
+	#opts: { dir?: string; maxBytes?: number };
+	#dir: Promise<string> | undefined;
+	#warned = false;
+	#filling = new Map<string, Promise<void>>();
+	#evicting: Promise<void> = Promise.resolve();
+
+	constructor(opts: { dir?: string; maxBytes?: number } = {}) {
+		this.#opts = opts;
+	}
+
+	/** Resolves when every download in progress has been kept or dropped, and the eviction after it has run. */
+	async idle(): Promise<void> {
+		while (this.#filling.size) await Promise.all(this.#filling.values());
+		await this.#evicting;
+	}
+
+	#warn(e: unknown): void {
+		if (this.#warned) return;
+		this.#warned = true;
+		console.warn(`metalearn: the VM download cache is not usable, proxying without it: ${(e as Error)?.message ?? e}`);
+	}
+
+	/** The file path of `key`, refusing anything that is not plain path components. */
+	async #path(key: string): Promise<string> {
+		if (!CACHE_KEY.test(key) || key.split("/").some((c) => c === "." || c === "..")) throw new Error(`bad cache key ${key}`);
+		const dir = resolve(await (this.#dir ??= this.#opts.dir ? Promise.resolve(this.#opts.dir) : defaultCacheDir()));
+		const path = resolve(dir, key);
+		if (!path.startsWith(dir + sep)) throw new Error(`bad cache key ${key}`);
+		return path;
+	}
+
+	/** The kept file for `key` (touched, so eviction sees it used), or undefined. Never throws. */
+	async hit(key: string): Promise<{ file: ReturnType<typeof Bun.file>; size: number; type: string; digest?: string } | undefined> {
+		try {
+			const path = await this.#path(key);
+			const file = Bun.file(path);
+			if (!(await file.exists())) return undefined;
+			const meta = JSON.parse(await Bun.file(`${path}.json`).text()) as { type?: string; digest?: string };
+			const now = new Date();
+			void utimes(path, now, now).catch(() => {});
+			return { file, size: file.size, type: meta.type ?? "application/octet-stream", digest: meta.digest };
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** The body to send for `res`, while a copy goes to the cache in the background (see the class comment). `res.body` itself when
+	 *  `key` is already being filled or the body is missing. */
+	tee(key: string, res: Response, entry: VmCacheEntry): ReadableStream<Uint8Array> | null {
+		if (!res.body || this.#filling.has(key)) return res.body;
+		const [client, copy] = res.body.tee();
+		const job = this.#fill(key, copy, entry)
+			.catch((e: unknown) => {
+				this.#warn(e);
+				void copy.cancel().catch(() => {});
+			})
+			.finally(() => this.#filling.delete(key));
+		this.#filling.set(key, job);
+		return client;
+	}
+
+	async #fill(key: string, body: ReadableStream<Uint8Array>, entry: VmCacheEntry): Promise<void> {
+		const path = await this.#path(key);
+		await mkdir(dirname(path), { recursive: true });
+		const tmp = `${path}.${crypto.randomUUID()}.tmp`;
+		const sink = Bun.file(tmp).writer();
+		const hasher = new Bun.CryptoHasher("sha256");
+		let size = 0;
+		try {
+			for await (const chunk of body) {
+				sink.write(chunk);
+				hasher.update(chunk);
+				size += chunk.length;
+			}
+			await sink.end();
+			if (entry.length !== undefined && size !== entry.length) return void (await rm(tmp, { force: true }));
+			if (entry.digest && `sha256:${hasher.digest("hex")}` !== entry.digest) return void (await rm(tmp, { force: true }));
+			await Bun.write(`${path}.json`, JSON.stringify({ type: entry.type, digest: entry.digest }));
+			await rename(tmp, path);
+		} catch (e) {
+			await Promise.resolve(sink.end()).catch(() => {});
+			await rm(tmp, { force: true }).catch(() => {});
+			// A broken upstream stream is not the cache's fault; a disk error is.
+			if ((e as NodeJS.ErrnoException)?.code) throw e;
+			return;
+		}
+		this.#evicting = this.#evicting.then(() => this.#evict()).catch(() => {});
+	}
+
+	/** Deletes the least recently used files when the total is over the cap, until 90% of it is left. */
+	async #evict(): Promise<void> {
+		const max = this.#opts.maxBytes ?? defaultMaxBytes();
+		const dir = resolve(await (this.#dir as Promise<string>));
+		const files = new Map<string, { size: number; mtime: number }>();
+		let total = 0;
+		for (const rel of await readdir(dir, { recursive: true })) {
+			if (rel.endsWith(".tmp")) continue;
+			const st = await stat(join(dir, rel)).catch(() => undefined);
+			if (!st?.isFile()) continue;
+			files.set(rel, { size: st.size, mtime: st.mtimeMs });
+			total += st.size;
+		}
+		if (total <= max) return;
+		const data = [...files].filter(([rel]) => !rel.endsWith(".json")).toSorted((a, b) => a[1].mtime - b[1].mtime);
+		for (const [rel, f] of data) {
+			if (total <= max * 0.9) break;
+			await rm(join(dir, rel), { force: true });
+			await rm(join(dir, `${rel}.json`), { force: true });
+			total -= f.size + (files.get(`${rel}.json`)?.size ?? 0);
+		}
+	}
+}
+
+/** The response for a kept file: GET with the file, HEAD without a body. */
+function cachedResponse(req: Request, hit: NonNullable<Awaited<ReturnType<VmCache["hit"]>>>, extra: Record<string, string> = {}): Response {
+	const headers = new Headers({ "x-content-type-options": "nosniff", "content-type": hit.type, "content-length": String(hit.size), "cache-control": IMMUTABLE, ...extra });
+	return new Response(req.method === "HEAD" ? null : hit.file, { status: 200, headers });
+}
+
 /** A single `bytes=` range of a file of `size` bytes: [start, end] inclusive, "none" (no or unusable header: serve it
  *  whole) or "unsatisfiable". */
 function parseRange(header: string | null, size: number): [number, number] | "none" | "unsatisfiable" {
@@ -91,12 +254,19 @@ export async function serveDistro(req: Request, path: string): Promise<Response>
 /** Proxies a package or index request to VM_APK_PATH (the package path follows it: `/alpine/v3.24/main/aarch64/x.apk`) to the
  *  Alpine mirror: GET only, only the paths APK_ALLOWED names (anything else is 404). The path is used as it arrives, never
  *  decoded (a `+` stays, `%2F` is refused), and a query is ignored. `url` is the request's URL as the server's `onRequest`
- *  gives it (the `/t/<token>` prefix already stripped). The body is streamed back with its content type and length. */
-export async function proxyApk(req: Request, fetchImpl: typeof fetch = fetch, url: URL = new URL(req.url)): Promise<Response> {
+ *  gives it (the `/t/<token>` prefix already stripped). The body is streamed back with its content type and length. A `.apk` file
+ *  (its name has the version, so it never changes) is kept in `cache` when one is given and served from it afterwards,
+ *  with an immutable `cache-control`; indexes are always fetched (`no-cache`). */
+export async function proxyApk(req: Request, fetchImpl: typeof fetch = fetch, url: URL = new URL(req.url), cache?: VmCache): Promise<Response> {
 	if (req.method !== "GET") return text(405, "Method not allowed", { allow: "GET" });
 	if (!url.pathname.startsWith(`${VM_APK_PATH}/`)) return text(404, "Not found");
 	const rest = url.pathname.slice(VM_APK_PATH.length);
 	if (!APK_ALLOWED.test(rest)) return text(404, "Not found");
+	const key = cache && rest.endsWith(".apk") ? `apk${rest}` : undefined;
+	if (cache && key) {
+		const hit = await cache.hit(key);
+		if (hit) return cachedResponse(req, hit);
+	}
 	let res: Response;
 	try {
 		res = await fetchImpl(`${APK_MIRROR}${rest}`, { headers: { "user-agent": "metalearn" }, redirect: "follow" });
@@ -105,10 +275,12 @@ export async function proxyApk(req: Request, fetchImpl: typeof fetch = fetch, ur
 	}
 	if (res.status === 404) return text(404, "Not found");
 	if (!res.ok) return text(502, `The package mirror answered ${res.status}`);
-	const headers = new Headers({ "x-content-type-options": "nosniff", "content-type": res.headers.get("content-type") ?? "application/octet-stream", "cache-control": "no-cache" });
+	const type = res.headers.get("content-type") ?? "application/octet-stream";
+	const headers = new Headers({ "x-content-type-options": "nosniff", "content-type": type, "cache-control": key ? IMMUTABLE : "no-cache" });
 	const length = res.headers.get("content-length");
 	if (length) headers.set("content-length", length);
-	return new Response(res.body, { status: 200, headers });
+	const body = cache && key ? cache.tee(key, res, { type, length: length ? Number(length) : undefined }) : res.body;
+	return new Response(body, { status: 200, headers });
 }
 
 /** Where the container registry is and where it hands out anonymous pull tokens. */
@@ -183,8 +355,11 @@ async function registryFetch(url: string, repo: string, method: string, accept: 
 
 /** Proxies a container registry request to VM_REGISTRY_PATH (the registry path follows it: `/v2/...`; a query such as
  *  containerd's `?ns=docker.io` is ignored, and `url` is as in proxyApk) to Docker Hub: GET and HEAD only; `/v2/` and the manifests and blobs of the VM_REGISTRY_IMAGES only, anything else is 404. Fetches an anonymous pull
- *  token per repository (cached), forwards `Accept` for manifests, and streams the body with its content type, length and digest. */
-export async function proxyRegistry(req: Request, fetchImpl: typeof fetch = fetch, url: URL = new URL(req.url)): Promise<Response> {
+ *  token per repository (cached), forwards `Accept` for manifests, and streams the body with its content type, length and digest.
+ *  Blobs and manifests fetched by digest are content-addressed, so with a `cache` they are kept (after the repository is
+ *  checked against the allowlist, and only when their bytes hash to the digest) and served with an immutable
+ *  `cache-control`, from disk when kept; a manifest fetched by tag is always proxied (`no-cache`). */
+export async function proxyRegistry(req: Request, fetchImpl: typeof fetch = fetch, url: URL = new URL(req.url), cache?: VmCache): Promise<Response> {
 	if (req.method !== "GET" && req.method !== "HEAD") return text(405, "Method not allowed", { allow: "GET, HEAD" });
 	if (!url.pathname.startsWith(`${VM_REGISTRY_PATH}/`)) return text(404, "Not found");
 	const rest = url.pathname.slice(VM_REGISTRY_PATH.length);
@@ -194,6 +369,11 @@ export async function proxyRegistry(req: Request, fetchImpl: typeof fetch = fetc
 	const [, repo = "", kind, ref = ""] = m;
 	if (!(VM_REGISTRY_IMAGES as readonly string[]).includes(repo)) return registryError(404, "NAME_UNKNOWN", "repository name not known to registry");
 	if (kind === "blobs" ? !REGISTRY_DIGEST.test(ref) : !REGISTRY_REF.test(ref)) return registryError(404, kind === "blobs" ? "BLOB_UNKNOWN" : "MANIFEST_UNKNOWN", "unknown reference");
+	const key = cache && REGISTRY_DIGEST.test(ref) ? `${kind}/sha256/${ref.slice(7)}` : undefined;
+	if (cache && key) {
+		const hit = await cache.hit(key);
+		if (hit) return cachedResponse(req, hit, { "docker-distribution-api-version": "registry/2.0", "docker-content-digest": hit.digest ?? ref });
+	}
 	let res: Response | undefined;
 	try {
 		res = await registryFetch(`${REGISTRY_UPSTREAM}/v2/${repo}/${kind}/${ref}`, repo, req.method, kind === "manifests" ? manifestAccept(req.headers.get("accept")) : null, fetchImpl);
@@ -215,13 +395,19 @@ export async function proxyRegistry(req: Request, fetchImpl: typeof fetch = fetc
 		if (value) headers.set(name, value);
 	}
 	if (!headers.has("content-type")) headers.set("content-type", "application/octet-stream");
-	return new Response(req.method === "HEAD" ? null : res.body, { status: 200, headers });
+	if (req.method === "HEAD" || !cache || !key) return new Response(req.method === "HEAD" ? null : res.body, { status: 200, headers });
+	headers.set("cache-control", IMMUTABLE);
+	const length = headers.get("content-length");
+	const body = cache.tee(key, res, { type: headers.get("content-type") as string, length: length ? Number(length) : undefined, digest: ref });
+	return new Response(body, { status: 200, headers });
 }
 
-/** The handler for the requests to `/ext/learn/vm/` (the image, the mirror and the registry); undefined for any other path, so
+/** The handler for the requests to `/ext/learn/vm/` (the image, the mirror and the registry, the last two with a VmCache in
+ *  `cacheDir`, default next to unkernel's cache, capped at `cacheMaxBytes`, default METALEARN_VM_CACHE_MAX_MB); undefined for any other path, so
  *  the host's own routing goes on. */
-export function vmHandler(opts: { distro?: () => Promise<string>; fetch?: typeof fetch } = {}): (req: Request, url: URL) => Promise<Response | undefined> {
+export function vmHandler(opts: { distro?: () => Promise<string>; fetch?: typeof fetch; cacheDir?: string; cacheMaxBytes?: number } = {}): (req: Request, url: URL) => Promise<Response | undefined> {
 	const distro = opts.distro ?? distroPath;
+	const cache = new VmCache({ dir: opts.cacheDir, maxBytes: opts.cacheMaxBytes });
 	return async (req, url) => {
 		if (url.pathname === VM_DISTRO_PATH) {
 			try {
@@ -230,8 +416,8 @@ export function vmHandler(opts: { distro?: () => Promise<string>; fetch?: typeof
 				return text(503, `The Alpine image is not available: ${(e as Error).message}`);
 			}
 		}
-		if (url.pathname.startsWith(`${VM_APK_PATH}/`)) return proxyApk(req, opts.fetch, url);
-		if (url.pathname.startsWith(`${VM_REGISTRY_PATH}/`)) return proxyRegistry(req, opts.fetch, url);
+		if (url.pathname.startsWith(`${VM_APK_PATH}/`)) return proxyApk(req, opts.fetch, url, cache);
+		if (url.pathname.startsWith(`${VM_REGISTRY_PATH}/`)) return proxyRegistry(req, opts.fetch, url, cache);
 		return undefined;
 	};
 }

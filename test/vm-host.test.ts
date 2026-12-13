@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { proxyApk, proxyRegistry, serveDistro, vmHandler, vmPageCsp, vmPageHeaders } from "../src/vm-host.ts";
+import { VmCache, proxyApk, proxyRegistry, serveDistro, vmHandler, vmPageCsp, vmPageHeaders } from "../src/vm-host.ts";
 import { apkRouteBase, distroUrl, registryRouteBase } from "../src/vm-urls.ts";
 import { VM_APK_PATH, VM_DISTRO_PATH, VM_REGISTRY_PATH } from "../src/types.ts";
 
@@ -10,6 +10,12 @@ const dirs: string[] = [];
 afterEach(() => {
 	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
+
+function tmpCache(): string {
+	const dir = mkdtempSync(join(tmpdir(), "metalearn-vmcache-"));
+	dirs.push(dir);
+	return dir;
+}
 
 const DATA = "0123456789abcdefghij"; // 20 bytes
 function image(): string {
@@ -125,7 +131,7 @@ test("proxyApk: mirror errors", async () => {
 
 test("vmHandler: the image, the mirror, and undefined for anything else", async () => {
 	const path = image();
-	const handler = vmHandler({ distro: async () => path, fetch: mirror() });
+	const handler = vmHandler({ distro: async () => path, fetch: mirror(), cacheDir: tmpCache() });
 	const call = (p: string, headers: Record<string, string> = {}) => handler(get(p, headers), new URL(`http://localhost${p}`));
 	const img = await call(VM_DISTRO_PATH, { range: "bytes=0-3" });
 	expect(img?.status).toBe(206);
@@ -333,7 +339,7 @@ test("proxyRegistry: with or without a token prefix, and upstream errors", async
 
 test("vmHandler routes the registry", async () => {
 	const { fetchImpl } = hub();
-	const handler = vmHandler({ fetch: fetchImpl });
+	const handler = vmHandler({ fetch: fetchImpl, cacheDir: tmpCache() });
 	const url = new URL(`http://localhost${VM_REGISTRY_PATH}/v2/`);
 	expect((await handler(get(url.pathname), url))?.status).toBe(200);
 	const manifest = new URL(`http://localhost${VM_REGISTRY_PATH}/v2/library/nginx/manifests/latest?ns=docker.io`);
@@ -355,3 +361,195 @@ test("manifestAccept: the guest's Accept is kept, but none or */* (what fetchRou
 	expect(MANIFEST_ACCEPT).toContain("application/vnd.docker.distribution.manifest.list.v2+json");
 });
 
+// --- the disk cache of immutable files ---
+
+const IMMUTABLE = "public, max-age=31536000, immutable";
+const sha = (body: string) => `sha256:${new Bun.CryptoHasher("sha256").update(body).digest("hex")}`;
+const files = (dir: string) => readdirSync(dir, { recursive: true }).map(String).filter((f) => statSync(join(dir, f)).isFile());
+
+/** A fake Docker Hub and mirror in one: bodies by URL substring, counting the requests that are not token requests. */
+function upstream(bodies: Record<string, { body: string; type?: string; length?: number; digestHeader?: boolean }>) {
+	const calls: string[] = [];
+	const fetchImpl = ((input: string) => {
+		const url = String(input);
+		if (url.startsWith("https://auth.docker.io/token")) return Promise.resolve(Response.json({ token: "T", expires_in: 300 }));
+		calls.push(url);
+		const hit = Object.entries(bodies).find(([k]) => url.includes(k));
+		if (!hit) return Promise.resolve(new Response("x", { status: 404 }));
+		const { body, type = "application/octet-stream", length = body.length } = hit[1];
+		return Promise.resolve(new Response(body, { headers: { "content-type": type, "content-length": String(length), "docker-content-digest": sha(body) } }));
+	}) as unknown as typeof fetch;
+	return { fetchImpl, calls };
+}
+
+const APK = "/alpine/v3.24/main/aarch64/x-1.0-r0.apk";
+
+test("cache: an apk is fetched once, then served from disk, both immutable", async () => {
+	const dir = tmpCache();
+	const cache = new VmCache({ dir });
+	const { fetchImpl, calls } = upstream({ [APK]: { body: "PACKAGE", type: "application/vnd.alpine" } });
+	const first = await proxyApk(get(apk(APK)), fetchImpl, undefined, cache);
+	expect(first.headers.get("cache-control")).toBe(IMMUTABLE);
+	expect(first.headers.get("content-length")).toBe("7");
+	expect(await first.text()).toBe("PACKAGE");
+	await cache.idle();
+	expect(files(dir)).toContain(`apk${APK}`);
+	const second = await proxyApk(get(apk(APK)), fetchImpl, undefined, cache);
+	expect(calls).toHaveLength(1);
+	expect(second.headers.get("cache-control")).toBe(IMMUTABLE);
+	expect(second.headers.get("content-type")).toBe("application/vnd.alpine");
+	expect(second.headers.get("content-length")).toBe("7");
+	expect(second.headers.get("x-content-type-options")).toBe("nosniff");
+	expect(await second.text()).toBe("PACKAGE");
+});
+
+test("cache: APKINDEX and manifests by tag are never kept and stay no-cache", async () => {
+	const dir = tmpCache();
+	const cache = new VmCache({ dir });
+	const { fetchImpl, calls } = upstream({ APKINDEX: { body: "INDEX" }, "/manifests/latest": { body: "M", type: "application/vnd.oci.image.index.v1+json" } });
+	for (let i = 0; i < 2; i++) {
+		const idx = await proxyApk(get(apk("/alpine/v3.24/main/aarch64/APKINDEX.tar.gz")), fetchImpl, undefined, cache);
+		expect(idx.headers.get("cache-control")).toBe("no-cache");
+		await idx.text();
+		const man = await proxyRegistry(registry("/v2/library/nginx/manifests/latest"), fetchImpl, undefined, cache);
+		expect(man.headers.get("cache-control")).toBe("no-cache");
+		await man.text();
+	}
+	await cache.idle();
+	expect(calls.filter((c) => !c.includes("auth.docker.io"))).toHaveLength(4);
+	expect(files(dir)).toEqual([]);
+});
+
+test("cache: blobs and digest manifests are kept by digest with their content type; HEAD answers from disk", async () => {
+	const dir = tmpCache();
+	const cache = new VmCache({ dir });
+	const blob = "BLOBDATA";
+	const man = '{"schemaVersion":2}';
+	const { fetchImpl, calls } = upstream({ [sha(blob)]: { body: blob }, [sha(man)]: { body: man, type: "application/vnd.oci.image.index.v1+json" } });
+	const paths = [`/v2/library/nginx/blobs/${sha(blob)}`, `/v2/library/nginx/manifests/${sha(man)}`];
+	for (const p of paths) await (await proxyRegistry(registry(p), fetchImpl, undefined, cache)).text();
+	await cache.idle();
+	expect(files(dir)).toContain(`blobs/sha256/${sha(blob).slice(7)}`);
+	expect(files(dir)).toContain(`manifests/sha256/${sha(man).slice(7)}`);
+	const before = calls.length;
+	const b = await proxyRegistry(registry(paths[0]!), fetchImpl, undefined, cache);
+	expect(b.headers.get("cache-control")).toBe(IMMUTABLE);
+	expect(b.headers.get("docker-content-digest")).toBe(sha(blob));
+	expect(await b.text()).toBe(blob);
+	const m = await proxyRegistry(registry(paths[1]!), fetchImpl, undefined, cache);
+	expect(m.headers.get("content-type")).toBe("application/vnd.oci.image.index.v1+json");
+	expect(await m.text()).toBe(man);
+	const head = await proxyRegistry(registry(paths[0]!, "tok", "HEAD"), fetchImpl, undefined, cache);
+	expect(head.status).toBe(200);
+	expect(head.headers.get("content-length")).toBe(String(blob.length));
+	expect(head.headers.get("cache-control")).toBe(IMMUTABLE);
+	expect(await head.text()).toBe("");
+	expect(calls).toHaveLength(before);
+});
+
+test("cache: a digest mismatch or a truncated download is not kept", async () => {
+	const dir = tmpCache();
+	const cache = new VmCache({ dir });
+	const wrong = upstream({ [DIGEST]: { body: "NOT THE BLOB" } });
+	expect(await (await proxyRegistry(registry(`/v2/library/nginx/blobs/${DIGEST}`), wrong.fetchImpl, undefined, cache)).text()).toBe("NOT THE BLOB");
+	const short = upstream({ [APK]: { body: "PART", length: 10 } });
+	// Response with content-length 10 but 4 bytes: the length check fails (the runtime may also error the stream)
+	const res = await proxyApk(get(apk(APK)), short.fetchImpl, undefined, cache);
+	await res.text().catch(() => {});
+	await cache.idle();
+	expect(files(dir)).toEqual([]);
+	await (await proxyApk(get(apk(APK)), short.fetchImpl, undefined, cache)).text().catch(() => {});
+	await cache.idle();
+	expect(short.calls).toHaveLength(2);
+});
+
+test("cache: the allowlist applies to cached blobs", async () => {
+	const dir = tmpCache();
+	const cache = new VmCache({ dir });
+	const blob = "SHARED";
+	const { fetchImpl } = upstream({ [sha(blob)]: { body: blob } });
+	await (await proxyRegistry(registry(`/v2/library/nginx/blobs/${sha(blob)}`), fetchImpl, undefined, cache)).text();
+	await cache.idle();
+	const res = await proxyRegistry(registry(`/v2/library/ubuntu/blobs/${sha(blob)}`), fetchImpl, undefined, cache);
+	expect(res.status).toBe(404);
+});
+
+test("cache: concurrent misses download once and the later ones just proxy", async () => {
+	const dir = tmpCache();
+	const cache = new VmCache({ dir });
+	const { fetchImpl, calls } = upstream({ [APK]: { body: "PACKAGE" } });
+	const bodies = await Promise.all([1, 2, 3].map(async () => (await proxyApk(get(apk(APK)), fetchImpl, undefined, cache)).text()));
+	expect(bodies).toEqual(["PACKAGE", "PACKAGE", "PACKAGE"]);
+	await cache.idle();
+	expect(files(dir).filter((f) => f.endsWith(".apk"))).toHaveLength(1);
+	expect(files(dir).some((f) => f.endsWith(".tmp"))).toBe(false);
+	await (await proxyApk(get(apk(APK)), fetchImpl, undefined, cache)).text();
+	expect(calls.length).toBeLessThanOrEqual(3);
+	expect(calls.length).toBe(3); // the three overlapping requests each proxied or filled; the fourth was a hit
+});
+
+test("cache: a client that leaves does not leave a partial file, the download finishes into the cache", async () => {
+	const dir = tmpCache();
+	const cache = new VmCache({ dir });
+	const { fetchImpl } = upstream({ [APK]: { body: "PACKAGE" } });
+	const res = await proxyApk(get(apk(APK)), fetchImpl, undefined, cache);
+	await res.body?.cancel();
+	await cache.idle();
+	expect(files(dir).some((f) => f.endsWith(".tmp"))).toBe(false);
+	expect(files(dir).filter((f) => f.endsWith(".apk"))).toHaveLength(1);
+});
+
+test("cache: over the cap, the least recently used files go until 90% is left", async () => {
+	const dir = tmpCache();
+	const cache = new VmCache({ dir, maxBytes: 1000 });
+	const names = ["a", "b", "c"].map((n) => `/alpine/v3.24/main/aarch64/${n}-1-r0.apk`);
+	const { fetchImpl } = upstream(Object.fromEntries(names.map((n) => [n, { body: "x".repeat(300) }])));
+	for (const n of names.slice(0, 2)) {
+		await (await proxyApk(get(apk(n)), fetchImpl, undefined, cache)).text();
+		await cache.idle();
+		await Bun.sleep(15);
+	}
+	await (await proxyApk(get(apk(names[0]!)), fetchImpl, undefined, cache)).text(); // a hit: a is now newer than b
+	await Bun.sleep(15);
+	await (await proxyApk(get(apk(names[2]!)), fetchImpl, undefined, cache)).text(); // 900 bytes + sidecars > 1000
+	await cache.idle();
+	const left = files(dir).filter((f) => f.endsWith(".apk"));
+	expect(left.some((f) => f.includes("/b-1"))).toBe(false);
+	expect(left.some((f) => f.includes("/a-1"))).toBe(true);
+	expect(left.some((f) => f.includes("/c-1"))).toBe(true);
+	expect(files(dir).some((f) => f.includes("/b-1"))).toBe(false); // its sidecar went too
+});
+
+test("cache: an unwritable cache falls back to plain proxying with one warning", async () => {
+	const dir = tmpCache();
+	writeFileSync(join(dir, "blocker"), "a file where a directory is needed");
+	const cache = new VmCache({ dir: join(dir, "blocker") });
+	const { fetchImpl } = upstream({ [APK]: { body: "PACKAGE" } });
+	const warn = console.warn;
+	const warnings: unknown[] = [];
+	console.warn = (...a: unknown[]) => void warnings.push(a);
+	try {
+		for (let i = 0; i < 2; i++) {
+			const res = await proxyApk(get(apk(APK)), fetchImpl, undefined, cache);
+			expect(await res.text()).toBe("PACKAGE");
+			await cache.idle();
+		}
+	} finally {
+		console.warn = warn;
+	}
+	expect(warnings).toHaveLength(1);
+	expect(existsSync(join(dir, "blocker", "apk"))).toBe(false);
+});
+
+test("cache: vmHandler serves from its cacheDir", async () => {
+	const dir = tmpCache();
+	const { fetchImpl, calls } = upstream({ [APK]: { body: "PACKAGE" } });
+	const handler = vmHandler({ fetch: fetchImpl, cacheDir: dir });
+	const url = new URL(`http://localhost${apk(APK)}`);
+	for (let i = 0; i < 2; i++) {
+		const res = await handler(get(url.pathname), url);
+		expect(await res?.text()).toBe("PACKAGE");
+		await Bun.sleep(30);
+	}
+	expect(calls).toHaveLength(1);
+});
