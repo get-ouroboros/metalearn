@@ -55,9 +55,6 @@ export const inLobby = () => isLobby(learn.cwd, learn.root);
 /** The session the page shows: the URL's, else the first one the server listed (what it picks when the URL names none). */
 export const currentSessionId = () => sessionId ?? learn.sessions[0]?.id;
 
-/** Attribute on the lobby card's element; plan.ts uses it to tell that card from its own when watching the log. */
-export const LOBBY_ATTR = "data-metalearn-lobby";
-
 /** Opens the workspace's session (its live or latest one, else a new one) and switches the page to it. */
 export async function openWorkspace(workspaceId: string): Promise<void> {
 	const r = await ask<LearnServerMessage & { type: "learn.opened" }>({ type: "learn.open", workspaceId });

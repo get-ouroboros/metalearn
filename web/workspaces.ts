@@ -4,32 +4,28 @@
 // the plan snapshot) and the list of existing workspaces to open. The plan itself is drafted in the chat and shown as
 // a card there (plan.ts). The card is built once; only the file list and the workspace list are refreshed.
 //
-// The pane's log is rebuilt by upstream on every session switch and replay, so a MutationObserver puts the card back
-// as the log's first child while the session is the lobby, and takes it out otherwise. Entering a lobby chat with no
-// conversation yet scrolls the log to its top, so a tall card is not scrolled out of sight by the pane's
-// stick-to-bottom; once there is a conversation, upstream's stick-to-bottom applies. Entering the lobby puts the cursor
-// in the composer.
+// The card is the primary pane's banner (upstream's `setPaneBanner`) while the session is the lobby, and is removed as
+// the banner otherwise. Upstream keeps it as the log's first child across every session switch, replay and rebuild,
+// and keeps a lobby chat with no conversation yet scrolled to the top, so a tall card is not scrolled out of sight;
+// once there is a conversation, the usual stick-to-bottom applies. Entering the lobby puts the cursor in the composer.
 //
 // The attachments block is shared by every lobby chat, so its upload messages are cleared when the shown plan snapshot
 // is another session's, and the whole block (heading included) is hidden once the plan has become a course. Uploads in
 // flight are counted per session in state.ts (`trackDraftUpload`), so the plan card can hold Create course back.
 
 import { el, icon, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
+import { setPaneBanner } from "@get-ouroboros/ouroboros-web/src/extend.ts";
 import { focusPrimaryPane, primaryPane } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import { MAX_REFERENCE_BYTES, MAX_REFERENCES, type WorkspaceSummary } from "../src/types.ts";
 import { chooseAttachments, excerpt, formatSize, timeAgo } from "./learn.ts";
 import { failure, fileDropZone, phaseBadge, progressBar, readBase64 } from "./parts.ts";
-import { ask, currentSessionId, draftUploading, inLobby, learn, LOBBY_ATTR, openWorkspace, subscribe, trackDraftUpload } from "./state.ts";
+import { ask, currentSessionId, draftUploading, inLobby, learn, openWorkspace, subscribe, trackDraftUpload } from "./state.ts";
 import s from "./workspace.module.css";
 
 let card: HTMLElement;
 let list: HTMLUListElement;
 let section: HTMLElement;
-/** Set on entering the lobby; the composer takes focus once the card is first in the log. */
-let needFocus = false;
 let wasLobby = false;
-const watched = new WeakSet<HTMLElement>();
-let queued = false;
 let shownSignature = "";
 
 /** Opens the workspace's session; the button is disabled meanwhile. */
@@ -98,7 +94,7 @@ function buildAttachments(): HTMLElement {
 		// Another batch of the same chat may still be running; it keeps its own status line.
 		if (currentSessionId() === sessionId && draftUploading(sessionId) === 0) status.textContent = "";
 	};
-	box.append(fileDropZone({ hint: "Optional. PDFs, Markdown, text, code and images work best. Up to 25 MB each. The Planner reads them, and they become the course's references.", compact: true, isolate: true, onFiles: (files) => void upload(files) }));
+	box.append(fileDropZone({ hint: "Optional. PDFs, Markdown, text, code and images work best. Up to 25 MB each. The Planner reads them, and they become the course's references.", compact: true, onFiles: (files) => void upload(files) }));
 	fileList = el("ul", s.attachments);
 	fileList.setAttribute("aria-live", "polite");
 	box.append(fileList, status, error);
@@ -148,48 +144,19 @@ function renderFiles() {
 	);
 }
 
-/** Keeps the card first in the primary pane's log while in the lobby, and out of it otherwise. */
+/** Makes the card the primary pane's banner while in the lobby, and removes it otherwise. */
 function place() {
 	const pane = primaryPane();
-	const log = pane?.log;
-	if (log && !watched.has(log)) {
-		watched.add(log);
-		new MutationObserver(() => {
-			// Only act when the card is not where it should be (so its own moves do not loop).
-			if (queued || (inLobby() ? log.firstChild === card : !card.isConnected)) return;
-			queued = true;
-			requestAnimationFrame(() => {
-				queued = false;
-				place();
-			});
-		}).observe(log, { childList: true });
-	}
-	if (!inLobby()) {
-		wasLobby = false;
-		card.remove();
-		return;
-	}
-	const entering = !wasLobby;
-	if (entering) needFocus = true;
-	wasLobby = true;
-	if (!pane || !log) return;
-	if (log.firstChild !== card) log.insertBefore(card, log.firstChild);
-	// Nothing but the card in the log: no conversation yet.
-	if (log.children.length === 1) {
-		// The pane sticks to the bottom by default, which would scroll a tall card away.
-		pane.stick = false;
-		log.scrollTop = 0;
-	}
-	if (needFocus) {
-		needFocus = false;
-		focusPrimaryPane();
-	}
+	const lobby = !!pane && inLobby();
+	if (pane) setPaneBanner(pane.role, lobby ? card : undefined);
+	// Entering the lobby puts the cursor in the composer.
+	if (lobby && !wasLobby) focusPrimaryPane();
+	wasLobby = lobby;
 }
 
 /** Builds the lobby card and starts keeping it in the lobby's chat; call once at startup. */
 export function initWorkspaces() {
 	card = el("section", s.lobby);
-	card.setAttribute(LOBBY_ATTR, "");
 	card.setAttribute("aria-label", "Plan a new course");
 	card.append(el("h2", s.lobbyTitle, "Plan a new course"));
 	card.append(el("p", s.text, "Tell the Planner below what you want to learn and why. It drafts a course plan you can reshape in the chat, then you create the course from it."));

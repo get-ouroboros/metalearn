@@ -1,7 +1,6 @@
 // Small DOM pieces shared by the lobby card and the Workspace panel. Everything the model or the learner wrote goes in as textContent.
 
 import { el, icon, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
-import { primaryPane } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import { flash } from "@get-ouroboros/ouroboros-web/src/connection.ts";
 import type { Phase, Verdict } from "../src/types.ts";
 import { PHASE_LABEL, percent, stripDataUrl, VERDICT_LABEL } from "./learn.ts";
@@ -69,10 +68,10 @@ export function failure(e: unknown): string {
 
 /**
  * A drop zone with a "Choose files" button (the hidden picker's trigger) and depth-tracked drag highlighting.
- * `isolate` is for a zone inside the chat: upstream's pane also takes dropped files for the composer, so the drop is
- * kept from reaching it and the pane's own drag highlight is cleared.
+ * The zone is marked `data-drop-target`: upstream's pane also takes dropped files for the composer, and ignores drags
+ * and drops inside such an element (inert outside a pane).
  */
-export function fileDropZone(opts: { heading?: string; hint: string; compact?: boolean; isolate?: boolean; onFiles: (files: File[]) => void }): HTMLElement {
+export function fileDropZone(opts: { heading?: string; hint: string; compact?: boolean; onFiles: (files: File[]) => void }): HTMLElement {
 	const drop = el("div", opts.compact ? `${s.drop} ${s.dropCompact}` : s.drop);
 	if (opts.heading) drop.append(el("strong", null, opts.heading));
 	drop.append(el("p", s.muted, opts.hint));
@@ -88,22 +87,16 @@ export function fileDropZone(opts: { heading?: string; hint: string; compact?: b
 		opts.onFiles([...(picker.files ?? [])]);
 		picker.value = "";
 	});
-	const clearPane = () => {
-		if (opts.isolate) primaryPane()?.root.dispatchEvent(new DragEvent("dragleave"));
-	};
+	drop.dataset.dropTarget = "";
 	let depth = 0;
 	drop.addEventListener("dragenter", (e) => {
 		e.preventDefault();
 		depth++;
 		drop.dataset.over = "";
-		clearPane();
 	});
 	drop.addEventListener("dragover", (e) => {
 		e.preventDefault();
-		if (opts.isolate) {
-			e.stopPropagation();
-			if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
-		}
+		if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
 	});
 	drop.addEventListener("dragleave", () => {
 		if (--depth <= 0) {
@@ -113,10 +106,8 @@ export function fileDropZone(opts: { heading?: string; hint: string; compact?: b
 	});
 	drop.addEventListener("drop", (e) => {
 		e.preventDefault();
-		if (opts.isolate) e.stopPropagation();
 		depth = 0;
 		delete drop.dataset.over;
-		clearPane();
 		opts.onFiles([...(e.dataTransfer?.files ?? [])]);
 	});
 	return drop;
