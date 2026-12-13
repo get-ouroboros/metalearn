@@ -403,7 +403,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 				format: z
 					.enum(EXERCISE_FORMATS)
 					.describe(
-						`What the submission is: code (editor), text, math (text with LaTeX-ish notation), or terminal (technical preparation only): the learner gets a shell in your scratch folder and runs real commands; every command, its output and exit code is logged and sent to you with the submission. Prepare any files the task needs in the scratch folder first with your own tools. Non-interactive commands only (no TTY, stdin is empty), each limited to ${TERMINAL_TIMEOUT_MS / 1000} s; the shell keeps its cwd and variables between commands. A terminal exercise takes no language or starter.`,
+						`What the submission is: code (editor), text, math (text with LaTeX-ish notation), or terminal (technical preparation only): the learner gets a shell in your scratch folder and runs real commands; every command, its output and exit code is logged and sent to you with the submission. Prepare any files the task needs in the scratch folder first with your own tools. On host: non-interactive commands only (no TTY, stdin is empty), each limited to ${TERMINAL_TIMEOUT_MS / 1000} s. On vm the terminal is real (editors, pagers, top, kubectl exec -it work; no time limit). The shell keeps its cwd and variables between commands. A terminal exercise takes no language or starter.`,
 					),
 				language: z.string().optional().describe("For code: the language."),
 				starter: z.string().optional().describe("Text the answer box starts with."),
@@ -434,7 +434,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 					.array(z.enum(VM_FEATURES))
 					.optional()
 					.describe(
-						`Only with environment vm, optional. Extra software the page installs before your setup runs; a plain VM has only Alpine's base system (busybox, no git). git: git configured for the learner (identity, branch main, no pager or editor), /srv/git for bare remotes, and the ml-git helper for your setup. k3s: a single-node Kubernetes cluster with kubectl for root and the learner, pulling only the allowlisted images (see the prompt); it takes minutes to start, so use it only for Kubernetes exercises. Do not \`apk add\` git or k3s in setup when you list them here.`,
+						`Only with environment vm, optional. Extra software the page installs before your setup runs; a plain VM has only Alpine's base system (busybox, no git). git: git configured for the learner (identity, branch main; their terminal is real, so git's pager and vi work), /srv/git for bare remotes, and the ml-git helper for your setup. k3s: a single-node Kubernetes cluster with kubectl for root and the learner, pulling only the allowlisted images (see the prompt); it takes minutes to start, so use it only for Kubernetes exercises. Do not \`apk add\` git or k3s in setup when you list them here.`,
 					),
 			},
 			guarded((a, extra) => {

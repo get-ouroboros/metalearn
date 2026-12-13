@@ -28,9 +28,12 @@
 	<label for="verify">Verify script (runs as root)</label>
 	<textarea id="verify" spellcheck="false">test -f /home/user/work/hello.txt && echo ok</textarea>
 	<button id="run-verify" type="button" disabled>Run verify</button>
-	<label for="command">Command (as user, persistent shell)</label>
-	<input id="command" type="text" spellcheck="false" value="cd work; pwd; cat hello.txt; id">
-	<button id="run-command" type="button" disabled>Run command</button>
+	<label>Terminal (bash on a pty, as user)</label>
+	<button id="open-term" type="button" disabled>Open the terminal</button>
+	<button id="restart-term" type="button" disabled>New shell</button>
+	<div id="term" style="height: 22rem; margin-top: .5rem; padding: 8px 10px; box-sizing: border-box; background: #14161a;"></div>
+	<label>Commands logged from the terminal (what the tutor would get)</label>
+	<pre id="entries"></pre>
 	<label>Result</label>
 	<pre id="out"></pre>
 </body>

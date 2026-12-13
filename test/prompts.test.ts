@@ -226,9 +226,13 @@ test("the tutor prompt covers the VM only when it is on", () => {
 	const off = tutorPrompt(info);
 	for (const w of ["`environment`", "Alpine", "`setup`", "`verify`", "apk"]) expect(off).not.toContain(w);
 	const on = tutorPrompt({ ...info, vm: true });
-	for (const w of ["**host**", "**vm**", "Alpine Linux 3.24 (aarch64)", "busybox", "apk add bash", "passwordless", "/home/user", "run as root", "Linux administration", "30 s", "No TTY", "idempotent", "facts", "VM restarted", "only the Alpine package mirror"]) expect(on).toContain(w);
+	for (const w of ["**host**", "**vm**", "Alpine Linux 3.24 (aarch64)", "busybox", "the learner's own shell is bash", "passwordless", "/home/user", "run as root", "Linux administration", "idempotent", "facts", "VM restarted", "only the Alpine package mirror"]) expect(on).toContain(w);
 	expect(on).toContain("git on a repo you made");
-	for (const w of ["vm_features", '["git"]', "Do not `apk add` them", "Learner <learner@example.com>", "core.editor true", "git commit -m", "git merge --no-edit", "never `-i`", "/srv/git/origin.git", "su user -c", "chown -R user:user", "ml-git repo /home/user/proj 6", "ml-git as Alex alex@example.com -- git push", "merging feature into main"]) expect(on).toContain(w);
+	// On vm the terminal is real: the prompt says so, and says what the log keeps of interactive programs; host keeps its limits.
+	for (const w of ["REAL interactive terminal", "kubectl exec -it", "kubectl edit", "A command has no time limit", "interactive full-screen program", "grade the result through `verify`", "On host: no TTY and empty stdin", "30 s"]) expect(on).toContain(w);
+	expect(on).not.toContain("No TTY and empty stdin");
+	expect(on).not.toContain("nothing can open an editor");
+	for (const w of ["vm_features", '["git"]', "Do not `apk add` them", "Learner <learner@example.com>", "git rebase -i", "core.editor true", "git commit -m", "git merge --no-edit", "never `-i`", "/srv/git/origin.git", "su user -c", "chown -R user:user", "ml-git repo /home/user/proj 6", "ml-git as Alex alex@example.com -- git push", "merging feature into main"]) expect(on).toContain(w);
 	expect(on).toContain(VM_GIT_HELPER_USAGE);
 	expect(on).toContain("```\n" + VM_GIT_HELPER_USAGE + "\n```");
 	for (const w of ['vm_features: ["k3s"]', "ErrImagePull", "NOT enforced", "hostPort", "LoadBalancer", "Ingress", "StorageClass", "kubectl rollout status", "kubectl wait --for=condition=Available", "jsonpath", "multi-CPU", "a few minutes", "busybox:1.37", ...VM_REGISTRY_IMAGES]) expect(on).toContain(w);

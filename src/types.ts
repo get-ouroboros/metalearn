@@ -293,7 +293,7 @@ export const terminalEnvironment = (payload: ExercisePayload): TerminalEnvironme
 
 /** Opt-in software for a "vm" terminal exercise, provisioned by the page before the tutor's `setup`:
  *  - "git": git for offline work (the VM's network reaches only the Alpine mirror): `apk add git`, an identity and
- *    settings for `user` and root (init.defaultBranch main, core.pager cat, core.editor true, advice off), /srv/git
+ *    settings for `user` and root (init.defaultBranch main, advice off; root, which has no terminal, also gets core.pager cat and core.editor true), /srv/git
  *    owned by `user` for local bare "remote" repositories, and the `ml-git` helper for setup scripts (see
  *    VM_GIT_HELPER_USAGE).
  *  - "k3s": a single-node Kubernetes cluster (k3s from Alpine's community repository, after `apk add iptables`, so
@@ -444,7 +444,7 @@ export interface TerminalEntry {
 	/** The shell's working directory after the command, relative to the scratch folder ("." for scratch itself); an
 	 *  absolute path when it left the scratch folder. */
 	cwd: string;
-	/** The command hit TERMINAL_TIMEOUT_MS and the shell was killed; the next command starts a fresh shell in scratch. */
+	/** Host only: the command hit TERMINAL_TIMEOUT_MS and the shell was killed; the next command starts a fresh shell in scratch. (A vm terminal has no time limit.) */
 	timedOut?: boolean;
 	/** The shell exited (an `exit`, or killed); the next command starts a fresh shell in scratch. */
 	shellExited?: boolean;
@@ -463,7 +463,7 @@ export const MAX_COMMAND_CHARS = 4000;
 export const MAX_TERMINAL_OUTPUT = 20_000;
 /** Most commands per terminal exercise. */
 export const MAX_TERMINAL_ENTRIES = 200;
-/** A command running longer is killed, with its shell. */
+/** A host command running longer is killed, with its shell. (The vm's terminal is interactive and has no limit.) */
 export const TERMINAL_TIMEOUT_MS = 30_000;
 
 /** The marker every widget tool's result text contains, so the page can find a widget from the tool row's output when

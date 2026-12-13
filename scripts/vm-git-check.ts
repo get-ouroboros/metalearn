@@ -25,7 +25,8 @@ try {
 	console.log("provision:\n" + (await sh("root", GIT_PROVISION)));
 	console.log("provision again (idempotent):\n" + (await sh("root", GIT_PROVISION)));
 	await expectOut("safe.directory not duplicated", "root", "git config --global --get-all safe.directory | sort | uniq -d | wc -l", /^0\n/);
-	await expectOut("learner settings", "user", "git config --global --get user.name; git config --global --get core.pager; git config --global --get init.defaultBranch", "Learner\ncat\nmain\n");
+	await expectOut("learner settings: identity and branch, but a real pager and editor", "user", "git config --global --get user.name; git config --global --get core.pager; git config --global --get core.editor; git config --global --get init.defaultBranch", "Learner\nmain\n[exit 0]");
+	await expectOut("root settings: no pager, no editor", "root", "git config --global --get core.pager; git config --global --get core.editor", "cat\ntrue\n[exit 0]");
 
 	// The tutor prompt's recipes (src/prompts.ts), run as root exactly as the tutor writes them; each starts clean.
 	const R1 = "ml-git repo /home/user/proj 6";
@@ -64,7 +65,7 @@ try {
 	// More of the helper itself.
 	await expectOut("ml-git relative DIR and 0 commits", "root", "cd /home/user && ml-git repo rel 2 && ml-git repo empty 0 && stat -c %U rel empty && git -C rel rev-list --count HEAD", "user\nuser\n2\n");
 	await expectOut("ml-git commit default file and text", "root", "ml-git commit /home/user/rel 'Plain' && tail -1 /home/user/rel/notes.txt", "Plain\n");
-	await expectOut("learner settings", "user", "git config --global --get user.name; git config --global --get core.pager; git config --global --get init.defaultBranch", "Learner\ncat\nmain\n");
+	await expectOut("learner settings", "user", "git config --global --get user.name; git config --global --get core.pager; git config --global --get core.editor; git config --global --get init.defaultBranch", "Learner\nmain\n[exit 0]");
 	await expectOut("misuse: unknown subcommand", "user", "ml-git frob", "unknown command 'frob'");
 	await expectOut("misuse: repo without args", "user", "ml-git repo", "usage: ml-git repo DIR [COMMITS]");
 	await expectOut("misuse: bad count", "user", "ml-git repo x abc", "COMMITS must be a number");

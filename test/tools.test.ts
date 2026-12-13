@@ -504,6 +504,17 @@ test("plan tools: plan_save records the session's owner on the plan", async () =
 	expect(store.createFromPlan("lobby-1").owner).toBe("alice");
 });
 
+test("show_exercise: the terminal format says what is interactive where", () => {
+	const { store, tools } = setup();
+	stores.push(store);
+	const schema = tools.find((t) => t.name === "show_exercise")!.inputSchema as Record<string, { description?: string }>;
+	const format = schema.format!.description!;
+	expect(format).toContain("On host: non-interactive commands only (no TTY, stdin is empty)");
+	expect(format).toContain("On vm the terminal is real");
+	expect(format).toContain("no time limit");
+	expect(schema.vm_features!.description).not.toContain("no pager or editor");
+});
+
 test("show_exercise: environment, setup and verify are for vm terminal exercises, and vm needs the option", async () => {
 	const s = setup();
 	await toLearning(s);

@@ -290,6 +290,11 @@ fieldset.question > legend + * { clear: both; }
 .termInput:disabled { opacity: 0.6; }
 .termRunning { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--t-dim); font-size: 12px; }
 .termRunning:empty { display: none; }
+/* a vm exercise's xterm terminal: it brings its own colours and cursor; this sizes it (xterm.css does the rest) */
+.termScreen { box-sizing: border-box; height: 360px; padding: 8px 10px; }
+.term .termScreen { overflow: hidden; cursor: text; }
+.termExited { display: flex; align-items: center; gap: 10px; margin-top: 8px; font: 400 13px/1.4 var(--sans); color: var(--text-soft); }
+.termExited[hidden] { display: none; }
 .termError { margin: 6px 0 0; color: var(--danger); font-size: 13px; }
 .termError:empty { display: none; }
 .noteLegend { font: 500 13px/1.4 var(--sans); color: var(--text-soft); margin-bottom: 6px; }

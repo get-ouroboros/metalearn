@@ -1,9 +1,10 @@
 // A standalone page for trying the exercise VM (web/vm.ts) without the ouroboros server: boots it, runs a setup script,
-// commands in the learner's shell and a verify script, and prints what the page would report. Dev only
+// a terminal on the learner's shell and a verify script, and prints what the page would report. Dev only
 // (`bun run vm:dev`); the production build doesn't include it.
 
 import { VM_FEATURES, VM_SCRIPT_TIMEOUT_MS } from "../src/types.ts";
 import type { Vm } from "./vm.ts";
+import type { VmTerminal } from "./vm-term.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const status = $("status");
@@ -14,7 +15,7 @@ const show = (value: unknown) => {
 	out.textContent = JSON.stringify(value, null, 2);
 };
 const enable = (on: boolean) => {
-	for (const id of ["run-setup", "run-verify", "run-command"]) $<HTMLButtonElement>(id).disabled = !on;
+	for (const id of ["run-setup", "run-verify", "open-term"]) $<HTMLButtonElement>(id).disabled = !on;
 };
 
 $("boot").addEventListener("click", async () => {
@@ -45,13 +46,26 @@ const script = (button: string, area: string) =>
 script("run-setup", "setup");
 script("run-verify", "verify");
 
-$("run-command").addEventListener("click", async () => {
-	if (!vm) return;
-	status.textContent = "running…";
-	try {
-		show(await vm.run($<HTMLInputElement>("command").value));
-	} catch (e) {
-		show({ error: e instanceof Error ? e.message : String(e) });
-	}
-	status.textContent = "ready";
+// The same terminal the page shows for an exercise (web/vm-term.ts); each finished command is listed below it.
+const entries = $("entries");
+let terminal: VmTerminal | undefined;
+$("open-term").addEventListener("click", async () => {
+	if (!vm || terminal) return;
+	$<HTMLButtonElement>("open-term").disabled = true;
+	const { openVmTerminal } = await import("./vm-term.ts");
+	let seq = 0;
+	terminal = await openVmTerminal(vm, {
+		onEntry: (entry) => {
+			entries.textContent += `${JSON.stringify({ seq: ++seq, ...entry }, null, 2)}\n`;
+		},
+		onExit: () => ($<HTMLButtonElement>("restart-term").disabled = false),
+	});
+	$("term").append(terminal.element);
+	terminal.fit();
+	terminal.focus();
+});
+$("restart-term").addEventListener("click", async () => {
+	$<HTMLButtonElement>("restart-term").disabled = true;
+	await terminal?.restart();
+	terminal?.focus();
 });

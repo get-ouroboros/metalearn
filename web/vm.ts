@@ -15,22 +15,26 @@
 // The "k3s" feature boots unkernel's SMP kernel (`cpus`), which a browser runs only on a cross-origin isolated page; if the
 // page isn't, the VM boots with one CPU and provisioning k3s fails at once, saying so.
 
-import { autoMemoryMiB, checkSupport, createKernel, type BootProgress, type Subprocess, type WorkerKernel } from "unkernel/web";
-import { MAX_TERMINAL_OUTPUT, type TerminalEntry, TERMINAL_TIMEOUT_MS, VM_MEMORY_MIB, VM_PROVISION_TIMEOUT_MS, type VmFeature, type VmScriptResult } from "../src/types.ts";
+import { autoMemoryMiB, checkSupport, createKernel, type BootProgress, type WorkerKernel } from "unkernel/web";
+import { MAX_TERMINAL_OUTPUT, VM_MEMORY_MIB, VM_PROVISION_TIMEOUT_MS, type VmFeature, type VmScriptResult } from "../src/types.ts";
 import { GIT_PROVISION } from "./vm-git.ts";
 import { cpuShortfall, K3S_KERNEL_OPTIONS, K3S_PROVISION, REGISTRY_HOST } from "./vm-k3s.ts";
 import { apkRouteBase, distroUrl, registryRouteBase } from "../src/vm-urls.ts";
-import { newNonce, SentinelParser, shownCwd, VM_HOME, wrapCommand } from "./vm-protocol.ts";
+import type { CommandResult } from "./vm-protocol.ts";
+import { INSTALL_SHELL, spawnShell, type VmShell, type VmShellHooks } from "./vm-shell.ts";
+import { VM_HOME } from "./vm-protocol.ts";
 
-export type VmCommandResult = Omit<TerminalEntry, "seq" | "ranAt">;
+export type VmCommandResult = CommandResult;
+export type { VmShell, VmShellHooks };
 
 export interface Vm {
 	/** What provisioning the exercise's `vmFeatures` did (undefined: none asked). Its output is for the tutor, not the learner. */
 	readonly provision?: VmScriptResult;
 	/** Runs `script` as root with `sh -c`, stdout and stderr interleaved; stopped (exitCode null) after `timeoutMs`. */
 	runScript(script: string, timeoutMs: number): Promise<VmScriptResult>;
-	/** Runs one command in the learner's persistent shell (as `user`, in /home/user at first). */
-	run(command: string): Promise<VmCommandResult>;
+	/** Opens the learner's terminal: bash on a pty as `user`, in /home/user, with no time limit. Every command it runs is
+	 *  reported to `hooks.onEntry` as it finishes. Several shells may be open (a restart opens a new one). */
+	openShell(size: { cols: number; rows: number }, hooks: VmShellHooks): Promise<VmShell>;
 	close(): void;
 }
 
@@ -101,7 +105,8 @@ export async function bootVm(options: BootOptions = {}): Promise<Vm> {
 	return vm;
 }
 
-/** Plain HTTP for fetchRoutes: https:// repositories become http://, and the community repository joins main. */
+/** Plain HTTP for fetchRoutes: https:// repositories become http://, and the community repository joins main. Then the
+ *  learner's shell (INSTALL_SHELL). */
 const PREPARE_APK = `set -e
 f=/etc/apk/repositories
 sed -i 's|^https://|http://|' "$f"
@@ -109,7 +114,7 @@ if ! grep -q '/community$' "$f"; then
   main=$(grep '/main$' "$f" | head -n 1 || true)
   if [ -n "$main" ]; then echo "\${main%/main}/community" >> "$f"; fi
 fi
-`;
+${INSTALL_SHELL}`;
 
 /** Installs the exercise's features as root, in order, stopping at the first failure. The output goes to the tutor with
  *  the setup result; a failure names the feature at the start of the output. */
@@ -135,16 +140,8 @@ async function provisionFeatures(vm: Vm, features: readonly VmFeature[], onProgr
 	return finish(true, 0);
 }
 
-interface Shell {
-	proc: Subprocess;
-	reader: ReadableStreamDefaultReader<Uint8Array>;
-	writer: WritableStreamDefaultWriter<Uint8Array | string>;
-	decoder: TextDecoder;
-}
-
 class BrowserVm implements Vm {
-	private shell?: Shell;
-	private busy = false;
+	private readonly shells = new Set<VmShell>();
 	private closed = false;
 
 	provision?: VmScriptResult;
@@ -155,7 +152,8 @@ class BrowserVm implements Vm {
 	) {}
 
 	async prepare(onProgress?: (text: string) => void) {
-		const r = await this.runScript(PREPARE_APK, 60_000);
+		onProgress?.("Preparing the Linux VM…");
+		const r = await this.runScript(PREPARE_APK, 120_000);
 		if (!r.ok) throw new Error(`The Linux VM started but could not be prepared: ${r.output.trim() || "exit " + r.exitCode}`);
 		// stats() is filled in before createKernel resolves (the worker's "started" message carries it).
 		const { cpus, cpuLimit } = this.kernel.stats();
@@ -181,79 +179,17 @@ class BrowserVm implements Vm {
 		}
 	}
 
-	private async startShell(): Promise<Shell> {
-		const proc = await this.kernel.spawn("sh", [], { pty: false, user: "user", cwd: VM_HOME, env: { TERM: "dumb", PAGER: "cat", HOME: VM_HOME, GIT_PAGER: "cat", GIT_TERMINAL_PROMPT: "0", EDITOR: "true" } });
-		void proc.stderr.cancel().catch(() => {});
-		const writer = proc.stdin.getWriter();
-		await writer.write("exec 2>&1\n");
-		return { proc, reader: proc.stdout.getReader(), writer, decoder: new TextDecoder() };
-	}
-
-	private dropShell(shell: Shell) {
-		if (this.shell === shell) this.shell = undefined;
-		try {
-			shell.proc.kill("SIGKILL");
-		} catch {
-			// already gone
-		}
-		void shell.reader.cancel().catch(() => {});
-		void shell.proc.close().catch(() => {});
-	}
-
-	async run(command: string): Promise<VmCommandResult> {
+	async openShell(size: { cols: number; rows: number }, hooks: VmShellHooks): Promise<VmShell> {
 		if (this.closed) throw new Error("The Linux VM is closed.");
-		if (this.busy) throw new Error("A command is still running in this terminal.");
-		this.busy = true;
-		const started = performance.now();
-		try {
-			const shell = (this.shell ??= await this.startShell());
-			const nonce = newNonce();
-			const parser = new SentinelParser(nonce);
-			let timedOut = false;
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			// Raced against the reads: a killed guest session need not end its stream promptly.
-			const timeout = new Promise<"timeout">((resolve) => {
-				timer = setTimeout(() => resolve("timeout"), TERMINAL_TIMEOUT_MS);
-			});
-			try {
-				await shell.writer.write(wrapCommand(command, nonce));
-				for (let done = false; !done; ) {
-					const r = await Promise.race([shell.reader.read(), timeout]);
-					if (r === "timeout") {
-						timedOut = true;
-						break;
-					}
-					if (r.done) break;
-					done = parser.push(shell.decoder.decode(r.value, { stream: true }));
-				}
-			} catch {
-				// the shell is gone (it exited): handled below
-			}
-			clearTimeout(timer);
-			parser.finish();
-			const status = parser.status;
-			const result: VmCommandResult = {
-				command,
-				output: parser.out,
-				exitCode: status ? status.code : null,
-				cwd: status ? shownCwd(status.pwd) : ".",
-				durationMs: Math.round(performance.now() - started),
-				...(timedOut ? { timedOut: true } : {}),
-				...(parser.truncated ? { truncated: true } : {}),
-			};
-			if (!status) {
-				this.dropShell(shell);
-				if (!timedOut) result.shellExited = true;
-			}
-			return result;
-		} finally {
-			this.busy = false;
-		}
+		const shell = await spawnShell(this.kernel, size, hooks);
+		this.shells.add(shell);
+		return { ...shell, close: () => (this.shells.delete(shell), shell.close()) };
 	}
 
 	close() {
 		this.closed = true;
-		if (this.shell) this.dropShell(this.shell);
+		for (const shell of this.shells) shell.close();
+		this.shells.clear();
 		try {
 			this.kernel.stop();
 		} catch {

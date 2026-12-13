@@ -1,5 +1,6 @@
 // The "git" feature of "vm" terminal exercises: the script the page runs once per VM boot, as root, before the tutor's
-// setup. POSIX sh (busybox ash), idempotent. It installs git, gives root and `user` the same settings and installs
+// setup. POSIX sh (busybox ash), idempotent. It installs git, gives root and `user` the same settings (but only root gets
+// no pager and no editor: the learner's terminal is a real one) and installs
 // `ml-git`, the helper setup scripts use to make repositories, remotes and a colleague's commits (its usage is
 // VM_GIT_HELPER_USAGE). Keep `$` followed by a brace out of this file: it is a template string.
 
@@ -87,16 +88,21 @@ esac
 export const GIT_PROVISION = `set -e
 apk add --no-progress git
 
-# The same settings for root (setup scripts) and the learner: no pager, no editor, no prompts, no advice, plain output.
+# The same settings for root (setup scripts) and the learner: no prompts, no advice, plain output.
 cfg() {
 	git config --global "$1" "$2"
 	sudo -u user env HOME=/home/user git config --global "$1" "$2"
 }
+# Root's runs have no terminal: no pager, no editor. The learner's shell is a real terminal, so git keeps its defaults
+# there (less as the pager, $EDITOR=vi for commit messages and rebase -i).
+root_cfg() {
+	git config --global "$1" "$2"
+}
 cfg user.name Learner
 cfg user.email learner@example.com
 cfg init.defaultBranch main
-cfg core.pager cat
-cfg core.editor true
+root_cfg core.pager cat
+root_cfg core.editor true
 cfg advice.detachedHead false
 cfg pull.rebase false
 cfg color.ui false
