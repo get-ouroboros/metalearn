@@ -6,7 +6,7 @@
 // draws it), and answers come from widgets instead of free chat.
 
 import { answerLines, decodeParts, partLabel } from "./answers.ts";
-import { type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, type QuestionSpec, TERMINAL_TIMEOUT_MS, type TerminalEntry, type Widget, type WidgetPayload } from "./types.ts";
+import { type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, isVmExercise, type QuestionSpec, MAX_VM_SCRIPT_CHARS, TERMINAL_TIMEOUT_MS, VM_GIT_HELPER_USAGE, type TerminalEntry, type VmScriptResult, type Widget, type WidgetPayload } from "./types.ts";
 
 /** The start of each message the harness sends to the tutor on the learner's behalf (PLACEMENT_REQUEST and formatSubmission build them from these). */
 const PLACEMENT_PREFIX = "I'm ready to start. Begin the placement.";
@@ -32,6 +32,8 @@ export interface TutorPromptInfo {
 	sandbox?: boolean;
 	/** Whether terminal exercises are available (not with --no-run-code). */
 	terminal?: boolean;
+	/** Whether terminal exercises may run in the learner's browser VM (environment vm); needs `terminal`. */
+	vm?: boolean;
 }
 
 /** Appended to the Claude Code system prompt of a workspace session's tutor. */
@@ -88,7 +90,7 @@ Decide \`technical\` in \`skill_map_save\` from the topic: true when it is hands
 - Never flatter. "Not quite: why would X happen if Y were true?" beats "Great try!".
 - Note misconceptions you see with \`misconception_add\`, and resolve them with \`misconception_resolve\` once the learner has corrected them in a later check.
 
-${info.canRun && info.scratch ? runCodeSection(info.scratch, info.sandbox !== false) : ""}${info.terminal ? terminalSection(info.scratch) : "Terminal exercises are off in this session (--no-run-code): do not use the terminal format.\n\n"}# Mastery and completion
+${info.canRun && info.scratch ? runCodeSection(info.scratch, info.sandbox !== false) : ""}${info.terminal ? terminalSection(info.scratch, !!info.vm) : "Terminal exercises are off in this session (--no-run-code): do not use the terminal format.\n\n"}# Mastery and completion
 
 The course ends only when every subskill is at the target level (see the workspace; default 4, or 5 for full mastery). Then run the final exam (\`show_exam\`, purpose final; showing it moves the phase to final): at least one question per subskill plus one integrative question testing two or more subskills. Grade it. If the learner passes, \`set_phase\` complete and end the turn with a short summary of their weakest areas. If not, \`set_phase\` learning and go back to the loop on what failed. If the learner explicitly asks to change the target level, change it with \`set_target\` (4 or 5); never change it on your own.
 
@@ -121,16 +123,56 @@ Rules:
 }
 
 /** The tutor prompt's section on terminal exercises. */
-function terminalSection(scratch?: string): string {
+function terminalSection(scratch?: string, vm = false): string {
+	const where = scratch ? `\`${scratch}\`, your own working directory` : "your scratch folder, your own working directory";
 	return `# Terminal exercises
 
-\`show_exercise\` with format terminal gives the learner a terminal in the chat: each command they type runs in a persistent bash in ${scratch ? `\`${scratch}\`, your own working directory` : "your scratch folder, your own working directory"}. Only in technical workspaces (\`technical\` true in \`skill_map_save\`); the tool refuses otherwise.
+\`show_exercise\` with format terminal gives the learner a terminal in the chat${vm ? "" : `: each command they type runs in a persistent bash in ${where}`}. Only in technical workspaces (\`technical\` true in \`skill_map_save\`); the tool refuses otherwise.${vm ? `
+
+Two environments (\`environment\`):
+- **host** (default): each command runs in a persistent bash in ${where}, on the learner's own computer. Use it for tasks on files you prepared there with the computer's own tools (git on a repo you made, a script to fix, a build to run).
+- **vm**: a throwaway Alpine Linux ${VM_ALPINE} (${VM_ARCH}) virtual machine running inside the learner's browser, prepared by your \`setup\` script. Prefer it for Linux administration, users and permissions, packages, services, /etc, anything destructive or needing root, and Linux tools the learner's computer may lack. It cannot hurt their computer.
+
+The vm in detail:
+- busybox \`ash\` and busybox tools (no bash, unless your setup runs \`apk add bash\`; GNU tools only if installed with \`apk add\`). The learner is the user \`user\` with passwordless \`sudo\`, starting in /home/user. \`setup\` and \`verify\` run as root.
+- \`setup\` (POSIX sh, at most ${MAX_VM_SCRIPT_CHARS} characters) runs in a fresh VM before the terminal opens: create files, users, a broken config, \`apk add\` packages; chown what the learner should edit to \`user\`. A page reload boots the VM afresh and runs it again, so make it idempotent and quick (each \`apk add\` costs seconds). If it fails you are sent the output and must show a corrected exercise.
+- A plain VM has only Alpine's base system (busybox; no git). \`vm_features\` in \`show_exercise\` opts in to extra software that the page installs before your \`setup\` runs; the only feature is \`["git"]\`. Do not \`apk add git\` in setup when you list it.
+- Network: only the Alpine package mirror, through \`apk\`. No curl to the internet. No TTY and empty stdin (no editors, pagers or password prompts); each command is limited to ${TERMINAL_TIMEOUT_MS / 1000} s. The shell keeps its directory and variables between commands.
+- The VM lives in the learner's browser: you cannot look inside it with your tools. You see it only through the command log and your optional \`verify\` script, which runs as root when they submit and whose output and exit code come with the submission. Have verify print facts (file contents, \`id\`, \`stat -c\`, test results), not verdicts, and change nothing; you judge them.
+- Commands the learner ran before a reload are in the log, but their changes in the VM are gone: log lines after a reload are marked "VM restarted (setup ran again)". Grade with that in mind.
+
+The git module (\`vm_features: ["git"]\`):
+- Prefer vm with git for git exercises that need remotes, conflicts or a clean identity; a host git exercise stays fine for a simple local repo you prepare in the scratch folder.
+- The learner gets git with the identity "Learner <learner@example.com>", default branch main, no pager and \`core.editor true\`: nothing can open an editor, so word tasks to need none (\`git commit -m\`, \`git merge --no-edit\`, non-interactive \`git rebase\` only, never \`-i\`).
+- /srv/git is for bare remotes, owned by \`user\`. The network reaches only the Alpine mirror, so a remote is a local path such as /srv/git/origin.git, never GitHub.
+- Setup runs as root. \`ml-git\` (installed at /usr/local/bin/ml-git) keeps everything it makes owned by \`user\`:
+\`\`\`
+${VM_GIT_HELPER_USAGE}
+\`\`\`
+  When you use plain git in setup on the learner's repos, run it as the learner (\`su user -c '...'\`, or through ml-git) or \`chown -R user:user\` afterwards, or the learner gets permission errors.
+- Recipes for setup:
+  - A repo with history to explore (log, diff, blame, checkout an old commit): \`ml-git repo /home/user/proj 6\`.
+  - A remote with a colleague's new commit, so the learner must fetch or pull before pushing: \`ml-git repo /home/user/proj 3 && ml-git remote origin /home/user/proj && ml-git as Alex alex@example.com -- git clone /srv/git/origin.git /tmp/alex && cd /tmp/alex && ml-git as Alex alex@example.com -- git commit --allow-empty -m "Alex's change" && ml-git as Alex alex@example.com -- git push origin main\` (the clone is made as the learner, so it is theirs; \`rm -rf /tmp/alex\` when done).
+  - A merge conflict on two branches: \`ml-git repo /home/user/proj 2\`, \`su user -c 'git -C /home/user/proj switch -c feature'\`, \`ml-git commit /home/user/proj "Feature edit" notes.txt "feature version"\`, \`su user -c 'git -C /home/user/proj switch main'\`, \`ml-git commit /home/user/proj "Main edit" notes.txt "main version"\`: merging feature into main then conflicts in notes.txt.
+` : ""}
 - Use them for hands-on subskills: the learner doing the thing beats describing it. Set the scenario up first with your own tools (files, a git repo, a broken config in the scratch folder); the learner's shell starts in the same folder.
-- The shell is REAL and NOT sandboxed: it runs with the learner's own permissions on their computer. Never ask for anything destructive, anything outside the scratch folder, installs, sudo, or network use, unless the task truly needs it and says so.
-- No TTY and empty stdin: no editors (vim, nano), pagers or password prompts. Each command is limited to ${TERMINAL_TIMEOUT_MS / 1000} s; the shell keeps its directory and variables between commands.
-- The learner submits when done, with an optional note. You get the command log (commands, output, exit codes): grade the process, not just the end state, and inspect the scratch folder afterwards with your own tools. \`widget_get\` shows the whole log.
+- ${vm ? "The host shell" : "The shell"} is REAL and NOT sandboxed: it runs with the learner's own permissions on their computer. Never ask for anything destructive, anything outside the scratch folder, installs, sudo, or network use, unless the task truly needs it and says so.${vm ? " (The vm has none of these concerns.)" : ""}
+- ${vm ? "On host: no" : "No"} TTY and empty stdin: no editors (vim, nano), pagers or password prompts. Each command is limited to ${TERMINAL_TIMEOUT_MS / 1000} s; the shell keeps its directory and variables between commands.
+- The learner submits when done, with an optional note. You get the command log (commands, output, exit codes): grade the process, not just the end state${vm ? ", and on host inspect the scratch folder afterwards with your own tools (on vm, read the verify output)" : ", and inspect the scratch folder afterwards with your own tools"}. \`widget_get\` shows the whole log${vm ? " and a vm exercise's setup script and result" : ""}.
 
 `;
+}
+
+/** The hidden message sent to the tutor when a vm exercise's setup failed in the learner's VM (the first report). */
+export function setupFailedNotice(widget: Widget, result: VmScriptResult): string {
+	const out = result.output.replace(/\n$/, "");
+	return [
+		`${SETUP_FAILED_PREFIX}${widget.id} (${shortPrompt(widget.payload.kind === "exercise" ? widget.payload.title : "exercise")}) failed in the learner's VM (${result.exitCode === null ? "it did not finish (timed out, or the VM could not boot)" : `exit ${result.exitCode}`}, ${result.durationMs}ms). Its output:`,
+		"",
+		fenced(out.length > VERIFY_OUTPUT_CHARS ? `${out.slice(0, VERIFY_OUTPUT_CHARS)}\n[output cut: ${out.length - VERIFY_OUTPUT_CHARS} more characters]` : out || "(no output)"),
+		"",
+		"The learner cannot do this exercise as it is. The failure may be in provisioning the `vm_features` (the git feature: an install that failed; the output above says which) rather than in your script: if so, drop or change the feature, or the exercise. Otherwise fix the setup script (check it is POSIX sh for busybox ash, each `apk add` package name exists in Alpine, and it needs no network but the package mirror) and show a corrected exercise with `show_exercise`, which replaces this one. In your intro, say briefly that the first one failed to prepare.",
+	].join("\n");
 }
 
 /** The message sent to the tutor when the learner presses Start placement. */
@@ -208,7 +250,7 @@ function shortPrompt(text: string, max = 100): string {
 }
 
 /** A code fence longer than any backtick run in `code`. */
-function fenced(code: string, language?: string): string {
+export function fenced(code: string, language?: string): string {
 	let n = 3;
 	for (const m of code.matchAll(/`+/g)) n = Math.max(n, m[0].length + 1);
 	const fence = "`".repeat(n);
@@ -249,8 +291,15 @@ function questionBlock(q: QuestionSpec, answer: string | undefined): string {
 	return labelled(`${q.id} (${shortPrompt(q.prompt)})`, note ? (text.includes("\n") ? `${text}\n${note}` : `${text} ${note}`) : text);
 }
 
+/** The start of the hidden message telling the tutor a vm exercise's setup failed. */
+const SETUP_FAILED_PREFIX = "[metalearn] The setup script of widget #";
+/** The Alpine release and architecture of the browser VM's image (unkernel's). */
+const VM_ALPINE = "3.24";
+const VM_ARCH = "aarch64";
 /** Most output characters of one command the tutor is shown (in a submission and in widget_get). */
 const LOG_OUTPUT_CHARS = 2000;
+/** Most characters of a verify script's output a submission carries. */
+const VERIFY_OUTPUT_CHARS = 8000;
 /** Most commands a submission message carries; widget_get shows them all. */
 const SUBMIT_ENTRIES = 50;
 
@@ -263,8 +312,20 @@ function terminalEntryLines(e: TerminalEntry): string[] {
 	if (e.timedOut) marks.push("timed out");
 	if (e.shellExited) marks.push("shell exited");
 	if (e.truncated) marks.push("output truncated when logged");
+	if (e.vmRestarted) marks.push("VM restarted before this command (setup ran again; earlier changes in the VM were gone)");
 	lines.push(`[${marks.join(", ")}]`);
 	return lines;
+}
+
+/** A submitted vm exercise's verify run for the tutor (nothing for other widgets). */
+function verifyLines(widget: Widget): string[] {
+	if (!isVmExercise(widget.payload)) return [];
+	const r = widget.verifyResult;
+	if (!widget.payload.verify) return ["Verify: (the exercise has no verify script)", ""];
+	if (!r) return ["Verify: (the page did not report a result)", ""];
+	const head = `Verify script ${r.ok ? "finished" : "FAILED"} (${r.exitCode === null ? "no exit status" : `exit ${r.exitCode}`}, ${r.durationMs}ms), output:`;
+	const out = r.output.replace(/\n$/, "");
+	return [head, fenced(out.length > VERIFY_OUTPUT_CHARS ? `${out.slice(0, VERIFY_OUTPUT_CHARS)}\n[output cut: ${out.length - VERIFY_OUTPUT_CHARS} more characters]` : out || "(no output)"), ""];
 }
 
 /** A terminal exercise's command log for the tutor: a heading and a fenced block of the last `limit` commands. */
@@ -295,7 +356,7 @@ export function formatSubmission(widget: Widget, answers: Answers): string {
 	} else {
 		const raw = answers.answer;
 		if (payload.format === "terminal") {
-			lines.push(`${shortPrompt(payload.title)} (terminal)`, "", ...terminalLogLines(widget.terminal ?? [], SUBMIT_ENTRIES), "", labelled("Learner's note", raw === DONT_KNOW ? "(I don't know)" : raw?.trim() ? (raw.includes("\n") ? quoted(raw) : raw) : "(no note)"), "");
+			lines.push(`${shortPrompt(payload.title)} (terminal)`, "", ...terminalLogLines(widget.terminal ?? [], SUBMIT_ENTRIES), "", ...verifyLines(widget), labelled("Learner's note", raw === DONT_KNOW ? "(I don't know)" : raw?.trim() ? (raw.includes("\n") ? quoted(raw) : raw) : "(no note)"), "");
 		} else lines.push(labelled(`${shortPrompt(payload.title)} (${payload.format})`, formatAnswer(payload.format, raw, undefined, payload.language)), "");
 	}
 	// An answer for an id the widget does not have (a stale page) is still shown, so nothing is silently dropped.

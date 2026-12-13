@@ -6,7 +6,7 @@ import { LearnStore } from "../src/db.ts";
 import { learnPage } from "../src/page.ts";
 import { createTerminalRunner, type TerminalRunner } from "../src/terminal.ts";
 import { formatSubmission, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST } from "../src/prompts.ts";
-import { MAX_COMMAND_CHARS, MAX_REFERENCE_BYTES, MAX_TERMINAL_ENTRIES, TUTOR, type LearnServerMessage } from "../src/types.ts";
+import { MAX_COMMAND_CHARS, MAX_TERMINAL_OUTPUT, MAX_REFERENCE_BYTES, MAX_TERMINAL_ENTRIES, TUTOR, type LearnServerMessage } from "../src/types.ts";
 
 const dirs: string[] = [];
 const stores: LearnStore[] = [];
@@ -15,7 +15,7 @@ afterEach(() => {
 	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function setup(terminal?: TerminalRunner) {
+function setup(terminal?: TerminalRunner, vm?: boolean) {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-page-")));
 	dirs.push(base);
 	const store = new LearnStore(join(base, "home"));
@@ -35,6 +35,7 @@ function setup(terminal?: TerminalRunner) {
 		openWorkspace: (id) => (opened.push(id), { sessionId: `session-${id}` }),
 		onError: (e) => errors.push(e),
 		terminal,
+		vm,
 	});
 	const replies: unknown[] = [];
 	const send = (msg: Record<string, unknown>) => page.onMessage(msg as never, { reply: (m) => void replies.push(m) });
@@ -590,4 +591,148 @@ test("onConnect sends no snapshot of a workspace the principal doesn't own", () 
 	const sent: any[] = [];
 	page.onConnect((m) => sent.push(m), { sessionId: "x", session: { cwd: store.dirOf(bob.id) }, principal: "alice" });
 	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces"]);
+});
+
+// --- vm terminal exercises ---
+
+function vmSetup(vm = true) {
+	const t = setup(undefined, vm);
+	showQuestion(t.store, t.ws.id);
+	t.store.saveSkillMap(t.ws.id, { topic: "t", technical: true, subskills: [{ id: "a", name: "A", description: "d" }, { id: "b", name: "B", description: "d" }] });
+	const exercise = (extra: Record<string, unknown> = { environment: "vm", setup: "true", verify: "id" }) =>
+		t.store.showWidget(t.ws.id, { payload: { kind: "exercise", check: "probe", title: "Shell", task: "Do it", format: "terminal", subskillIds: ["a"], ...extra } as never });
+	return { ...t, exercise };
+}
+const goodEntry = { command: "ls", output: "a\n", exitCode: 0, cwd: "/home/user", durationMs: 12 };
+const run = { ok: true, output: "ready", exitCode: 0, durationMs: 700 };
+
+test("log: stores a command of an open vm exercise and replies learn.ran", () => {
+	const { send, ws, store, exercise, replies } = vmSetup();
+	const w = exercise();
+	send({ type: "learn.log", workspaceId: ws.id, widgetId: w.id, entry: { ...goodEntry, vmRestarted: true, timedOut: false } });
+	expect(replies).toHaveLength(1);
+	const reply = replies[0] as { type: string; widgetId: number; entry: Record<string, unknown> };
+	expect(reply).toMatchObject({ type: "learn.ran", widgetId: w.id, entry: { seq: 1, command: "ls", exitCode: 0, cwd: "/home/user", vmRestarted: true } });
+	expect(reply.entry.timedOut).toBeUndefined();
+	expect(store.terminalLog(ws.id, w.id)).toHaveLength(1);
+	// long output is cut and flagged; a null exit code is fine
+	send({ type: "learn.log", workspaceId: ws.id, widgetId: w.id, entry: { ...goodEntry, output: "x".repeat(MAX_TERMINAL_OUTPUT + 1), exitCode: null, timedOut: true } });
+	expect(replies[1]).toMatchObject({ entry: { seq: 2, exitCode: null, timedOut: true, truncated: true } });
+	expect(((replies[1] as any).entry.output as string).length).toBe(MAX_TERMINAL_OUTPUT);
+});
+
+test("log: refuses what is not an open vm exercise, and every malformed field", () => {
+	const { send, ws, store, exercise } = vmSetup();
+	const log = (extra: Record<string, unknown>, entry: Record<string, unknown> = goodEntry) => refused(send, { type: "learn.log", workspaceId: ws.id, widgetId: 0, ...extra, entry });
+	const host = exercise({});
+	expect(log({ widgetId: host.id })).toContain("not a vm terminal exercise");
+	expect(log({ widgetId: 999 })).toContain("no widget #999");
+	expect(refused(send, { type: "learn.log", workspaceId: "nope", widgetId: 1, entry: goodEntry })).toContain("no workspace");
+	const old = exercise();
+	const w = exercise(); // supersedes old
+	expect(log({ widgetId: old.id })).toContain("not open");
+	const bad = (patch: Record<string, unknown>) => log({ widgetId: w.id }, { ...goodEntry, ...patch });
+	expect(bad({ command: "" })).toContain("command");
+	expect(bad({ command: 5 })).toContain("command");
+	expect(bad({ command: "x".repeat(MAX_COMMAND_CHARS + 1) })).toContain(`${MAX_COMMAND_CHARS}`);
+	expect(bad({ output: 1 })).toContain("output");
+	expect(bad({ exitCode: 1.5 })).toContain("exitCode");
+	expect(bad({ exitCode: "0" })).toContain("exitCode");
+	expect(bad({ exitCode: undefined })).toContain("exitCode");
+	expect(bad({ cwd: "" })).toContain("directory");
+	expect(bad({ cwd: "d".repeat(4097) })).toContain("4096");
+	expect(bad({ durationMs: -1 })).toContain("durationMs");
+	expect(bad({ durationMs: "5" })).toContain("durationMs");
+	expect(bad({ durationMs: Number.NaN })).toContain("durationMs");
+	expect(bad({ timedOut: "yes" })).toContain("timedOut");
+	expect(bad({ vmRestarted: 1 })).toContain("vmRestarted");
+	expect(log({ widgetId: w.id }, "ls" as never)).toContain("entry must be an object");
+	expect(store.terminalLog(ws.id, w.id)).toHaveLength(0);
+	// the entry limit
+	for (let i = 0; i < MAX_TERMINAL_ENTRIES; i++) store.addTerminalEntry(ws.id, w.id, goodEntry);
+	expect(bad({})).toContain(`${MAX_TERMINAL_ENTRIES} commands`);
+});
+
+test("log and vmSetup are refused when the vm option is off, and run refuses a vm exercise", async () => {
+	const off = vmSetup(false);
+	const w = off.exercise();
+	expect(refused(off.send, { type: "learn.log", workspaceId: off.ws.id, widgetId: w.id, entry: goodEntry })).toContain("not available");
+	expect(refused(off.send, { type: "learn.vmSetup", workspaceId: off.ws.id, widgetId: w.id, result: run, sessionId: "s1" })).toContain("not available");
+	const runner = createTerminalRunner();
+	runners.push(runner);
+	const t = setup(runner, true);
+	showQuestion(t.store, t.ws.id);
+	t.store.saveSkillMap(t.ws.id, { topic: "t", technical: true, subskills: [{ id: "a", name: "A", description: "d" }, { id: "b", name: "B", description: "d" }] });
+	const vm = t.store.showWidget(t.ws.id, { payload: { kind: "exercise", check: "probe", title: "Shell", task: "Do it", format: "terminal", subskillIds: ["a"], environment: "vm", setup: "true" } });
+	expect(refused(t.send, { type: "learn.run", workspaceId: t.ws.id, widgetId: vm.id, command: "ls" })).toContain("in the VM in your browser");
+});
+
+test("vmSetup: stores the first report only; a failed first one tells the tutor, hidden", () => {
+	const { send, ws, store, exercise, replies, calls } = vmSetup();
+	const w = exercise();
+	send({ type: "learn.vmSetup", workspaceId: ws.id, widgetId: w.id, sessionId: "s1", result: run });
+	expect(replies.shift()).toEqual({ type: "learn.ok" });
+	expect(store.widget(ws.id, w.id)?.setupResult).toEqual(run);
+	expect(calls).toHaveLength(0);
+	// a later report (a reload) changes nothing, and tells nobody
+	send({ type: "learn.vmSetup", workspaceId: ws.id, widgetId: w.id, sessionId: "s1", result: { ...run, ok: false, exitCode: 1 } });
+	expect(store.widget(ws.id, w.id)?.setupResult).toEqual(run);
+	expect(calls).toHaveLength(0);
+	// a failed first report
+	const w2 = exercise();
+	const failed = { ok: false, output: "apk: no such package: foo", exitCode: 99, durationMs: 1500 };
+	send({ type: "learn.vmSetup", workspaceId: ws.id, widgetId: w2.id, sessionId: "s1", result: failed });
+	expect(store.widget(ws.id, w2.id)?.setupResult).toEqual(failed);
+	expect(calls).toHaveLength(1);
+	expect(calls[0]).toMatchObject({ id: "s1", role: TUTOR, options: { hidden: true } });
+	expect(calls[0]?.text).toContain(`widget #${w2.id}`);
+	expect(calls[0]?.text).toContain("apk: no such package: foo");
+	expect(calls[0]?.text).toContain("exit 99");
+	// a failed first report must name a live session of the workspace, and stores nothing otherwise
+	const w3 = exercise();
+	expect(refused(send, { type: "learn.vmSetup", workspaceId: ws.id, widgetId: w3.id, result: failed })).toContain("session");
+	expect(refused(send, { type: "learn.vmSetup", workspaceId: ws.id, widgetId: w3.id, sessionId: "gone", result: failed })).toContain("not open any more");
+	expect(store.widget(ws.id, w3.id)?.setupResult).toBeUndefined();
+});
+
+test("vmSetup: validates the result and the widget", () => {
+	const { send, ws, exercise } = vmSetup();
+	const w = exercise();
+	const go = (result: unknown, widgetId = w.id) => refused(send, { type: "learn.vmSetup", workspaceId: ws.id, widgetId, sessionId: "s1", result });
+	expect(go(undefined)).toContain("must be an object");
+	expect(go({ ...run, ok: "yes" })).toContain("ok");
+	expect(go({ ...run, output: 3 })).toContain("output");
+	expect(go({ ...run, exitCode: 0.5 })).toContain("exitCode");
+	expect(go({ ...run, durationMs: -2 })).toContain("durationMs");
+	expect(go(run, 999)).toContain("no widget #999");
+	const host = exercise({});
+	expect(go(run, host.id)).toContain("not a vm terminal exercise");
+});
+
+test("submit: a vm exercise stores the verify result and sends it to the tutor; other widgets refuse one", () => {
+	const { send, ws, store, exercise, calls, replies } = vmSetup();
+	const w = exercise();
+	const verify = { ok: true, output: "uid=1001(bob)\n", exitCode: 0, durationMs: 33 };
+	expect(refused(send, { type: "learn.submit", workspaceId: ws.id, widgetId: w.id, sessionId: "s1", answers: {}, verify: { ...verify, ok: 1 } })).toContain("verify result");
+	send({ type: "learn.submit", workspaceId: ws.id, widgetId: w.id, sessionId: "s1", answers: { answer: "done" }, verify });
+	expect(replies.shift()).toEqual({ type: "learn.ok" });
+	expect(store.widget(ws.id, w.id)?.verifyResult).toEqual(verify);
+	expect(calls[0]?.text).toContain("Verify script finished (exit 0, 33ms)");
+	expect(calls[0]?.text).toContain("uid=1001(bob)");
+	const host = exercise({});
+	expect(refused(send, { type: "learn.submit", workspaceId: ws.id, widgetId: host.id, sessionId: "s1", answers: {}, verify })).toContain("not a vm terminal exercise");
+	expect(store.widget(ws.id, host.id)?.status).toBe("open");
+});
+
+const learnHandlers = (vm: boolean) => setup(undefined, vm).page.extension({ sessions: {} as never, publish: () => {} });
+
+test("the learn extension serves /ext/learn/vm/ only with vm on", async () => {
+	const handlers = learnHandlers;
+	const url = new URL("http://localhost/ext/learn/vm/apk?path=/nope");
+	const on = handlers(true);
+	expect(on.name).toBe("learn");
+	expect((await on.onRequest?.(new Request(url), url, {}))?.status).toBe(404); // the vm handler's own answer: not an allowed path
+	const off = handlers(false);
+	expect(off.name).toBe("learn");
+	expect(off.onRequest).toBeUndefined();
 });

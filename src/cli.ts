@@ -25,6 +25,7 @@ Options:
   --port <n>          port on 127.0.0.1 (default ${DEFAULT_PORT}, or a free port if taken)
   --yolo              skip permission prompts
   --no-run-code       the tutor cannot run code (no shell, no file writes)
+  --no-vm             no terminal exercises in a Linux VM in the browser (they are on unless --no-run-code)
   --no-sandbox        let the tutor run code without the OS sandbox (only for platforms where
                       the sandbox cannot run; commands are then limited by permission prompts only)
   --open              open the browser at startup
@@ -51,6 +52,8 @@ export interface CliConfig {
 	yolo: boolean;
 	/** The tutor's code running: sandboxed (default), unsandboxed (--no-sandbox) or off (--no-run-code). */
 	code: "sandbox" | "open" | "off";
+	/** Terminal exercises in a Linux VM in the browser: on unless --no-vm (or --no-run-code). */
+	vm: boolean;
 	open: boolean;
 	/** --remote (or a leading `rc` / `remote-control`): also serve the page to the tailnet through `tailscale serve`. */
 	remote: boolean;
@@ -65,7 +68,7 @@ export function parseCli(argv: string[]): CliCommand {
 		parsed = parseArgs({
 			args: argv,
 			allowPositionals: true,
-			options: { model: { type: "string" }, effort: { type: "string" }, port: { type: "string" }, yolo: { type: "boolean" }, open: { type: "boolean" }, remote: { type: "boolean" }, check: { type: "boolean" }, "no-run-code": { type: "boolean" }, "no-sandbox": { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } },
+			options: { model: { type: "string" }, effort: { type: "string" }, port: { type: "string" }, yolo: { type: "boolean" }, open: { type: "boolean" }, remote: { type: "boolean" }, check: { type: "boolean" }, "no-run-code": { type: "boolean" }, "no-vm": { type: "boolean" }, "no-sandbox": { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } },
 		});
 	} catch (e) {
 		throw new CliError(`${(e as Error).message}\n\n${HELP}`);
@@ -91,7 +94,7 @@ export function parseCli(argv: string[]): CliCommand {
 	if (!EFFORTS.includes(effort as Effort)) throw new CliError(`--effort must be one of ${EFFORTS.join(", ")}`);
 	const port = Number((v.port as string | undefined) ?? DEFAULT_PORT);
 	if (!Number.isInteger(port) || port < 0 || port > 65535) throw new CliError("--port must be a port number");
-	return { kind: "run", model: `claude:${model}`, effort: effort as Effort, port, portExplicit: v.port !== undefined, yolo: !!v.yolo, code: v["no-run-code"] ? "off" : v["no-sandbox"] ? "open" : "sandbox", open: !!v.open, remote: !!v.remote || command };
+	return { kind: "run", model: `claude:${model}`, effort: effort as Effort, port, portExplicit: v.port !== undefined, yolo: !!v.yolo, code: v["no-run-code"] ? "off" : v["no-sandbox"] ? "open" : "sandbox", vm: !v["no-vm"] && !v["no-run-code"], open: !!v.open, remote: !!v.remote || command };
 }
 
 /** The arguments for the relaunched server after /restart: the same ones minus --open (the page is already open) and

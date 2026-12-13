@@ -39,6 +39,8 @@ export interface SessionDeps {
 	yolo: boolean;
 	/** Whether the tutor runs code (default "sandbox"). */
 	code?: CodeMode;
+	/** Whether terminal exercises may run in the learner's browser VM (default false). */
+	vm?: boolean;
 	/** Where sessions are saved (<home>/sessions). */
 	sessionsDir: string;
 	/** Every session's saved-session store, filled as sessions are built, so all of them can be flushed on exit. */
@@ -163,6 +165,7 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 		return redacting(make({
 			...common,
 			code: deps.code,
+			vm: deps.vm,
 			resumeSessionId: resumed?.sessionId,
 			resumeCostUsd: resumed?.costUsd,
 			onSessionCost: (usd) => save(deps, () => store.setSessionCost(TUTOR, usd)),

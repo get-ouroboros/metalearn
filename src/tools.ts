@@ -9,7 +9,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { answerLines, choiceLetter, decodeParts, partLabel } from "./answers.ts";
-import { terminalLogLines } from "./prompts.ts";
+import { fenced, terminalLogLines } from "./prompts.ts";
 import { multiQuestionProblem, singleQuestionProblem } from "./question-guard.ts";
 import {
 	ANSWER_FORMATS,
@@ -17,8 +17,14 @@ import {
 	CHECKS,
 	DONT_KNOW,
 	EXAM_PURPOSES,
+	type ExercisePayload,
 	EXERCISE_FORMATS,
+	isVmExercise,
 	LEVEL_LABELS,
+	MAX_VM_SCRIPT_CHARS,
+	TERMINAL_ENVIRONMENTS,
+	VM_FEATURES,
+	type VmScriptResult,
 	MAX_PLAN_NOTES_CHARS,
 	planMarker,
 	isClosedBook,
@@ -134,7 +140,7 @@ const answerText = (w: Widget, id: string): string => {
 
 function widgetHeading(w: Widget): string {
 	const p = w.payload;
-	const what = p.kind === "exam" ? `exam (${p.purpose}) "${p.title}", ${p.questions.length} questions` : p.kind === "question" ? `question (${p.check})` : `${p.format === "terminal" ? "terminal exercise" : "exercise"} (${p.check}) "${p.title}"`;
+	const what = p.kind === "exam" ? `exam (${p.purpose}) "${p.title}", ${p.questions.length} questions` : p.kind === "question" ? `question (${p.check})` : `${p.format === "terminal" ? (isVmExercise(p) ? "terminal exercise in the VM" : "terminal exercise") : "exercise"} (${p.check}) "${p.title}"`;
 	return `Widget ${w.id}: ${what}${isClosedBook(p) ? ", closed book" : ""}, ${w.status}`;
 }
 
@@ -158,6 +164,19 @@ const introPart = (intro?: string): { intro?: string } => (intro?.trim() ? { int
 /** The suggestions of a question, numbered, for the tutor (the learner sees them only on asking). */
 const suggestionLines = (q: QuestionSpec): string[] => (q.suggestions?.length ? ["Suggestions (hidden until the learner asks):", ...q.suggestions.map((c, i) => `  ${i + 1}. ${c}`)] : []);
 
+const ran = (r: VmScriptResult) => `${r.ok ? "ok" : "FAILED"}, ${r.exitCode === null ? "no exit status" : `exit ${r.exitCode}`}, ${r.durationMs}ms`;
+
+/** A vm terminal exercise's scripts and what the page reported of running them, for the tutor to debug with. */
+function vmLines(w: Widget, p: ExercisePayload): string[] {
+	const out: string[] = ["Environment: vm (Alpine Linux in the learner's browser)"];
+	if (p.vmFeatures?.length) out.push(`VM features (provisioned by the page before setup): ${p.vmFeatures.join(", ")}`);
+	out.push(p.setup ? "Setup script:" : "Setup script: (none)", ...(p.setup ? [fenced(p.setup)] : []));
+	out.push(w.setupResult ? `Setup result (first run in the learner's VM): ${ran(w.setupResult)}` : "Setup result: (not reported yet: the learner's page has not run it)", ...(w.setupResult?.output.trim() ? [fenced(w.setupResult.output)] : []));
+	if (p.verify) out.push("Verify script:", fenced(p.verify));
+	if (w.verifyResult) out.push(`Verify result (run at submission): ${ran(w.verifyResult)}`, ...(w.verifyResult.output.trim() ? [fenced(w.verifyResult.output)] : []));
+	return out;
+}
+
 /** A widget as readable text: its questions, the learner's answers, the grades; the answer key only if given. */
 function widgetText(w: Widget, key?: Record<string, string>): string {
 	const p = w.payload;
@@ -178,7 +197,8 @@ function widgetText(w: Widget, key?: Record<string, string>): string {
 	} else {
 		if (p.intro) lines.push("", `Intro: ${p.intro}`);
 		const log = p.format === "terminal" ? terminalLogLines(w.terminal ?? []) : [];
-		section("answer", p.task, [`Format: ${p.format}; tests: ${p.subskillIds.join(", ")}`, ...log]);
+		const vm = isVmExercise(p) ? vmLines(w, p) : [];
+		section("answer", p.task, [`Format: ${p.format}; tests: ${p.subskillIds.join(", ")}`, ...vm, ...log]);
 		if (log.length && w.answers) lines.push("(The Answer above is the learner's own note; the work is the terminal log.)");
 	}
 	if (w.summary) lines.push("", `Summary: ${w.summary}`);
@@ -291,7 +311,7 @@ const GRADED_FINAL =
 
 /** The tool definitions for one workspace; createLearnServer filters them to a tool list. */
 /** `answerKeys: false` (side chats) leaves the answer key out of widget_get, so a side question cannot reveal it. */
-export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; answerKeys?: boolean; terminal?: boolean } = {}): SdkMcpToolDefinition<any>[] {
+export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; answerKeys?: boolean; terminal?: boolean; vm?: boolean } = {}): SdkMcpToolDefinition<any>[] {
 	const show = (payload: WidgetPayload, answerKey: Record<string, string> | undefined, extra: unknown): Result => {
 		const w = store.showWidget(workspaceId, { payload, answerKey, sessionId: opts.sessionId, toolUseId: toolUseIdOf(extra) });
 		return ok(SHOWN(w.id));
@@ -392,11 +412,39 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 				subskillIds: z.array(z.string()).describe("Ids of the subskills tested (at least one)."),
 				answer_key: answerKeyField.describe("Your private model solution or rubric. The learner never sees it."),
 				closed_book: closedBookField,
+				environment: z
+					.enum(TERMINAL_ENVIRONMENTS)
+					.optional()
+					.describe(
+						"Terminal format only. Where the learner's commands run: host (default), the real shell in your scratch folder on the learner's computer; or vm, a throwaway Alpine Linux VM in the learner's browser that you prepare with `setup` (needs root, can break things safely, has its own users, packages and /etc). Prefer vm for Linux administration, users and permissions, packages, services, /etc, anything destructive or needing root, and Linux tools the learner's computer may lack; host for tasks on files in your scratch folder with the computer's own tools (e.g. git on a repo you prepared).",
+					),
+				setup: z
+					.string()
+					.optional()
+					.describe(
+						`Only with environment vm. A POSIX sh script (busybox ash, not bash) the learner's page runs as root in a fresh VM before their terminal opens, to prepare the task: create files, users, broken configs, \`apk add\` packages. It runs again whenever the VM boots afresh (a page reload), so make it idempotent and quick; the first run's output and exit code come back to you (widget_get). If it fails you are told and must show a corrected exercise. At most ${MAX_VM_SCRIPT_CHARS} characters. The learner works as the user "user" (passwordless sudo) in /home/user, so chown anything they should edit.`,
+					),
+				verify: z
+					.string()
+					.optional()
+					.describe(
+						`Only with environment vm, optional. A POSIX sh script the page runs as root in the learner's VM when they submit; its output and exit code are sent to you with the submission so you can grade the end state, since you cannot look into the VM yourself. Print facts (file contents, \`id\`, \`stat\`, \`systemctl\`-like state, test results), not verdicts, and keep it read-only. At most ${MAX_VM_SCRIPT_CHARS} characters.`,
+					),
+				vm_features: z
+					.array(z.enum(VM_FEATURES))
+					.optional()
+					.describe(
+						`Only with environment vm, optional. Extra software the page installs before your setup runs; a plain VM has only Alpine's base system (busybox, no git). The only feature is git: git configured for the learner (identity, branch main, no pager or editor), /srv/git for bare remotes, and the ml-git helper for your setup. Do not \`apk add\` git in setup when you list it here.`,
+					),
 			},
 			guarded((a, extra) => {
 				if (a.format === "terminal" && opts.terminal === false) return fail("Terminal exercises are off in this session (the app runs with --no-run-code). Use a code, text or math exercise instead.");
-				const { answer_key, closed_book, intro, ...rest } = a;
-				return show({ kind: "exercise", ...introPart(intro), ...rest, ...(closed_book ? { closedBook: true } : {}) }, answer_key ? { answer: answer_key } : undefined, extra);
+				if (a.format !== "terminal" && (a.environment !== undefined || a.setup !== undefined || a.verify !== undefined || a.vm_features !== undefined)) return fail("environment, setup, verify and vm_features are for the terminal format only.");
+				if (a.environment !== "vm" && (a.setup !== undefined || a.verify !== undefined || a.vm_features !== undefined)) return fail("setup, verify and vm_features need environment vm: the host shell runs in your scratch folder, which you prepare with your own tools.");
+				if (a.environment === "vm" && !opts.vm) return fail("VM terminal exercises are not available in this session; use environment host.");
+				const { answer_key, closed_book, intro, environment, vm_features, ...rest } = a;
+				const features = [...new Set(vm_features ?? [])];
+				return show({ kind: "exercise", ...introPart(intro), ...rest, ...(environment === "vm" ? { environment } : {}), ...(features.length ? { vmFeatures: features } : {}), ...(closed_book ? { closedBook: true } : {}) }, answer_key ? { answer: answer_key } : undefined, extra);
 			}),
 			{ annotations: { title: "Show an exercise", ...WRITE } },
 		),
@@ -535,7 +583,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 }
 
 /** An in-process MCP server with the given tools for one workspace. One per query(). */
-export function createLearnServer(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; terminal?: boolean; tools: readonly LearnToolName[] }): McpSdkServerConfigWithInstance {
+export function createLearnServer(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; terminal?: boolean; vm?: boolean; tools: readonly LearnToolName[] }): McpSdkServerConfigWithInstance {
 	return createSdkMcpServer({
 		name: LEARN_SERVER,
 		version: "1.0.0",

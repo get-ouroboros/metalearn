@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { formatSubmission, isHarnessMessage, lobbySidePrompt, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, plannerPrompt, SIDE_APPEND, tutorPrompt } from "../src/prompts.ts";
-import { DONT_KNOW, type ExamPayload, QuestionPayload, type ExercisePayload, type TerminalEntry, type Widget, type WidgetPayload } from "../src/types.ts";
+import { formatSubmission, isHarnessMessage, setupFailedNotice, lobbySidePrompt, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, plannerPrompt, SIDE_APPEND, tutorPrompt } from "../src/prompts.ts";
+import { DONT_KNOW, VM_GIT_HELPER_USAGE, type ExamPayload, QuestionPayload, type ExercisePayload, type TerminalEntry, type Widget, type WidgetPayload } from "../src/types.ts";
 
 const widget = (id: number, payload: WidgetPayload): Widget => ({ id, workspaceId: "w", payload, status: "submitted", createdAt: "2026-01-01T00:00:00Z" });
 
@@ -217,4 +217,44 @@ test("the planned placement request keeps the harness prefix and the skill map",
 	expect(isHarnessMessage(PLANNED_PLACEMENT_REQUEST)).toBe(true);
 	expect(PLANNED_PLACEMENT_REQUEST.split("\n")[0]).toBe(PLACEMENT_REQUEST.split("\n")[0]);
 	for (const w of ["agreed with me while planning", "same ids", "skill_map_save", "`technical`", "show_exam", "`instructions`"]) expect(PLANNED_PLACEMENT_REQUEST).toContain(w);
+});
+
+const vmEx: ExercisePayload = { ...term, environment: "vm", setup: "adduser -D bob", verify: "id bob" };
+
+test("the tutor prompt covers the VM only when it is on", () => {
+	const info = { name: "W", dir: "/w", scratch: "/w/scratch", canRun: true, terminal: true };
+	const off = tutorPrompt(info);
+	for (const w of ["`environment`", "Alpine", "`setup`", "`verify`", "apk"]) expect(off).not.toContain(w);
+	const on = tutorPrompt({ ...info, vm: true });
+	for (const w of ["**host**", "**vm**", "Alpine Linux 3.24 (aarch64)", "busybox", "apk add bash", "passwordless", "/home/user", "run as root", "Linux administration", "30 s", "No TTY", "idempotent", "facts", "VM restarted", "only the Alpine package mirror"]) expect(on).toContain(w);
+	expect(on).toContain("git on a repo you made");
+	for (const w of ["vm_features", '["git"]', "do not `apk add git`".replace("do", "Do"), "Learner <learner@example.com>", "core.editor true", "git commit -m", "git merge --no-edit", "never `-i`", "/srv/git/origin.git", "su user -c", "chown -R user:user", "ml-git repo /home/user/proj 6", "ml-git as Alex alex@example.com -- git push", "merging feature into main"]) expect(on).toContain(w);
+	expect(on).toContain(VM_GIT_HELPER_USAGE);
+	expect(on).toContain("```\n" + VM_GIT_HELPER_USAGE + "\n```");
+	expect(on.toLowerCase()).not.toContain("k3s");
+	// vm without terminal exercises says nothing about either
+	expect(tutorPrompt({ ...info, terminal: false, vm: true })).not.toContain("Alpine");
+});
+
+test("a vm submission carries the verify result, and log lines mark a restarted VM", () => {
+	const w: Widget = { ...widget(9, vmEx), terminal: [te(1), te(2, { vmRestarted: true })], verifyResult: { ok: true, output: "uid=1001(bob)\n", exitCode: 0, durationMs: 40 } };
+	const text = formatSubmission(w, { answer: "done" });
+	expect(text).toContain("Verify script finished (exit 0, 40ms), output:\n```\nuid=1001(bob)\n```");
+	expect(text).toContain("VM restarted before this command");
+	expect(text.indexOf("VM restarted")).toBeGreaterThan(text.indexOf("$ echo 2"));
+	expect(formatSubmission({ ...w, verifyResult: { ok: false, output: "", exitCode: null, durationMs: 180000 } }, {})).toContain("Verify script FAILED (no exit status, 180000ms), output:\n```\n(no output)\n```");
+	expect(formatSubmission({ ...w, verifyResult: undefined }, {})).toContain("Verify: (the page did not report a result)");
+	expect(formatSubmission({ ...widget(9, { ...vmEx, verify: undefined }), terminal: [] }, {})).toContain("(the exercise has no verify script)");
+	// host exercises say nothing of verify
+	expect(formatSubmission({ ...widget(9, term), terminal: [] }, {})).not.toContain("Verify");
+});
+
+test("the setup-failed notice names the widget, the output and the fix", () => {
+	const text = setupFailedNotice(widget(9, vmEx), { ok: false, output: "apk: boom\n", exitCode: 3, durationMs: 100 });
+	expect(text).toContain("widget #9 (Find the big file) failed");
+	expect(text).toContain("exit 3");
+	expect(text).toContain("apk: boom");
+	expect(text).toContain("show a corrected exercise");
+	expect(text).toContain("provisioning");
+	expect(setupFailedNotice(widget(9, vmEx), { ok: false, output: "", exitCode: null, durationMs: 1 })).toContain("did not finish");
 });

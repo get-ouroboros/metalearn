@@ -16,6 +16,20 @@ test("code running: sandboxed by default, --no-sandbox, --no-run-code (which win
 	expect(HELP).toContain("--no-sandbox");
 });
 
+const vm = (...argv: string[]) => {
+	const c = parseCli(argv);
+	if (c.kind !== "run") throw new Error(c.kind);
+	return c.vm;
+};
+
+test("--no-vm turns VM exercises off; --no-run-code does too", () => {
+	expect(vm()).toBe(true);
+	expect(vm("--no-vm")).toBe(false);
+	expect(vm("--no-run-code")).toBe(false);
+	expect(HELP).toContain("--no-vm");
+	expect(relaunchArgs(["--no-vm", "--open"])).toEqual(["--no-vm"]);
+});
+
 const open = (...argv: string[]) => {
 	const c = parseCli(argv);
 	if (c.kind !== "run") throw new Error(c.kind);

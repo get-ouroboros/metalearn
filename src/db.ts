@@ -40,6 +40,12 @@ import {
 	DONT_KNOW,
 	EXERCISE_FORMATS,
 	isTerminalExercise,
+	isVmExercise,
+	MAX_VM_SCRIPT_CHARS,
+	TERMINAL_ENVIRONMENTS,
+	VM_FEATURES,
+	terminalEnvironment,
+	type VmScriptResult,
 	SCRATCH_DIR,
 	MAX_COMMAND_CHARS,
 	MAX_TERMINAL_ENTRIES,
@@ -252,6 +258,8 @@ interface WidgetRow {
 	grades: string | null;
 	summary: string | null;
 	graded_at: string | null;
+	setup_result: string | null;
+	verify_result: string | null;
 	created_at: string;
 }
 interface TermRow {
@@ -264,6 +272,7 @@ interface TermRow {
 	timed_out: number;
 	shell_exited: number;
 	truncated: number;
+	vm_restarted: number;
 	duration_ms: number;
 	ran_at: string;
 }
@@ -297,8 +306,12 @@ const widgetOf = (r: WidgetRow): Widget => ({
 	...(r.grades ? { grades: JSON.parse(r.grades) as Grade[] } : {}),
 	...(r.summary ? { summary: r.summary } : {}),
 	...(r.graded_at ? { gradedAt: r.graded_at } : {}),
+	...(r.setup_result ? { setupResult: JSON.parse(r.setup_result) as VmScriptResult } : {}),
+	...(r.verify_result ? { verifyResult: JSON.parse(r.verify_result) as VmScriptResult } : {}),
 	createdAt: r.created_at,
 });
+/** A script result with its output cut to MAX_TERMINAL_OUTPUT characters. */
+const clipResult = (r: VmScriptResult): VmScriptResult => ({ ...r, output: r.output.slice(0, MAX_TERMINAL_OUTPUT) });
 const termOf = (r: TermRow): TerminalEntry => ({
 	seq: r.seq,
 	command: r.command,
@@ -308,6 +321,7 @@ const termOf = (r: TermRow): TerminalEntry => ({
 	...(r.timed_out ? { timedOut: true } : {}),
 	...(r.shell_exited ? { shellExited: true } : {}),
 	...(r.truncated ? { truncated: true } : {}),
+	...(r.vm_restarted ? { vmRestarted: true } : {}),
 	durationMs: r.duration_ms,
 	ranAt: r.ran_at,
 });
@@ -462,6 +476,12 @@ CREATE TABLE plans (
 	`
 ALTER TABLE workspaces ADD COLUMN owner TEXT;
 ALTER TABLE plans ADD COLUMN owner TEXT;
+`,
+	// "vm" terminal exercises: the page's setup and verify runs (JSON of a VmScriptResult), and a command logged after a VM reboot
+	`
+ALTER TABLE widgets ADD COLUMN setup_result TEXT;
+ALTER TABLE widgets ADD COLUMN verify_result TEXT;
+ALTER TABLE terminal_log ADD COLUMN vm_restarted INTEGER NOT NULL DEFAULT 0;
 `,
 ];
 
@@ -1186,7 +1206,15 @@ export class LearnStore implements LearnStoreApi {
 					if (!this.workspace(id)?.technical) problems.push("Terminal exercises are for technical preparation only: this workspace is not marked technical (set technical true with skill_map_save if the topic is hands-on with a shell)");
 					if (payload.starter?.trim()) problems.push("A terminal exercise takes no starter; prepare any files in the scratch folder instead");
 					if (payload.language?.trim()) problems.push("A terminal exercise takes no language");
-				}
+					if (payload.environment !== undefined && !TERMINAL_ENVIRONMENTS.includes(payload.environment)) problems.push(`The terminal environment must be one of ${TERMINAL_ENVIRONMENTS.join(", ")}`);
+					if (terminalEnvironment(payload) !== "vm" && (payload.setup !== undefined || payload.verify !== undefined)) problems.push("setup and verify are for vm terminal exercises only (environment vm)");
+					if (payload.vmFeatures !== undefined) {
+						if (terminalEnvironment(payload) !== "vm") problems.push("vmFeatures are for vm terminal exercises only (environment vm)");
+						if (!Array.isArray(payload.vmFeatures) || payload.vmFeatures.some((f) => !VM_FEATURES.includes(f)) || new Set(payload.vmFeatures).size !== payload.vmFeatures.length) problems.push(`vmFeatures must list each of ${VM_FEATURES.join(", ")} at most once`);
+					}
+					for (const [name, script] of [["setup", payload.setup], ["verify", payload.verify]] as const)
+						if (script !== undefined && script.length > MAX_VM_SCRIPT_CHARS) problems.push(`The ${name} script is longer than ${MAX_VM_SCRIPT_CHARS} characters`);
+				} else if (payload.environment !== undefined || payload.setup !== undefined || payload.verify !== undefined || payload.vmFeatures !== undefined) problems.push("environment, setup, verify and vmFeatures are for terminal exercises only");
 				testsOf(payload, "The exercise");
 			}
 		}
@@ -1262,8 +1290,8 @@ export class LearnStore implements LearnStoreApi {
 		const { m } = this.db.query("SELECT COALESCE(MAX(seq), 0) AS m FROM terminal_log WHERE widget_id = ?").get(widgetId) as { m: number };
 		const seq = m + 1;
 		this.db
-			.query("INSERT INTO terminal_log (widget_id, seq, command, output, exit_code, cwd, timed_out, shell_exited, truncated, duration_ms, ran_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-			.run(widgetId, seq, entry.command, output, entry.exitCode, entry.cwd, entry.timedOut ? 1 : 0, entry.shellExited ? 1 : 0, cut || entry.truncated ? 1 : 0, Math.max(0, Math.round(entry.durationMs)), at);
+			.query("INSERT INTO terminal_log (widget_id, seq, command, output, exit_code, cwd, timed_out, shell_exited, truncated, vm_restarted, duration_ms, ran_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+			.run(widgetId, seq, entry.command, output, entry.exitCode, entry.cwd, entry.timedOut ? 1 : 0, entry.shellExited ? 1 : 0, cut || entry.truncated ? 1 : 0, entry.vmRestarted ? 1 : 0, Math.max(0, Math.round(entry.durationMs)), at);
 		this.touch(id, at);
 		this.emit(id);
 		return termOf(this.db.query("SELECT * FROM terminal_log WHERE widget_id = ? AND seq = ?").get(widgetId, seq) as TermRow);
@@ -1275,9 +1303,21 @@ export class LearnStore implements LearnStoreApi {
 		return w;
 	}
 
-	submitWidget(id: string, widgetId: number, answers: Answers): Widget {
+	setVmSetup(id: string, widgetId: number, result: VmScriptResult): boolean {
+		const w = this.needWidget(id, widgetId);
+		if (!isVmExercise(w.payload)) return refuse(`Widget ${widgetId} is not a vm terminal exercise`);
+		if (w.status !== "open") return refuse(`Widget ${widgetId} is ${w.status}, not open`);
+		if (w.setupResult) return false;
+		this.db.query("UPDATE widgets SET setup_result = ? WHERE id = ?").run(JSON.stringify(clipResult(result)), widgetId);
+		this.touch(id, this.now());
+		this.emit(id);
+		return true;
+	}
+
+	submitWidget(id: string, widgetId: number, answers: Answers, verify?: VmScriptResult): Widget {
 		const w = this.needWidget(id, widgetId);
 		if (w.status !== "open") refuse(`Widget ${widgetId} is ${w.status}, not open, so it cannot take answers`);
+		if (verify && !isVmExercise(w.payload)) refuse(`Widget ${widgetId} is not a vm terminal exercise, so it takes no verify result`);
 		const specs = new Map<string, QuestionSpec | undefined>();
 		if (w.payload.kind === "exam") for (const q of w.payload.questions) specs.set(q.id, q);
 		else if (w.payload.kind === "question") specs.set(w.payload.question.id, w.payload.question);
@@ -1316,7 +1356,7 @@ export class LearnStore implements LearnStoreApi {
 		const full: Answers = {};
 		for (const k of specs.keys()) full[k] = answers[k] ?? "";
 		const at = this.now();
-		this.db.query("UPDATE widgets SET status = 'submitted', answers = ?, submitted_at = ? WHERE id = ?").run(JSON.stringify(full), at, widgetId);
+		this.db.query("UPDATE widgets SET status = 'submitted', answers = ?, submitted_at = ?, verify_result = ? WHERE id = ?").run(JSON.stringify(full), at, verify ? JSON.stringify(clipResult(verify)) : null, widgetId);
 		this.touch(id, at);
 		this.emit(id);
 		return this.widget(id, widgetId) as Widget;

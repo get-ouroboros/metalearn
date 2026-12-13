@@ -4,7 +4,7 @@ import { existsSync, mkdirSync as mkdir, mkdtempSync, readdirSync, readFileSync,
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { LearnStore, MAX_ANSWER_CHARS, ValidationError } from "../src/db.ts";
-import { type Check, DONT_KNOW, MAX_REFERENCE_BYTES, MAX_REFERENCES, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, isClosedBook, openClosedBook, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
+import { type Check, DONT_KNOW, MAX_VM_SCRIPT_CHARS, MAX_REFERENCE_BYTES, MAX_REFERENCES, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, isClosedBook, openClosedBook, type QuestionSpec, type Verdict, type Widget } from "../src/types.ts";
 
 const homes: string[] = [];
 const stores: LearnStore[] = [];
@@ -689,7 +689,7 @@ test("a database from before terminal exercises and plans migrates", () => {
 	const id = store.createWorkspace({ name: "Old" }).id;
 	store.close();
 	const raw = new Database(join(home, "metalearn.db"));
-	raw.exec("DROP TABLE plans; DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; ALTER TABLE workspaces DROP COLUMN owner; PRAGMA user_version = 1");
+	raw.exec("DROP TABLE plans; DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; PRAGMA user_version = 1");
 	raw.close();
 	const again = new LearnStore(home);
 	stores.push(again);
@@ -966,10 +966,97 @@ test("migration: a database created before owners gets the owner columns", () =>
 	first.close();
 	const raw = new Database(join(home, "metalearn.db"));
 	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
-	raw.exec(`ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE plans DROP COLUMN owner; PRAGMA user_version = ${v - 1}`);
+	raw.exec(`ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE plans DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; PRAGMA user_version = ${v - 2}`);
 	raw.close();
 	const store = new LearnStore(home);
 	stores.push(store);
 	expect(store.listWorkspaces().map((w) => w.owner)).toEqual([undefined]);
 	expect(store.createWorkspace({ name: "New", owner: "alice" }).owner).toBe("alice");
+});
+
+// --- vm terminal exercises ---
+
+const okRun = { ok: true, output: "done\n", exitCode: 0, durationMs: 800 };
+const badRun = { ok: false, output: "apk: no such package", exitCode: 1, durationMs: 90 };
+
+test("a vm exercise: its fields persist, are checked, and only terminal exercises may have them", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	store.saveSkillMap(id, { topic: "T", technical: true, subskills: subs });
+	expect(refusal(() => store.showWidget(id, termEx({ setup: "true" })))).toContain("vm terminal exercises only");
+	expect(refusal(() => store.showWidget(id, termEx({ environment: "host", verify: "id" })))).toContain("vm terminal exercises only");
+	expect(refusal(() => store.showWidget(id, termEx({ environment: "docker" })))).toContain("one of host, vm");
+	expect(refusal(() => store.showWidget(id, termEx({ environment: "vm", setup: "x".repeat(MAX_VM_SCRIPT_CHARS + 1) })))).toContain("setup script is longer");
+	expect(refusal(() => store.showWidget(id, termEx({ environment: "vm", verify: "x".repeat(MAX_VM_SCRIPT_CHARS + 1) })))).toContain("verify script is longer");
+	expect(refusal(() => store.showWidget(id, { payload: { kind: "exercise", check: "probe", title: "T", task: "t", format: "text", subskillIds: ["eigen"], setup: "true" } as never }))).toContain("terminal exercises only");
+	const w = store.showWidget(id, termEx({ environment: "vm", setup: "mkdir -p /srv/x", verify: "ls /srv/x" }));
+	expect(w.payload).toMatchObject({ environment: "vm", setup: "mkdir -p /srv/x", verify: "ls /srv/x" });
+	expect(store.widget(id, w.id)?.payload).toMatchObject({ environment: "vm", setup: "mkdir -p /srv/x" });
+});
+
+test("setVmSetup keeps the first report only, for open vm exercises only", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	store.saveSkillMap(id, { topic: "T", technical: true, subskills: subs });
+	const host = store.showWidget(id, termEx());
+	expect(refusal(() => store.setVmSetup(id, host.id, okRun))).toContain("not a vm terminal exercise");
+	const w = store.showWidget(id, termEx({ environment: "vm", setup: "true" }));
+	expect(store.widget(id, w.id)?.setupResult).toBeUndefined();
+	let seen = 0;
+	store.subscribe(() => seen++);
+	expect(store.setVmSetup(id, w.id, badRun)).toBe(true);
+	expect(store.setVmSetup(id, w.id, okRun)).toBe(false);
+	expect(seen).toBe(1);
+	expect(store.widget(id, w.id)?.setupResult).toEqual(badRun);
+	expect(store.snapshot(id).widgets.find((x) => x.id === w.id)?.setupResult).toEqual(badRun);
+	const next = store.showWidget(id, termEx({ environment: "vm", setup: "true" })); // supersedes w
+	expect(refusal(() => store.setVmSetup(id, w.id, okRun))).toContain("not open");
+	expect(store.setVmSetup(id, next.id, { ...okRun, output: "o".repeat(MAX_TERMINAL_OUTPUT + 9) })).toBe(true);
+	expect(store.widget(id, next.id)?.setupResult?.output.length).toBe(MAX_TERMINAL_OUTPUT);
+});
+
+test("vmRestarted entries and the verify result are stored", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	store.saveSkillMap(id, { topic: "T", technical: true, subskills: subs });
+	const w = store.showWidget(id, termEx({ environment: "vm", setup: "true", verify: "id" }));
+	expect(store.addTerminalEntry(id, w.id, entry("ls", { vmRestarted: true })).vmRestarted).toBe(true);
+	expect(store.addTerminalEntry(id, w.id, entry("pwd")).vmRestarted).toBeUndefined();
+	expect(store.terminalLog(id, w.id).map((e) => e.vmRestarted)).toEqual([true, undefined]);
+	const done = store.submitWidget(id, w.id, {}, okRun);
+	expect(done.verifyResult).toEqual(okRun);
+	expect(store.widget(id, w.id)?.verifyResult).toEqual(okRun);
+	const host = store.showWidget(id, termEx());
+	expect(refusal(() => store.submitWidget(id, host.id, {}, okRun))).toContain("not a vm terminal exercise");
+	expect(store.submitWidget(id, host.id, {}).verifyResult).toBeUndefined();
+});
+
+test("migration: a database from before vm exercises gets the setup, verify and restart columns", () => {
+	const home = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-db-")));
+	homes.push(home);
+	const first = new LearnStore(home);
+	first.createWorkspace({ name: "Old" });
+	first.close();
+	const raw = new Database(join(home, "metalearn.db"));
+	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
+	raw.exec(`ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; PRAGMA user_version = ${v - 1}`);
+	raw.close();
+	const store = new LearnStore(home);
+	stores.push(store);
+	const id = toLearning(store);
+	store.saveSkillMap(id, { topic: "T", technical: true, subskills: subs });
+	const w = store.showWidget(id, termEx({ environment: "vm", setup: "true" }));
+	expect(store.setVmSetup(id, w.id, okRun)).toBe(true);
+	expect(store.addTerminalEntry(id, w.id, entry("ls", { vmRestarted: true })).vmRestarted).toBe(true);
+});
+
+test("vmFeatures: vm exercises only, known features, each once", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	store.saveSkillMap(id, { topic: "T", technical: true, subskills: subs });
+	expect(refusal(() => store.showWidget(id, termEx({ vmFeatures: ["git"] })))).toContain("vm terminal exercises only");
+	expect(refusal(() => store.showWidget(id, termEx({ environment: "vm", vmFeatures: ["docker"] })))).toContain("at most once");
+	expect(refusal(() => store.showWidget(id, termEx({ environment: "vm", vmFeatures: ["git", "git"] })))).toContain("at most once");
+	expect(refusal(() => store.showWidget(id, { payload: { kind: "exercise", check: "probe", title: "T", task: "t", format: "text", subskillIds: ["eigen"], vmFeatures: ["git"] } as never }))).toContain("terminal exercises only");
+	expect(store.showWidget(id, termEx({ environment: "vm", vmFeatures: ["git"] })).payload).toMatchObject({ vmFeatures: ["git"] });
 });

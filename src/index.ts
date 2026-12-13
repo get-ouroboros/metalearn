@@ -29,6 +29,7 @@ import { type CliCommand, type CliConfig, CliError, HELP, parseCli, relaunchArgs
 import { APP_NAME } from "./defaults.ts";
 import { LearnStore } from "./db.ts";
 import { learnPage } from "./page.ts";
+import { vmPageCsp } from "./vm-host.ts";
 import { createTerminalRunner } from "./terminal.ts";
 import { createSessionManager, openWorkspace, resumeSession, SessionStores, type SessionDeps } from "./session.ts";
 
@@ -135,6 +136,7 @@ const deps: SessionDeps = {
 	tutor: { spec: cfg.model, effort: cfg.effort },
 	yolo: cfg.yolo,
 	code: cfg.code,
+	vm: cfg.vm,
 	sessionsDir,
 	stores,
 	onNotice: printWarning,
@@ -196,7 +198,7 @@ process.on("unhandledRejection", crash);
 // The learner's shells for terminal exercises; --no-run-code turns them off.
 const terminal = cfg.code === "off" ? undefined : createTerminalRunner();
 process.on("exit", () => terminal?.closeAll());
-const page = learnPage(store, { sessions, terminal, openWorkspace: (id) => openWorkspace(deps, sessions, id), onError: (e) => printWarning(e.message) });
+const page = learnPage(store, { sessions, terminal, vm: cfg.vm, openWorkspace: (id) => openWorkspace(deps, sessions, id), onError: (e) => printWarning(e.message) });
 const isPortTaken = (e: unknown) => (e as { code?: string }).code === "EADDRINUSE";
 // Set when a /restart or a quit begins; the key handler, rebuild and restart check it.
 let quitting = false;
@@ -227,6 +229,8 @@ const serve = (p: number) =>
 		webDir,
 		appName: APP_NAME,
 		remoteControl: remote,
+		extensions: [page.extension],
+		...(cfg.vm && { contentSecurityPolicy: vmPageCsp }),
 		onConnect: page.onConnect,
 		onMessage: page.onMessage,
 		// /restart: from source, rebuild the web UI, then relaunch on the same URL; the binary only relaunches into an

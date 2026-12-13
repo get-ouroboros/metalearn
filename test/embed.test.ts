@@ -12,7 +12,7 @@ afterEach(async () => {
 	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-async function start() {
+async function start(options: Partial<Parameters<typeof startMetalearn>[0]> = {}) {
 	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
 	dirs.push(base);
 	// A page of its own, so the test doesn't need the built web/dist (CI tests before it builds).
@@ -20,7 +20,7 @@ async function start() {
 	mkdirSync(webDir);
 	writeFileSync(join(webDir, "index.html"), "<!doctype html><title>metalearn</title>");
 	const warnings: string[] = [];
-	const m = await startMetalearn({ home: join(base, "home"), webDir, onWarning: (w) => warnings.push(w), createTutor: (o) => new FakeTutor(o) });
+	const m = await startMetalearn({ home: join(base, "home"), webDir, onWarning: (w) => warnings.push(w), createTutor: (o) => new FakeTutor(o), ...options });
 	running.push(m);
 	return { m, warnings, base };
 }
@@ -43,6 +43,15 @@ test("serves the page on a free port with the token, opens a lobby session, and 
 	await m.stop();
 	expect(warnings).toEqual([]);
 	await expect(fetch(`http://127.0.0.1:${m.port}/?token=${m.token}`)).rejects.toThrow();
+});
+
+/** The page's Content-Security-Policy header. */
+const csp = async (m: Metalearn) => (await fetch(`http://127.0.0.1:${m.port}/`, { headers: { host: new URL(m.url).host } })).headers.get("content-security-policy") ?? "";
+
+test("the VM mode follows code running: its page policy is on by default, and off with code off even when vm is asked for", async () => {
+	expect(await csp((await start()).m)).toContain("'wasm-unsafe-eval'");
+	expect(await csp((await start({ vm: false })).m)).not.toContain("'wasm-unsafe-eval'");
+	expect(await csp((await start({ code: "off", vm: true })).m)).not.toContain("'wasm-unsafe-eval'");
 });
 
 test("a second launch on the same home reopens the newest workspace's session", async () => {

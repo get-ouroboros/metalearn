@@ -20,6 +20,7 @@ import {
 import { APP_NAME, DEFAULTS } from "./defaults.ts";
 import { encodeOwner, LearnStore } from "./db.ts";
 import { learnPage } from "./page.ts";
+import { vmPageCsp } from "./vm-host.ts";
 import { createSessionManager, openWorkspace, type SessionDeps, SessionStores } from "./session.ts";
 import { createTerminalRunner } from "./terminal.ts";
 import type { CodeMode } from "./tutor-backend.ts";
@@ -56,6 +57,10 @@ export interface MetalearnOptions {
 	yolo?: boolean;
 	/** The learner's shells for terminal exercises. Default: code !== "off". */
 	terminal?: boolean;
+	/** Lets the tutor set terminal exercises that run in an Alpine Linux VM in the learner's browser (`environment: "vm"`).
+	 *  The server then serves the VM's image and package mirror under /ext/learn/ and its page policy allows WebAssembly
+	 *  and blob: workers. Default: true; always off with `code: "off"` (the tutor can't set terminal exercises then). */
+	vm?: boolean;
 	/** The built web UI. Default: this package's web/dist. */
 	webDir?: string;
 	/** Where non-fatal problems go (a session that could not be saved, a failed background turn). Default: console.warn. */
@@ -117,6 +122,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 
 	const store = new LearnStore(home);
 	const stores = new SessionStores((e) => warn(`could not save the session: ${e.message}`));
+	const vm = code !== "off" && (options.vm ?? true);
 	const terminal = (options.terminal ?? code !== "off") ? createTerminalRunner() : undefined;
 	const authenticate = options.authenticate;
 	const settings = new SettingsStore(paths.settings);
@@ -153,6 +159,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			tutor: { spec: `claude:${spec}`, effort: options.effort ?? DEFAULTS.tutor.effort },
 			yolo: options.yolo ?? false,
 			code,
+			vm,
 			sessionsDir: paths.sessionsDir,
 			stores,
 			onNotice: warn,
@@ -172,7 +179,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			else manager.create(undefined, principal);
 		};
 		if (!authenticate) openFirst();
-		const page = learnPage(store, { sessions: manager, terminal, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), multiUser: !!authenticate, onError: (e) => warn(e.message) });
+		const page = learnPage(store, { sessions: manager, terminal, vm, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), multiUser: !!authenticate, onError: (e) => warn(e.message) });
 		const s = (server = startServer({
 			sessions: manager,
 			port: options.port ?? 0,
@@ -184,6 +191,8 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			...(authenticate && { authenticate, onFirstSession: (p: string) => openFirst(p), settingsFor: (p: string) => userOf(p).settings, feedbackFor: (p: string) => userOf(p).feedback }),
 			webDir: options.webDir ?? defaultWebDir,
 			appName: APP_NAME,
+			extensions: [page.extension],
+			...(vm && { contentSecurityPolicy: vmPageCsp }),
 			onConnect: page.onConnect,
 			onMessage: page.onMessage,
 		}));

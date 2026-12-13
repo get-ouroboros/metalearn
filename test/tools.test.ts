@@ -503,3 +503,71 @@ test("plan tools: plan_save records the session's owner on the plan", async () =
 	expect(store.plan("lobby-1")?.owner).toBe("alice");
 	expect(store.createFromPlan("lobby-1").owner).toBe("alice");
 });
+
+test("show_exercise: environment, setup and verify are for vm terminal exercises, and vm needs the option", async () => {
+	const s = setup();
+	await toLearning(s);
+	await s.call("skill_map_save", { topic: "LA", technical: true, subskills: subs });
+	const ex = { check: "probe", title: "Shell", task: "Make a user", format: "terminal", subskillIds: ["eigen"] };
+	const vm = learnTools(s.store, s.id, { vm: true });
+	const call = async (tools: typeof vm, args: Record<string, unknown>) => {
+		const r = await tools.find((t) => t.name === "show_exercise")?.handler(args as never, {});
+		return { text: JSON.stringify(r?.content), isError: r?.isError === true };
+	};
+	// not on: refused, host still fine
+	let r = await s.call("show_exercise", { ...ex, environment: "vm", setup: "true" });
+	expect(r.isError).toBe(true);
+	expect(r.text).toContain("VM terminal exercises are not available in this session; use environment host.");
+	// other formats and host
+	r = await s.call("show_exercise", { ...ex, format: "text", environment: "vm" });
+	expect(r.text).toContain("terminal format only");
+	r = await s.call("show_exercise", { ...ex, format: "text", setup: "true" });
+	expect(r.isError).toBe(true);
+	r = await call(vm, { ...ex, environment: "host", setup: "true" });
+	expect(r.isError).toBe(true);
+	expect(r.text).toContain("need environment vm");
+	r = await call(vm, { ...ex, verify: "id" });
+	expect(r.isError).toBe(true);
+	r = await call(vm, { ...ex, environment: "host" });
+	expect(r.isError).toBe(false);
+	expect(s.store.listWidgets(s.id).at(-1)?.payload).not.toHaveProperty("environment");
+	// vm on
+	r = await call(vm, { ...ex, environment: "vm", setup: "adduser -D bob", verify: "id bob" });
+	expect(r.isError).toBe(false);
+	const w = s.store.listWidgets(s.id).at(-1)!;
+	expect(w.payload).toMatchObject({ environment: "vm", setup: "adduser -D bob", verify: "id bob" });
+	// widget_get shows it, with the setup result once reported
+	let text = (await s.call("widget_get", { widgetId: w.id })).text;
+	expect(text).toContain("terminal exercise in the VM");
+	expect(text).toContain("Environment: vm");
+	expect(text).toContain("adduser -D bob");
+	expect(text).toContain("Setup result: (not reported yet");
+	s.store.setVmSetup(s.id, w.id, { ok: false, output: "adduser: boom", exitCode: 1, durationMs: 5 });
+	text = (await s.call("widget_get", { widgetId: w.id })).text;
+	expect(text).toContain("Setup result (first run in the learner's VM): FAILED, exit 1, 5ms");
+	expect(text).toContain("adduser: boom");
+	s.store.submitWidget(s.id, w.id, {}, { ok: true, output: "uid=1001(bob)", exitCode: 0, durationMs: 4 });
+	text = (await s.call("widget_get", { widgetId: w.id })).text;
+	expect(text).toContain("Verify result (run at submission): ok, exit 0, 4ms");
+	expect(text).toContain("uid=1001(bob)");
+});
+
+test("show_exercise: vm_features are deduped, vm only, and shown by widget_get", async () => {
+	const s = setup();
+	await toLearning(s);
+	await s.call("skill_map_save", { topic: "LA", technical: true, subskills: subs });
+	const vm = learnTools(s.store, s.id, { vm: true });
+	const call = async (args: Record<string, unknown>) => {
+		const r = await vm.find((t) => t.name === "show_exercise")?.handler(args as never, {});
+		return { text: JSON.stringify(r?.content), isError: r?.isError === true };
+	};
+	const ex = { check: "probe", title: "Shell", task: "t", format: "terminal", subskillIds: ["eigen"] };
+	expect((await call({ ...ex, vm_features: ["git"] })).text).toContain("need environment vm");
+	expect((await call({ ...ex, environment: "host", vm_features: ["git"] })).isError).toBe(true);
+	expect((await call({ ...ex, format: "text", vm_features: ["git"] })).text).toContain("terminal format only");
+	expect((await call({ ...ex, environment: "vm", vm_features: ["k3s"] })).isError).toBe(true);
+	expect((await call({ ...ex, environment: "vm", setup: "true", vm_features: ["git", "git"] })).isError).toBe(false);
+	const w = s.store.listWidgets(s.id).at(-1)!;
+	expect(w.payload).toMatchObject({ vmFeatures: ["git"] });
+	expect((await s.call("widget_get", { widgetId: w.id })).text).toContain("VM features (provisioned by the page before setup): git");
+});

@@ -3,9 +3,10 @@
 // server's publish, whenever the store changes (publishTo); the page's requests arrive as `learn.*` messages
 // (onMessage), checked field by field, and are answered through ctx.reply.
 
-import type { CustomMessage, MessageContext, Session } from "@get-ouroboros/ouroboros-server";
-import { PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, formatSubmission } from "./prompts.ts";
+import type { CustomMessage, MessageContext, ServerExtension, Session } from "@get-ouroboros/ouroboros-server";
+import { PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, formatSubmission, setupFailedNotice } from "./prompts.ts";
 import type { TerminalRunner } from "./terminal.ts";
+import { vmHandler } from "./vm-host.ts";
 import {
 	type LearnClientMessage,
 	type LearnServerMessage,
@@ -13,13 +14,17 @@ import {
 	type PlanSnapshot,
 	isPlacementExam,
 	isTerminalExercise,
+	isVmExercise,
 	LEVELS,
 	type Level,
 	MAX_COMMAND_CHARS,
+	MAX_TERMINAL_OUTPUT,
 	MAX_NOTE_CHARS,
 	MAX_REFERENCE_BYTES,
 	MAX_TERMINAL_ENTRIES,
+	TerminalEntry,
 	TUTOR,
+	type VmScriptResult,
 	type WorkspaceSnapshot,
 } from "./types.ts";
 
@@ -47,6 +52,10 @@ export interface LearnPageOptions {
 	onError?: (e: Error) => void;
 	/** The learner's shells for terminal exercises; undefined turns them off (--no-run-code). */
 	terminal?: TerminalRunner;
+	/** Accepts the commands, setup and verify results of "vm" terminal exercises, whose VM runs in the learner's browser
+	 *  (`learn.log`, `learn.vmSetup`), and serves the VM's image and package mirror under /ext/learn/ (the host also
+	 *  needs `vmPageCsp` as startServer's contentSecurityPolicy). Default false. */
+	vm?: boolean;
 }
 
 export interface LearnPage {
@@ -55,6 +64,9 @@ export interface LearnPage {
 	/** For startServer's onMessage: handles the `learn.*` messages (throwing a readable sentence when one is refused,
 	 *  which upstream sends back as `rejected`, echoing the request id); false for any other type. */
 	onMessage: (msg: CustomMessage, ctx: Pick<MessageContext, "reply" | "principal">) => boolean;
+	/** For startServer's `extensions`: serves `/ext/learn/...` (the VM's image and package mirror) when `vm` is on; else
+	 *  every request there is 404. */
+	extension: ServerExtension;
 	/** Publishes the workspace list, and the snapshot of a changed workspace, through `publish` (startServer's) after every
 	 *  change to the store: to the owner's clients only when the data has an owner, else to every client (to nobody with
 	 *  `multiUser`). Plan changes go to the plan's owner. Returns a function that stops it. */
@@ -135,6 +147,66 @@ function answers(msg: Msg): Record<string, string> {
 	return Object.fromEntries(entries) as Record<string, string>;
 }
 
+const MAX_CWD_CHARS = 4096;
+
+/** The `output` field: text, possibly empty and of any length (the caller cuts it). */
+function outputText(o: Msg, label: string): string {
+	if (typeof o.output !== "string") throw new Error(`The ${label} must be text.`);
+	return o.output;
+}
+
+function record(v: unknown, label: string): Msg {
+	if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error(`The ${label} must be an object.`);
+	return v as Msg;
+}
+
+function flag(o: Msg, field: string, label: string): true | undefined {
+	const v = o[field];
+	if (v === undefined || v === false) return undefined;
+	if (v !== true) throw new Error(`The ${label} ${field} must be true or false.`);
+	return true;
+}
+
+/** A command the page ran in a vm exercise's VM, checked field by field; output over MAX_TERMINAL_OUTPUT is cut. */
+function logEntry(v: unknown): Omit<TerminalEntry, "seq" | "ranAt"> {
+	const o = record(v, "entry");
+	const command = text(o, "command", { max: MAX_COMMAND_CHARS, required: true, label: "entry command" })!;
+	const output = outputText(o, "entry output");
+	const exitCode = o.exitCode;
+	if (exitCode !== null && !(typeof exitCode === "number" && Number.isSafeInteger(exitCode))) throw new Error("The entry exitCode must be a whole number or null.");
+	const cwd = text(o, "cwd", { max: MAX_CWD_CHARS, required: true, label: "entry directory" })!;
+	const durationMs = o.durationMs;
+	if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) throw new Error("The entry durationMs must be a number of at least 0.");
+	const cut = output.length > MAX_TERMINAL_OUTPUT;
+	const timedOut = flag(o, "timedOut", "entry");
+	const shellExited = flag(o, "shellExited", "entry");
+	const truncated = flag(o, "truncated", "entry");
+	const vmRestarted = flag(o, "vmRestarted", "entry");
+	return {
+		command,
+		output: cut ? output.slice(0, MAX_TERMINAL_OUTPUT) : output,
+		exitCode,
+		cwd,
+		...(timedOut && { timedOut }),
+		...(shellExited && { shellExited }),
+		...(truncated || cut ? { truncated: true } : {}),
+		...(vmRestarted && { vmRestarted }),
+		durationMs,
+	};
+}
+
+/** What a vm exercise's setup or verify run reported, checked field by field. */
+function scriptResult(v: unknown, label: string): VmScriptResult {
+	const o = record(v, label);
+	if (typeof o.ok !== "boolean") throw new Error(`The ${label} ok must be true or false.`);
+	const output = outputText(o, `${label} output`);
+	const exitCode = o.exitCode;
+	if (exitCode !== null && !(typeof exitCode === "number" && Number.isSafeInteger(exitCode))) throw new Error(`The ${label} exitCode must be a whole number or null.`);
+	const durationMs = o.durationMs;
+	if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) throw new Error(`The ${label} durationMs must be a number of at least 0.`);
+	return { ok: o.ok, output: output.length > MAX_TERMINAL_OUTPUT ? output.slice(0, MAX_TERMINAL_OUTPUT) : output, exitCode, durationMs };
+}
+
 function httpUrl(raw: string): string {
 	let url: URL;
 	try {
@@ -188,6 +260,16 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 		return id;
 	};
 
+	/** An open vm terminal exercise of the workspace, for the messages the page sends about its VM. */
+	const openVmExercise = (id: string, widgetId: number) => {
+		if (!opts.vm) throw new Error("VM terminal exercises are not available in this session.");
+		const widget = store.widget(id, widgetId);
+		if (!widget) throw new Error(`There is no widget #${widgetId} in this workspace.`);
+		if (!isVmExercise(widget.payload)) throw new Error(`Widget #${widgetId} is not a vm terminal exercise.`);
+		if (widget.status !== "open") throw new Error(`Widget #${widgetId} is ${widget.status}, not open for commands.`);
+		return widget;
+	};
+
 	// A terminal exercise's shell lives only while the widget is open: once it is submitted, graded from plain chat or
 	// superseded by a newer widget, its shell (and anything still running in it) is killed.
 	const terminal = opts.terminal;
@@ -197,7 +279,9 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 			for (const widgetId of terminal.live(id)) if (store.widget(id, widgetId)?.status !== "open") terminal.close(id, widgetId);
 		});
 
+	const vmRoutes = opts.vm ? vmHandler() : undefined;
 	return {
+		extension: () => ({ name: "learn", onRequest: vmRoutes }),
 		onConnect: (send, ctx) => {
 			send(workspacesMessage(ctx.principal));
 			const ws = store.workspaceByDir(ctx.session.cwd);
@@ -319,7 +403,9 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					const before = store.widget(id, widgetId);
 					if (!before) throw new Error(`There is no widget #${widgetId} in this workspace.`);
 					if (before.status !== "open") throw new Error(`Widget #${widgetId} is ${before.status}, not open for answers.`);
-					const widget = store.submitWidget(id, widgetId, given);
+					if (msg.verify !== undefined && !isVmExercise(before.payload)) throw new Error(`Widget #${widgetId} is not a vm terminal exercise, so it takes no verify result.`);
+					const verify = msg.verify === undefined ? undefined : scriptResult(msg.verify, "verify result");
+					const widget = store.submitWidget(id, widgetId, given, verify);
 					session.after(TUTOR, formatSubmission(widget, widget.answers ?? given), undefined, undefined, { hidden: true }).catch(onError);
 					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
 					return true;
@@ -332,6 +418,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					const widget = store.widget(id, widgetId);
 					if (!widget) throw new Error(`There is no widget #${widgetId} in this workspace.`);
 					if (!isTerminalExercise(widget.payload)) throw new Error(`Widget #${widgetId} is not a terminal exercise.`);
+					if (isVmExercise(widget.payload)) throw new Error(`Widget #${widgetId} runs its commands in the VM in your browser, not on the server.`);
 					if (widget.status !== "open") throw new Error(`Widget #${widgetId} is ${widget.status}, not open for commands.`);
 					// Checked before running, so no command runs that the log would then refuse.
 					if ((widget.terminal?.length ?? 0) >= MAX_TERMINAL_ENTRIES) throw new Error(`This terminal exercise already has ${MAX_TERMINAL_ENTRIES} commands, the most it logs; submit it.`);
@@ -342,6 +429,28 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 							ctx.reply({ type: "learn.ran", widgetId, entry } satisfies LearnServerMessage);
 						})
 						.catch((e) => ctx.reply({ type: "rejected", message: (e as Error).message } as never));
+					return true;
+				}
+				case "learn.log": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					const widgetId = whole(msg, "widgetId", "widget id");
+					const widget = openVmExercise(id, widgetId);
+					if ((widget.terminal?.length ?? 0) >= MAX_TERMINAL_ENTRIES) throw new Error(`This terminal exercise already has ${MAX_TERMINAL_ENTRIES} commands, the most it logs; submit it.`);
+					const entry = store.addTerminalEntry(id, widgetId, logEntry(msg.entry));
+					ctx.reply({ type: "learn.ran", widgetId, entry } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.vmSetup": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					const widgetId = whole(msg, "widgetId", "widget id");
+					const widget = openVmExercise(id, widgetId);
+					const result = scriptResult(msg.result, "setup result");
+					// A failed first setup means the learner cannot do the exercise: the tutor shows a fixed one. The message must
+					// name a live session of this workspace (checked first, so nothing is stored when it doesn't).
+					const session = result.ok ? undefined : sessionOf(id, sessionId(msg), ctx.principal);
+					const first = store.setVmSetup(id, widgetId, result);
+					if (first && session) session.after(TUTOR, setupFailedNotice(widget, result), undefined, undefined, { hidden: true }).catch(onError);
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
 					return true;
 				}
 				default:

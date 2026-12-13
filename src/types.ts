@@ -268,6 +268,70 @@ export interface ExercisePayload {
 	subskillIds: string[];
 	/** Closed book: see `isClosedBook`. */
 	closedBook?: boolean;
+	/** Terminal exercises only: where the learner's commands run (see TERMINAL_ENVIRONMENTS). Absent: "host". */
+	environment?: TerminalEnvironment;
+	/** "vm" terminal exercises only: a POSIX sh script (busybox ash on Alpine) the page runs as root in a fresh VM before
+	 *  the learner's terminal opens, to prepare the task (files, users, packages through `apk add`). At most
+	 *  MAX_VM_SCRIPT_CHARS. It runs again whenever the VM boots afresh (a page reload). */
+	setup?: string;
+	/** "vm" terminal exercises only: a POSIX sh script the page runs as root in the VM when the learner submits; its
+	 *  output and exit code go to the tutor with the submission, so it can grade the end state. At most MAX_VM_SCRIPT_CHARS. */
+	verify?: string;
+	/** "vm" terminal exercises only: extra software the page provisions in the VM before `setup` runs (see VM_FEATURES).
+	 *  Each is opt-in: a plain VM has only Alpine's base system. */
+	vmFeatures?: VmFeature[];
+}
+
+/** Where a terminal exercise's commands run: "host", a real, unsandboxed bash in the workspace's scratch folder on the
+ *  server's machine; or "vm", an Alpine Linux VM (unkernel, Linux on WebAssembly) in the learner's browser, prepared
+ *  by the tutor's `setup` script, as the user `user` (passwordless sudo) in /home/user. */
+export const TERMINAL_ENVIRONMENTS = ["host", "vm"] as const;
+export type TerminalEnvironment = (typeof TERMINAL_ENVIRONMENTS)[number];
+
+/** Where a terminal exercise's commands run (absent environment: "host"). */
+export const terminalEnvironment = (payload: ExercisePayload): TerminalEnvironment => payload.environment ?? "host";
+
+/** Opt-in software for a "vm" terminal exercise, provisioned by the page before the tutor's `setup`:
+ *  - "git": git for offline work (the VM's network reaches only the Alpine mirror): `apk add git`, an identity and
+ *    settings for `user` and root (init.defaultBranch main, core.pager cat, core.editor true, advice off), /srv/git
+ *    owned by `user` for local bare "remote" repositories, and the `ml-git` helper for setup scripts (see
+ *    VM_GIT_HELPER_USAGE). */
+export const VM_FEATURES = ["git"] as const;
+export type VmFeature = (typeof VM_FEATURES)[number];
+/** Guest memory of the VM. */
+export const VM_MEMORY_MIB = 512;
+/** Provisioning the features of a VM running longer is stopped. */
+export const VM_PROVISION_TIMEOUT_MS = 5 * 60_000;
+/** What the "git" feature's `ml-git` helper does (installed at /usr/local/bin/ml-git; run as root in setup, it acts as
+ *  `user`, so what it makes belongs to the learner). The tutor prompt quotes it. */
+export const VM_GIT_HELPER_USAGE = `ml-git repo DIR [COMMITS]      make a repository at DIR with COMMITS (default 3) small commits on main
+ml-git remote NAME [DIR]       make a bare repository /srv/git/NAME.git; with DIR, push DIR's branches to it and set it as DIR's origin
+ml-git commit DIR MESSAGE [FILE [TEXT]]  write TEXT (default: a line naming the commit) to FILE (default notes.txt) in DIR and commit it, as the learner
+ml-git as NAME EMAIL -- CMD... run CMD (a git command, in the current directory) with another author, e.g. a "colleague" pushing to a remote`;
+
+/** Longest `setup` or `verify` script of a "vm" terminal exercise. */
+/** A terminal exercise whose commands run in the browser's VM. */
+export const isVmExercise = (payload: WidgetPayload): payload is ExercisePayload => payload.kind === "exercise" && payload.format === "terminal" && payload.environment === "vm";
+
+export const MAX_VM_SCRIPT_CHARS = 20_000;
+/** A VM `setup` or `verify` script running longer is stopped (setup may install packages). */
+export const VM_SCRIPT_TIMEOUT_MS = 180_000;
+/** Same-origin URL path the page boots the VM's Alpine image from (read with range requests); served by metalearn's
+ *  server (src/vm-host.ts). */
+export const VM_DISTRO_PATH = "/ext/learn/vm/alpine.erofs";
+/** Same-origin URL path of the Alpine package mirror the VM's `apk` reaches: the page routes the guest's plain-HTTP
+ *  requests to dl-cdn.alpinelinux.org here with the package path in the `path` query parameter, and the server proxies
+ *  them (src/vm-host.ts). */
+export const VM_APK_PATH = "/ext/learn/vm/apk";
+
+/** What a "vm" terminal exercise's `setup` or `verify` script did, as the page reported it. */
+export interface VmScriptResult {
+	ok: boolean;
+	/** stdout and stderr interleaved, cut to MAX_TERMINAL_OUTPUT characters. */
+	output: string;
+	/** null when it did not finish (timed out, or the VM could not boot: then `output` says why). */
+	exitCode: number | null;
+	durationMs: number;
 }
 
 export type WidgetPayload = ExamPayload | QuestionPayload | ExercisePayload;
@@ -334,6 +398,10 @@ export interface Widget {
 	createdAt: string;
 	/** A terminal exercise's command log, oldest first (absent for other widgets). */
 	terminal?: TerminalEntry[];
+	/** A "vm" terminal exercise's first reported setup run (absent until the page reports one). */
+	setupResult?: VmScriptResult;
+	/** A submitted "vm" terminal exercise's verify run, as the page reported it with the submission. */
+	verifyResult?: VmScriptResult;
 }
 
 // --- terminal exercises ---
@@ -356,6 +424,9 @@ export interface TerminalEntry {
 	shellExited?: boolean;
 	/** The output was longer than MAX_TERMINAL_OUTPUT and was cut. */
 	truncated?: boolean;
+	/** "vm" only: the VM had booted afresh (a page reload) before this command, so the setup ran again and the learner's
+	 *  earlier changes in the VM were gone. */
+	vmRestarted?: boolean;
 	durationMs: number;
 	ranAt: string;
 }
@@ -481,9 +552,14 @@ export type LearnClientMessage =
 	/** Sets the phase to placement and sends the tutor the placement request (setup phase only). Also resends the request as a retry while the workspace is in placement with no placement exam shown yet and the session is idle. */
 	| { type: "learn.startPlacement"; id?: string; workspaceId: string; sessionId: string }
 	/** The learner's answers to an open widget: stored, then sent to the tutor as their message. */
-	| { type: "learn.submit"; id?: string; workspaceId: string; widgetId: number; sessionId: string; answers: Answers }
+	| { type: "learn.submit"; id?: string; workspaceId: string; widgetId: number; sessionId: string; answers: Answers; verify?: VmScriptResult }
 	/** Runs one command in an open terminal exercise's shell; replies learn.ran (or upstream's `rejected`). */
-	| { type: "learn.run"; id?: string; workspaceId: string; widgetId: number; command: string };
+	| { type: "learn.run"; id?: string; workspaceId: string; widgetId: number; command: string }
+	/** A command the learner ran in an open "vm" terminal exercise's VM (in the page): logged like learn.run's; replies learn.ran. */
+	| { type: "learn.log"; id?: string; workspaceId: string; widgetId: number; entry: Omit<TerminalEntry, "seq" | "ranAt"> }
+	/** How an open "vm" terminal exercise's setup went in the page. The first report is kept (Widget.setupResult); a
+	 *  failed first run is sent to the tutor so it can show a fixed exercise. Replies learn.ok. */
+	| { type: "learn.vmSetup"; id?: string; workspaceId: string; widgetId: number; result: VmScriptResult; /** Required when `result.ok` is false: the session the tutor is told in. */ sessionId?: string };
 
 /** Server -> client. */
 export type LearnServerMessage =
@@ -572,7 +648,11 @@ export interface LearnStoreApi {
 	/** The answer key the tutor gave, for its own grading. */
 	answerKey(id: string, widgetId: number): Record<string, string> | undefined;
 	listWidgets(id: string, opts?: { status?: WidgetStatus }): Widget[];
-	submitWidget(id: string, widgetId: number, answers: Answers): Widget;
+	/** `verify`: a "vm" terminal exercise's verify run, as the page reported it with the submission (kept as Widget.verifyResult). */
+	submitWidget(id: string, widgetId: number, answers: Answers, verify?: VmScriptResult): Widget;
+	/** Stores how an open "vm" terminal exercise's setup went in the page: only the first report is kept. Returns whether
+	 *  this one was the first (and is now Widget.setupResult). Refused for any other widget or one not open. */
+	setVmSetup(id: string, widgetId: number, result: VmScriptResult): boolean;
 	/** Records the grades (and one attempt per graded question per subskill it tests), marks the widget graded. */
 	gradeWidget(id: string, widgetId: number, input: { grades: Grade[]; summary?: string }): Widget;
 
