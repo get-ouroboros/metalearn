@@ -182,6 +182,7 @@ function logEntry(v: unknown): Omit<TerminalEntry, "seq" | "ranAt"> {
 	const shellExited = flag(o, "shellExited", "entry");
 	const truncated = flag(o, "truncated", "entry");
 	const vmRestarted = flag(o, "vmRestarted", "entry");
+	const node = o.node === undefined ? undefined : text(o, "node", { max: 15, required: true, label: "entry node" })!;
 	return {
 		command,
 		output: cut ? output.slice(0, MAX_TERMINAL_OUTPUT) : output,
@@ -191,6 +192,7 @@ function logEntry(v: unknown): Omit<TerminalEntry, "seq" | "ranAt"> {
 		...(shellExited && { shellExited }),
 		...(truncated || cut ? { truncated: true } : {}),
 		...(vmRestarted && { vmRestarted }),
+		...(node !== undefined && { node }),
 		durationMs,
 	};
 }
@@ -436,7 +438,11 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					const widgetId = whole(msg, "widgetId", "widget id");
 					const widget = openVmExercise(id, widgetId);
 					if ((widget.terminal?.length ?? 0) >= MAX_TERMINAL_ENTRIES) throw new Error(`This terminal exercise already has ${MAX_TERMINAL_ENTRIES} commands, the most it logs; submit it.`);
-					const entry = store.addTerminalEntry(id, widgetId, logEntry(msg.entry));
+					const logged = logEntry(msg.entry);
+					const nodes = (isVmExercise(widget.payload) ? widget.payload.vmNodes : undefined);
+					if (nodes && (logged.node === undefined || !nodes.includes(logged.node))) throw new Error(`The entry node must be one of this exercise's nodes: ${nodes.join(", ")}.`);
+					if (!nodes && logged.node !== undefined) throw new Error("This exercise has a single VM, so an entry takes no node.");
+					const entry = store.addTerminalEntry(id, widgetId, logged);
 					ctx.reply({ type: "learn.ran", widgetId, entry } satisfies LearnServerMessage);
 					return true;
 				}

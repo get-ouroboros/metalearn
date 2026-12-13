@@ -236,6 +236,7 @@ test("the tutor prompt covers the VM only when it is on", () => {
 	expect(on).toContain(VM_GIT_HELPER_USAGE);
 	expect(on).toContain("```\n" + VM_GIT_HELPER_USAGE + "\n```");
 	for (const w of ['vm_features: ["k3s"]', "ErrImagePull", "NOT enforced", "hostPort", "LoadBalancer", "Ingress", "StorageClass", "kubectl rollout status", "kubectl wait --for=condition=Available", "jsonpath", "multi-CPU", "a few minutes", "busybox:1.37", ...VM_REGISTRY_IMAGES]) expect(on).toContain(w);
+	for (const w of ["vm_nodes", "ML_NODE", "ML_NODES", "10.88.0.0/24", "10.88.0.11", "== node control (exit 0) ==", 'case "$ML_NODE" in', "[control] $ ssh worker hostname", "cordon/drain", "several minutes", "browser memory"]) expect(on).toContain(w);
 	expect(on).not.toContain("the only feature");
 	// vm without terminal exercises says nothing about either
 	expect(tutorPrompt({ ...info, terminal: false, vm: true })).not.toContain("Alpine");
@@ -252,6 +253,16 @@ test("a vm submission carries the verify result, and log lines mark a restarted 
 	expect(formatSubmission({ ...widget(9, { ...vmEx, verify: undefined }), terminal: [] }, {})).toContain("(the exercise has no verify script)");
 	// host exercises say nothing of verify
 	expect(formatSubmission({ ...widget(9, term), terminal: [] }, {})).not.toContain("Verify");
+});
+
+test("logged commands of a multi-node exercise are prefixed with their node", () => {
+	const w: Widget = { ...widget(9, { ...vmEx, vmNodes: ["control", "worker"] }), terminal: [te(1, { node: "control" }), te(2, { node: "worker" }), te(3)] };
+	const text = formatSubmission(w, { answer: "done" });
+	expect(text).toContain("[control] $ echo 1");
+	expect(text).toContain("[worker] $ echo 2");
+	expect(text).toContain("\n$ echo 3");
+	expect(setupFailedNotice(w, { ok: false, output: "== node worker (exit 1) ==\n", exitCode: 1, durationMs: 5 })).toContain("header per node");
+	expect(setupFailedNotice(widget(9, vmEx), { ok: false, output: "", exitCode: 1, durationMs: 5 })).not.toContain("header per node");
 });
 
 test("the setup-failed notice names the widget, the output and the fix", () => {

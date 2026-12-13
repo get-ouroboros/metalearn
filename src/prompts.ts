@@ -6,7 +6,7 @@
 // draws it), and answers come from widgets instead of free chat.
 
 import { answerLines, decodeParts, partLabel } from "./answers.ts";
-import { type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, isVmExercise, type QuestionSpec, MAX_VM_SCRIPT_CHARS, TERMINAL_TIMEOUT_MS, VM_GIT_HELPER_USAGE, VM_REGISTRY_IMAGES, type TerminalEntry, type VmScriptResult, type Widget, type WidgetPayload } from "./types.ts";
+import { type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, isVmExercise, type QuestionSpec, MAX_VM_SCRIPT_CHARS, TERMINAL_TIMEOUT_MS, VM_GIT_HELPER_USAGE, VM_REGISTRY_IMAGES, type TerminalEntry, VM_LAB_SUBNET, VM_MAX_NODES, VM_MIN_NODES, vmNodeAddress, type VmScriptResult, type Widget, type WidgetPayload } from "./types.ts";
 
 /** The start of each message the harness sends to the tutor on the learner's behalf (PLACEMENT_REQUEST and formatSubmission build them from these). */
 const PLACEMENT_PREFIX = "I'm ready to start. Begin the placement.";
@@ -157,6 +157,13 @@ ${VM_GIT_HELPER_USAGE}
   - A remote with a colleague's new commit, so the learner must fetch or pull before pushing: \`ml-git repo /home/user/proj 3 && ml-git remote origin /home/user/proj && ml-git as Alex alex@example.com -- git clone /srv/git/origin.git /tmp/alex && cd /tmp/alex && ml-git as Alex alex@example.com -- git commit --allow-empty -m "Alex's change" && ml-git as Alex alex@example.com -- git push origin main\` (the clone is made as the learner, so it is theirs; \`rm -rf /tmp/alex\` when done).
   - A merge conflict on two branches: \`ml-git repo /home/user/proj 2\`, \`su user -c 'git -C /home/user/proj switch -c feature'\`, \`ml-git commit /home/user/proj "Feature edit" notes.txt "feature version"\`, \`su user -c 'git -C /home/user/proj switch main'\`, \`ml-git commit /home/user/proj "Main edit" notes.txt "main version"\`: merging feature into main then conflicts in notes.txt.
 
+Multi-node (\`vm_nodes\`, vm only, ${VM_MIN_NODES} to ${VM_MAX_NODES} names such as ["control", "worker"]):
+- Each node is its own VM and the learner gets a terminal tab per node. The nodes share a lab network (${VM_LAB_SUBNET}; the first node is ${vmNodeAddress(0)}, the next ${vmNodeAddress(1)}, ...) and reach each other by name and address (TCP, UDP, ping), so ssh, nc, ping and the like work between them. Nothing else is reachable but the apk mirror.
+- \`setup\` and \`verify\` run on EVERY node as root, with \`$ML_NODE\` (the node's name) and \`$ML_NODES\` (all names, space-separated). Branch on the node: \`case "$ML_NODE" in control) apk add openssh; echo secret > /srv/data ;; worker) apk add curl ;; esac\`. Their reported output has a header line per node (\`== node control (exit 0) ==\`); the result is ok only if every node's run was. A setup failure names the node.
+- Logged commands are prefixed with their node: \`[control] $ ssh worker hostname\`.
+- With \`"k3s"\` the first node is the server and the others join as agents: \`kubectl get nodes\` shows all of them (kubectl works on every node, as root and as \`user\`), so scheduling across nodes, cordon/drain, taints and affinity become possible exercises. Agents need time to join: wait in setup with \`kubectl wait --for=condition=Ready node --all\`.
+- The cost: every node uses the learner's browser memory, boot takes longer, and multi-node k3s takes several minutes. Use it only when the topic needs several machines (ssh between hosts, networking, clustering, scheduling across nodes); a single VM is the default.
+
 The k3s module (\`vm_features: ["k3s"]\`):
 - The page installs k3s (single-node Kubernetes), starts it and waits until the node is Ready and the \`default\` service account exists, before your \`setup\` runs. \`kubectl\` works as root in setup and verify, and as \`user\` for the learner. The first boot takes a few minutes (downloads, then about a minute for k3s), so use it only for Kubernetes exercises, and keep setup short.
 - Pods can pull only these Docker Hub images: ${VM_REGISTRY_IMAGES.join(", ")} (k3s's own pause and CoreDNS images are among them). Official images by short name: \`nginx\`, \`busybox:1.37\`, \`alpine\`, \`httpd\`, \`redis\`. Any other image fails with ErrImagePull.
@@ -176,7 +183,7 @@ The k3s module (\`vm_features: ["k3s"]\`):
 export function setupFailedNotice(widget: Widget, result: VmScriptResult): string {
 	const out = result.output.replace(/\n$/, "");
 	return [
-		`${SETUP_FAILED_PREFIX}${widget.id} (${shortPrompt(widget.payload.kind === "exercise" ? widget.payload.title : "exercise")}) failed in the learner's VM (${result.exitCode === null ? "it did not finish (timed out, or the VM could not boot)" : `exit ${result.exitCode}`}, ${result.durationMs}ms). Its output:`,
+		`${SETUP_FAILED_PREFIX}${widget.id} (${shortPrompt(widget.payload.kind === "exercise" ? widget.payload.title : "exercise")}) failed in the learner's VM${widget.payload.kind === "exercise" && widget.payload.vmNodes ? " (a multi-node exercise: the output has a header per node, see which node failed)" : ""} (${result.exitCode === null ? "it did not finish (timed out, or the VM could not boot)" : `exit ${result.exitCode}`}, ${result.durationMs}ms). Its output:`,
 		"",
 		fenced(out.length > VERIFY_OUTPUT_CHARS ? `${out.slice(0, VERIFY_OUTPUT_CHARS)}\n[output cut: ${out.length - VERIFY_OUTPUT_CHARS} more characters]` : out || "(no output)"),
 		"",
@@ -314,7 +321,7 @@ const SUBMIT_ENTRIES = 50;
 
 /** One logged command as the tutor reads it: `$ command`, its output (cut), then exit status, directory and duration. */
 function terminalEntryLines(e: TerminalEntry): string[] {
-	const lines = [`$ ${e.command}`];
+	const lines = [`${e.node ? `[${e.node}] ` : ""}$ ${e.command}`];
 	const out = e.output.replace(/\n$/, "");
 	if (out) lines.push(out.length > LOG_OUTPUT_CHARS ? `${out.slice(0, LOG_OUTPUT_CHARS)}\n[output cut: ${out.length - LOG_OUTPUT_CHARS} more characters]` : out);
 	const marks = [e.exitCode === null ? "no exit status" : `exit ${e.exitCode}`, `cwd ${e.cwd}`, `${e.durationMs}ms`];

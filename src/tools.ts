@@ -24,6 +24,11 @@ import {
 	MAX_VM_SCRIPT_CHARS,
 	TERMINAL_ENVIRONMENTS,
 	VM_FEATURES,
+	VM_MAX_NODES,
+	VM_MIN_NODES,
+	VM_NODE_NAME,
+	vmNodeAddress,
+	VM_LAB_SUBNET,
 	type VmScriptResult,
 	MAX_PLAN_NOTES_CHARS,
 	planMarker,
@@ -170,6 +175,7 @@ const ran = (r: VmScriptResult) => `${r.ok ? "ok" : "FAILED"}, ${r.exitCode === 
 function vmLines(w: Widget, p: ExercisePayload): string[] {
 	const out: string[] = ["Environment: vm (Alpine Linux in the learner's browser)"];
 	if (p.vmFeatures?.length) out.push(`VM features (provisioned by the page before setup): ${p.vmFeatures.join(", ")}`);
+	if (p.vmNodes?.length) out.push(`Nodes (one VM each, on the lab network ${VM_LAB_SUBNET}; setup and verify run on every node): ${p.vmNodes.map((n, i) => `${n} ${vmNodeAddress(i)}${i === 0 && p.vmFeatures?.includes("k3s") ? " (k3s server)" : ""}`).join(", ")}`);
 	out.push(p.setup ? "Setup script:" : "Setup script: (none)", ...(p.setup ? [fenced(p.setup)] : []));
 	out.push(w.setupResult ? `Setup result (first run in the learner's VM): ${ran(w.setupResult)}` : "Setup result: (not reported yet: the learner's page has not run it)", ...(w.setupResult?.output.trim() ? [fenced(w.setupResult.output)] : []));
 	if (p.verify) out.push("Verify script:", fenced(p.verify));
@@ -430,6 +436,12 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 					.describe(
 						`Only with environment vm, optional. A POSIX sh script the page runs as root in the learner's VM when they submit; its output and exit code are sent to you with the submission so you can grade the end state, since you cannot look into the VM yourself. Print facts (file contents, \`id\`, \`stat\`, \`systemctl\`-like state, test results), not verdicts, and keep it read-only. At most ${MAX_VM_SCRIPT_CHARS} characters.`,
 					),
+				vm_nodes: z
+					.array(z.string())
+					.optional()
+					.describe(
+						`Only with environment vm, optional. A multi-node arrangement: ${VM_MIN_NODES} to ${VM_MAX_NODES} unique node names (lower case, a letter first, then letters, digits or "-", at most 15 characters, e.g. ["control", "worker"]). Each node is its own VM and the learner gets a terminal tab per node, on a lab network where the nodes reach each other by name and by address (TCP, UDP, ping); nothing else is reachable beyond the apk mirror. \`setup\` and \`verify\` run on EVERY node as root with $ML_NODE (that node's name) and $ML_NODES (all names, space-separated): branch with \`case "$ML_NODE" in control) ... ;; worker) ... ;; esac\`. Their output comes back with a header line per node. With vm_features k3s the first node is the k3s server and the others join it as agents (kubectl works on every node, \`kubectl get nodes\` lists all). Each node costs the learner's browser memory and boot takes longer, so use it only when the topic needs several machines (ssh between hosts, networking, clustering, Kubernetes scheduling across nodes); otherwise leave it out for a single VM.`,
+					),
 				vm_features: z
 					.array(z.enum(VM_FEATURES))
 					.optional()
@@ -439,12 +451,19 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 			},
 			guarded((a, extra) => {
 				if (a.format === "terminal" && opts.terminal === false) return fail("Terminal exercises are off in this session (the app runs with --no-run-code). Use a code, text or math exercise instead.");
-				if (a.format !== "terminal" && (a.environment !== undefined || a.setup !== undefined || a.verify !== undefined || a.vm_features !== undefined)) return fail("environment, setup, verify and vm_features are for the terminal format only.");
-				if (a.environment !== "vm" && (a.setup !== undefined || a.verify !== undefined || a.vm_features !== undefined)) return fail("setup, verify and vm_features need environment vm: the host shell runs in your scratch folder, which you prepare with your own tools.");
+				if (a.format !== "terminal" && (a.environment !== undefined || a.setup !== undefined || a.verify !== undefined || a.vm_features !== undefined || a.vm_nodes !== undefined)) return fail("environment, setup, verify, vm_features and vm_nodes are for the terminal format only.");
+				if (a.environment !== "vm" && (a.setup !== undefined || a.verify !== undefined || a.vm_features !== undefined || a.vm_nodes !== undefined)) return fail("setup, verify, vm_features and vm_nodes need environment vm: the host shell runs in your scratch folder, which you prepare with your own tools.");
 				if (a.environment === "vm" && !opts.vm) return fail("VM terminal exercises are not available in this session; use environment host.");
-				const { answer_key, closed_book, intro, environment, vm_features, ...rest } = a;
+				const { vm_nodes } = a;
+				if (vm_nodes !== undefined) {
+					if (vm_nodes.length < VM_MIN_NODES || vm_nodes.length > VM_MAX_NODES) return fail(`vm_nodes takes ${VM_MIN_NODES} to ${VM_MAX_NODES} node names; leave it out for a single VM.`);
+					const bad = vm_nodes.find((n) => !VM_NODE_NAME.test(n));
+					if (bad !== undefined) return fail(`The node name "${bad}" is not valid: use lower case, start with a letter, then letters, digits or "-", at most 15 characters.`);
+					if (new Set(vm_nodes).size !== vm_nodes.length) return fail("vm_nodes must name each node once.");
+				}
+				const { answer_key, closed_book, intro, environment, vm_features, vm_nodes: _nodes, ...rest } = a;
 				const features = [...new Set(vm_features ?? [])];
-				return show({ kind: "exercise", ...introPart(intro), ...rest, ...(environment === "vm" ? { environment } : {}), ...(features.length ? { vmFeatures: features } : {}), ...(closed_book ? { closedBook: true } : {}) }, answer_key ? { answer: answer_key } : undefined, extra);
+				return show({ kind: "exercise", ...introPart(intro), ...rest, ...(environment === "vm" ? { environment } : {}), ...(features.length ? { vmFeatures: features } : {}), ...(vm_nodes ? { vmNodes: vm_nodes } : {}), ...(closed_book ? { closedBook: true } : {}) }, answer_key ? { answer: answer_key } : undefined, extra);
 			}),
 			{ annotations: { title: "Show an exercise", ...WRITE } },
 		),

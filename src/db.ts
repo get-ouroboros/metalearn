@@ -44,6 +44,9 @@ import {
 	MAX_VM_SCRIPT_CHARS,
 	TERMINAL_ENVIRONMENTS,
 	VM_FEATURES,
+	VM_MAX_NODES,
+	VM_MIN_NODES,
+	VM_NODE_NAME,
 	terminalEnvironment,
 	type VmScriptResult,
 	SCRATCH_DIR,
@@ -273,6 +276,7 @@ interface TermRow {
 	shell_exited: number;
 	truncated: number;
 	vm_restarted: number;
+	node: string | null;
 	duration_ms: number;
 	ran_at: string;
 }
@@ -322,6 +326,7 @@ const termOf = (r: TermRow): TerminalEntry => ({
 	...(r.shell_exited ? { shellExited: true } : {}),
 	...(r.truncated ? { truncated: true } : {}),
 	...(r.vm_restarted ? { vmRestarted: true } : {}),
+	...(r.node ? { node: r.node } : {}),
 	durationMs: r.duration_ms,
 	ranAt: r.ran_at,
 });
@@ -482,6 +487,10 @@ ALTER TABLE plans ADD COLUMN owner TEXT;
 ALTER TABLE widgets ADD COLUMN setup_result TEXT;
 ALTER TABLE widgets ADD COLUMN verify_result TEXT;
 ALTER TABLE terminal_log ADD COLUMN vm_restarted INTEGER NOT NULL DEFAULT 0;
+`,
+	// multi-node vm exercises: the node whose terminal tab ran a command
+	`
+ALTER TABLE terminal_log ADD COLUMN node TEXT;
 `,
 ];
 
@@ -1212,9 +1221,13 @@ export class LearnStore implements LearnStoreApi {
 						if (terminalEnvironment(payload) !== "vm") problems.push("vmFeatures are for vm terminal exercises only (environment vm)");
 						if (!Array.isArray(payload.vmFeatures) || payload.vmFeatures.some((f) => !VM_FEATURES.includes(f)) || new Set(payload.vmFeatures).size !== payload.vmFeatures.length) problems.push(`vmFeatures must list each of ${VM_FEATURES.join(", ")} at most once`);
 					}
+					if (payload.vmNodes !== undefined) {
+						if (terminalEnvironment(payload) !== "vm") problems.push("vmNodes are for vm terminal exercises only (environment vm)");
+						if (!Array.isArray(payload.vmNodes) || payload.vmNodes.length < VM_MIN_NODES || payload.vmNodes.length > VM_MAX_NODES || payload.vmNodes.some((n) => typeof n !== "string" || !VM_NODE_NAME.test(n)) || new Set(payload.vmNodes).size !== payload.vmNodes.length) problems.push(`vmNodes must list ${VM_MIN_NODES} to ${VM_MAX_NODES} unique node names`);
+					}
 					for (const [name, script] of [["setup", payload.setup], ["verify", payload.verify]] as const)
 						if (script !== undefined && script.length > MAX_VM_SCRIPT_CHARS) problems.push(`The ${name} script is longer than ${MAX_VM_SCRIPT_CHARS} characters`);
-				} else if (payload.environment !== undefined || payload.setup !== undefined || payload.verify !== undefined || payload.vmFeatures !== undefined) problems.push("environment, setup, verify and vmFeatures are for terminal exercises only");
+				} else if (payload.environment !== undefined || payload.setup !== undefined || payload.verify !== undefined || payload.vmFeatures !== undefined || payload.vmNodes !== undefined) problems.push("environment, setup, verify, vmFeatures and vmNodes are for terminal exercises only");
 				testsOf(payload, "The exercise");
 			}
 		}
@@ -1290,8 +1303,8 @@ export class LearnStore implements LearnStoreApi {
 		const { m } = this.db.query("SELECT COALESCE(MAX(seq), 0) AS m FROM terminal_log WHERE widget_id = ?").get(widgetId) as { m: number };
 		const seq = m + 1;
 		this.db
-			.query("INSERT INTO terminal_log (widget_id, seq, command, output, exit_code, cwd, timed_out, shell_exited, truncated, vm_restarted, duration_ms, ran_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-			.run(widgetId, seq, entry.command, output, entry.exitCode, entry.cwd, entry.timedOut ? 1 : 0, entry.shellExited ? 1 : 0, cut || entry.truncated ? 1 : 0, entry.vmRestarted ? 1 : 0, Math.max(0, Math.round(entry.durationMs)), at);
+			.query("INSERT INTO terminal_log (widget_id, seq, command, output, exit_code, cwd, timed_out, shell_exited, truncated, vm_restarted, node, duration_ms, ran_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+			.run(widgetId, seq, entry.command, output, entry.exitCode, entry.cwd, entry.timedOut ? 1 : 0, entry.shellExited ? 1 : 0, cut || entry.truncated ? 1 : 0, entry.vmRestarted ? 1 : 0, entry.node ?? null, Math.max(0, Math.round(entry.durationMs)), at);
 		this.touch(id, at);
 		this.emit(id);
 		return termOf(this.db.query("SELECT * FROM terminal_log WHERE widget_id = ? AND seq = ?").get(widgetId, seq) as TermRow);

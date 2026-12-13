@@ -584,3 +584,30 @@ test("show_exercise: vm_features are deduped, vm only, and shown by widget_get",
 	expect(w.payload).toMatchObject({ vmFeatures: ["git"] });
 	expect((await s.call("widget_get", { widgetId: w.id })).text).toContain("VM features (provisioned by the page before setup): git");
 });
+
+test("show_exercise: vm_nodes are validated, vm only, stored and shown by widget_get", async () => {
+	const s = setup();
+	await toLearning(s);
+	await s.call("skill_map_save", { topic: "LA", technical: true, subskills: subs });
+	const vm = learnTools(s.store, s.id, { vm: true });
+	const call = async (args: Record<string, unknown>) => {
+		const r = await vm.find((t) => t.name === "show_exercise")?.handler(args as never, {});
+		return { text: JSON.stringify(r?.content), isError: r?.isError === true };
+	};
+	const ex = { check: "probe", title: "Net", task: "t", format: "terminal", subskillIds: ["eigen"] };
+	expect((await call({ ...ex, vm_nodes: ["a1", "b1"] })).text).toContain("need environment vm");
+	expect((await call({ ...ex, environment: "host", vm_nodes: ["a1", "b1"] })).isError).toBe(true);
+	expect((await call({ ...ex, format: "text", vm_nodes: ["a1", "b1"] })).text).toContain("terminal format only");
+	const v = { ...ex, environment: "vm" };
+	expect((await call({ ...v, vm_nodes: ["solo"] })).text).toContain("2 to 3");
+	expect((await call({ ...v, vm_nodes: ["a", "b", "c", "d"] })).text).toContain("2 to 3");
+	expect((await call({ ...v, vm_nodes: ["Control", "b"] })).text).toContain("not valid");
+	expect((await call({ ...v, vm_nodes: ["a", "a"] })).text).toContain("once");
+	expect((await call({ ...v })).isError).toBe(false);
+	expect(s.store.listWidgets(s.id).at(-1)!.payload).not.toHaveProperty("vmNodes");
+	expect((await call({ ...v, setup: "true", vm_features: ["k3s"], vm_nodes: ["control", "worker"] })).isError).toBe(false);
+	const w = s.store.listWidgets(s.id).at(-1)!;
+	expect(w.payload).toMatchObject({ vmNodes: ["control", "worker"] });
+	const text = (await s.call("widget_get", { widgetId: w.id })).text;
+	expect(text).toContain("control 10.88.0.11 (k3s server), worker 10.88.0.12");
+});

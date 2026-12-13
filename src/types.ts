@@ -280,6 +280,12 @@ export interface ExercisePayload {
 	/** "vm" terminal exercises only: extra software the page provisions in the VM before `setup` runs (see VM_FEATURES).
 	 *  Each is opt-in: a plain VM has only Alpine's base system. */
 	vmFeatures?: VmFeature[];
+	/** "vm" terminal exercises only: a multi-node arrangement, VM_MIN_NODES to VM_MAX_NODES node names (VM_NODE_NAME, unique),
+	 *  each its own VM on the page's lab network (VM_LAB_SUBNET; node i, from 0, is vmNodeAddress(i) and answers to its name).
+	 *  The learner gets a terminal tab per node. `setup` and `verify` run on every node, as root, with ML_NODE set to the
+	 *  node's name and ML_NODES to all names (space-separated). The features are provisioned on every node; with "k3s" the
+	 *  first node runs the k3s server and the others join it as agents. Absent: a single VM. */
+	vmNodes?: string[];
 }
 
 /** Where a terminal exercise's commands run: "host", a real, unsandboxed bash in the workspace's scratch folder on the
@@ -303,6 +309,18 @@ export const terminalEnvironment = (payload: ExercisePayload): TerminalEnvironme
  *    for root and for `user`. */
 export const VM_FEATURES = ["git", "k3s"] as const;
 export type VmFeature = (typeof VM_FEATURES)[number];
+/** The fewest and most nodes of a multi-node "vm" exercise (ExercisePayload.vmNodes). Each node is a VM in the learner's
+ *  browser, so more cost memory and CPU there. */
+export const VM_MIN_NODES = 2;
+export const VM_MAX_NODES = 3;
+/** A node's name: a host name label, lower case. */
+export const VM_NODE_NAME = /^[a-z][a-z0-9-]{0,14}$/;
+/** The lab network the page puts a multi-node exercise's VMs on (routed between them by the page, nothing else). */
+export const VM_LAB_SUBNET = "10.88.0.0/24";
+/** Node `i`'s (from 0) address on the lab network: 10.88.0.11, 10.88.0.12, ... */
+export const vmNodeAddress = (i: number) => `10.88.0.${11 + i}`;
+/** Guest memory of a k3s agent node of a multi-node exercise (the first node, the server, has VM_K3S_MEMORY_MIB). */
+export const VM_K3S_AGENT_MEMORY_MIB = 2048;
 /** Guest memory of the VM (without the "k3s" feature). */
 export const VM_MEMORY_MIB = 512;
 /** Guest memory of a VM with the "k3s" feature (smaller sizes are tried when the browser can't allocate it). */
@@ -453,6 +471,8 @@ export interface TerminalEntry {
 	/** "vm" only: the VM had booted afresh (a page reload) before this command, so the setup ran again and the learner's
 	 *  earlier changes in the VM were gone. */
 	vmRestarted?: boolean;
+	/** "vm" multi-node exercises only (ExercisePayload.vmNodes): the node whose terminal tab ran the command. */
+	node?: string;
 	durationMs: number;
 	ranAt: string;
 }

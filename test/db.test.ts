@@ -966,7 +966,7 @@ test("migration: a database created before owners gets the owner columns", () =>
 	first.close();
 	const raw = new Database(join(home, "metalearn.db"));
 	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
-	raw.exec(`ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE plans DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; PRAGMA user_version = ${v - 2}`);
+	raw.exec(`ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE plans DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 3}`);
 	raw.close();
 	const store = new LearnStore(home);
 	stores.push(store);
@@ -1039,7 +1039,7 @@ test("migration: a database from before vm exercises gets the setup, verify and 
 	first.close();
 	const raw = new Database(join(home, "metalearn.db"));
 	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
-	raw.exec(`ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; PRAGMA user_version = ${v - 1}`);
+	raw.exec(`ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 2}`);
 	raw.close();
 	const store = new LearnStore(home);
 	stores.push(store);
@@ -1059,4 +1059,17 @@ test("vmFeatures: vm exercises only, known features, each once", () => {
 	expect(refusal(() => store.showWidget(id, termEx({ environment: "vm", vmFeatures: ["git", "git"] })))).toContain("at most once");
 	expect(refusal(() => store.showWidget(id, { payload: { kind: "exercise", check: "probe", title: "T", task: "t", format: "text", subskillIds: ["eigen"], vmFeatures: ["git"] } as never }))).toContain("terminal exercises only");
 	expect(store.showWidget(id, termEx({ environment: "vm", vmFeatures: ["git"] })).payload).toMatchObject({ vmFeatures: ["git"] });
+});
+
+test("vmNodes: vm exercises only, 2 to 3 unique valid names; a terminal entry keeps its node", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	store.saveSkillMap(id, { topic: "T", technical: true, subskills: subs });
+	expect(refusal(() => store.showWidget(id, termEx({ vmNodes: ["a", "b"] })))).toContain("vm terminal exercises only");
+	for (const vmNodes of [["a"], ["a", "b", "c", "d"], ["a", "a"], ["A", "b"]]) expect(refusal(() => store.showWidget(id, termEx({ environment: "vm", vmNodes })))).toContain("unique node names");
+	const w = store.showWidget(id, termEx({ environment: "vm", vmNodes: ["a", "b"] }));
+	expect(w.payload).toMatchObject({ vmNodes: ["a", "b"] });
+	expect(store.addTerminalEntry(id, w.id, entry("ls", { node: "b" })).node).toBe("b");
+	expect(store.terminalLog(id, w.id)[0]!.node).toBe("b");
+	expect(store.addTerminalEntry(id, w.id, entry("ls")).node).toBeUndefined();
 });

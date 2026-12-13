@@ -621,6 +621,20 @@ test("log: stores a command of an open vm exercise and replies learn.ran", () =>
 	expect(((replies[1] as any).entry.output as string).length).toBe(MAX_TERMINAL_OUTPUT);
 });
 
+test("log: a multi-node exercise needs a known node on every entry, a single VM takes none", () => {
+	const { send, ws, store, exercise, replies } = vmSetup();
+	const multi = exercise({ environment: "vm", setup: "true", vmNodes: ["control", "worker"] });
+	const log = (widgetId: number, entry: Record<string, unknown>) => refused(send, { type: "learn.log", workspaceId: ws.id, widgetId, entry });
+	expect(log(multi.id, goodEntry)).toContain("one of this exercise's nodes: control, worker");
+	expect(log(multi.id, { ...goodEntry, node: "other" })).toContain("one of this exercise's nodes");
+	expect(log(multi.id, { ...goodEntry, node: 3 })).toContain("node");
+	expect(store.terminalLog(ws.id, multi.id)).toHaveLength(0);
+	send({ type: "learn.log", workspaceId: ws.id, widgetId: multi.id, entry: { ...goodEntry, node: "worker" } });
+	expect(replies.at(-1)).toMatchObject({ type: "learn.ran", entry: { seq: 1, node: "worker" } });
+	const single = exercise();
+	expect(log(single.id, { ...goodEntry, node: "worker" })).toContain("single VM");
+});
+
 test("log: refuses what is not an open vm exercise, and every malformed field", () => {
 	const { send, ws, store, exercise } = vmSetup();
 	const log = (extra: Record<string, unknown>, entry: Record<string, unknown> = goodEntry) => refused(send, { type: "learn.log", workspaceId: ws.id, widgetId: 0, ...extra, entry });
