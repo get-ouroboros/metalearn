@@ -180,15 +180,12 @@ test("the lobby: the Planner gets the plan tools, Read/Grep/Glob on the draft fo
 
 test("configure: an idle query gets the isolation only; the backend is upstream's", () => {
 	const { store, ws, dir } = setup();
-	const opts = tutorBackendOptions({ role: "tutor", cwd: scratchDir(dir), model: "m", store, workspaceId: ws.id, outstandingQuestions: { submit: () => "", cancel: () => false }, suggestSessions: true, research: true });
+	const opts = tutorBackendOptions({ role: "tutor", cwd: scratchDir(dir), model: "m", store, workspaceId: ws.id });
 	expect(opts.readOnly).toBe(true);
-	expect(opts.research).toBeUndefined();
 	expect(opts.readOnlySandbox).toBe(false);
 	expect(opts.taskNote).toBe(false);
 	expect(opts.preToolText).toBe("narration");
 	expect(tutorBackendOptions({ role: "tutor", cwd: dir, model: "m", store, preToolText: "text" } as never).preToolText).toBe("narration");
-	expect(opts.outstandingQuestions).toBeUndefined();
-	expect(opts.suggestSessions).toBeUndefined();
 	const idle = opts.configure!({ cwd: dir }, { idle: true, side: false });
 	expect(idle.settingSources).toEqual(["user"]);
 	expect(idle.mcpServers).toBeUndefined();
@@ -223,15 +220,13 @@ test("end to end: upstream's buildOptions brings no suggest or questions tool, n
 				store,
 				workspaceId: ws.id,
 				side,
-				suggestSessions: true,
-				outstandingQuestions: { submit: () => "", cancel: () => false },
 				onFeedback: async () => ({ id: "f" }) as never,
 			}),
 		).options();
 	for (const side of [false, true]) {
 		const o = probe(side);
-		// Exactly metalearn's servers: no "questions" (outstandingQuestions), "chat" (suggestSessions) or any other
-		// server a future upstream adds.
+		// Exactly metalearn's servers: no "questions" or "chat": Session's features
+		// (questions, suggestions off) keep upstream from passing outstandingQuestions and suggestSessions.
 		expect(Object.keys(o.mcpServers ?? {}).toSorted()).toEqual([FEEDBACK_SERVER, LEARN_SERVER].toSorted());
 		const matchers = (o.hooks?.PreToolUse ?? []).map((m) => m.matcher);
 		expect(matchers.filter((m) => m?.startsWith("mcp__") && !m.startsWith(`mcp__${FEEDBACK_SERVER}__`) && !m.startsWith(`mcp__${LEARN_SERVER}__`))).toEqual([]);
@@ -494,29 +489,17 @@ test("userSettings: false leaves settingSources empty for turns, side chats and 
 	expect(on.configure!({ cwd: dir }, { idle: true, side: false }).settingSources).toEqual(["user"]);
 });
 
-test("permissionPrompts: false makes askPermission resolve false and canUseTool deny with a clear message", async () => {
-	const { store, ws, dir } = setup();
+test("permissionPrompts: false makes askPermission deny with a message, never asking the page", async () => {
+	const { store, ws } = setup();
 	const on = tutorBackendOptions(base(store, { workspaceId: ws.id, askPermission: async () => true }));
 	expect(await on.askPermission!({} as never)).toBe(true);
-	for (const side of [false, true]) {
-		const ask: string[] = [];
-		const opts = tutorBackendOptions(base(store, { workspaceId: ws.id, permissionPrompts: false, askPermission: async () => (ask.push("asked"), true) }));
-		expect(await opts.askPermission!({} as never)).toBe(false);
-		expect(ask).toEqual([]);
-		// upstream's canUseTool, as the claude backend builds it: asks askPermission, denies on false
-		const up = { ...upstream(scratchDir(dir)), canUseTool: async (name: string, input: Record<string, unknown>) => ((await opts.askPermission!({} as never)) ? { behavior: "allow" as const, updatedInput: input } : { behavior: "deny" as const, message: "The user denied this tool call." }) };
-		const out = opts.configure!(up, { idle: false, side });
-		const r = await out.canUseTool!("Bash", { command: "ls" }, {} as never);
-		expect(r).toEqual({ behavior: "deny", message: NO_PERMISSION_PROMPTS });
-		expect(NO_PERMISSION_PROMPTS).toContain("not allowed");
-	}
-	// what upstream allows itself (yolo, its own tools) stays allowed
-	const opts = tutorBackendOptions(base(store, { workspaceId: ws.id, permissionPrompts: false }));
-	const allowed = opts.configure!({ ...upstream(scratchDir(dir)), canUseTool: async (_n: string, input: Record<string, unknown>) => ({ behavior: "allow" as const, updatedInput: input }) }, { idle: false, side: false });
-	expect((await allowed.canUseTool!("x", {}, {} as never))?.behavior).toBe("allow");
-	// the lobby Planner too
+	const ask: string[] = [];
+	const opts = tutorBackendOptions(base(store, { workspaceId: ws.id, permissionPrompts: false, askPermission: async () => (ask.push("asked"), true) }));
+	expect(await opts.askPermission!({} as never)).toEqual({ allow: false, message: NO_PERMISSION_PROMPTS });
+	expect(ask).toEqual([]);
+	expect(NO_PERMISSION_PROMPTS).toContain("not allowed");
 	const lobby = tutorBackendOptions(base(store, { sessionId: "l1", permissionPrompts: false }));
-	expect(await lobby.askPermission!({} as never)).toBe(false);
+	expect(await lobby.askPermission!({} as never)).toEqual({ allow: false, message: NO_PERMISSION_PROMPTS });
 });
 
 test("canAuthor false: the lobby gets no tools, no plan server and no draft reading, and the learner prompt", () => {

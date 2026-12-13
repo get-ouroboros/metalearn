@@ -125,23 +125,18 @@ export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnl
  *  emits it as narration (dropped by redactEvent like thinking) if so, else as text, a response at a time. Text that
  *  ends a response and is followed by a tool call in a later one is still caught by redacting (redact.ts).
  *  taskNote: false keeps the note upstream puts in front of prompts, written for coding tasks, off.
- *  outstandingQuestions, which upstream's Session always passes, is dropped: it would give the tutor upstream's
- *  submit_question tool, which the replaced system prompt does not mention.
- *  suggestSessions, which upstream's Session passes to every backend, is dropped for the same reason: it would add the
- *  suggest_new_session tool ("chat" server), its hook and a coding-oriented prompt note, none of which the replaced prompt
- *  mentions (and the lobby's Planner has its own `plan` tools).
- *  research, which upstream's Session passes when a saved session had research mode on, is dropped too: research mode
- *  is a coding agent's read-only investigation prompt, and readOnly already leaves setResearch off, so the page never
- *  offers /research. */
+ *  Session's `features` (metalearn passes questions, suggestions and research off) keep upstream from giving the backend
+ *  outstandingQuestions, suggestSessions or research: they would add the submit_question and suggest_new_session tools and
+ *  coding-oriented prompts the replaced system prompt does not mention. readOnly leaves setResearch off anyway. */
 export function tutorBackendOptions(opts: TutorBackendOptions): ClaudeBackendOptions {
-	const { store, sessionId, workspaceId, code, vm, owner, env, forced, permissionPrompts, userSettings, canAuthor, hostTerminal, outstandingQuestions: _questions, suggestSessions: _suggest, research: _research, ...upstream } = opts;
+	const { store, sessionId, workspaceId, code, vm, owner, env, forced, permissionPrompts, userSettings, canAuthor, hostTerminal, ...upstream } = opts;
 	const config: TutorBackendConfig = { store, sessionId, workspaceId, code, vm, owner, userSettings, canAuthor, hostTerminal };
 	const prompts = permissionPrompts !== false;
 	return {
 		...upstream,
-		// Upstream's canUseTool asks askPermission for what its permission mode escalates; resolving false means no prompt
-		// reaches the page. `configure` below words the denial.
-		...(!prompts && { askPermission: async () => false }),
+		// Upstream's canUseTool asks askPermission for what its permission mode escalates; a denial with a message means no
+		// prompt reaches the page and the agent is told why.
+		...(!prompts && { askPermission: async () => ({ allow: false as const, message: NO_PERMISSION_PROMPTS }) }),
 		readOnly: true,
 		reviewers: false,
 		readOnlyBash: false,
@@ -149,24 +144,7 @@ export function tutorBackendOptions(opts: TutorBackendOptions): ClaudeBackendOpt
 		taskNote: false,
 		taskWaitMs: TASK_WAIT_MS,
 		preToolText: "narration",
-		configure: (options, { idle, side }) => {
-			const out = hostOptions(idle ? { ...options, ...isolation(userSettings) } : tutorOptions(config, options, side), idle, env, forced);
-			return prompts ? out : denyPrompts(out);
-		},
-	};
-}
-
-/** Options whose canUseTool says why a denied call was denied. Upstream's canUseTool allows what yolo, its own tools and
- *  the permission mode allow, and otherwise asks askPermission (always false when prompts are off): a deny is that. */
-function denyPrompts(options: Options): Options {
-	const upstream = options.canUseTool;
-	if (!upstream) return options;
-	return {
-		...options,
-		canUseTool: async (name, input, opts) => {
-			const r = await upstream(name, input, opts);
-			return r?.behavior === "deny" ? { ...r, message: NO_PERMISSION_PROMPTS } : r;
-		},
+		configure: (options, { idle, side }) => hostOptions(idle ? { ...options, ...isolation(userSettings) } : tutorOptions(config, options, side), idle, env, forced),
 	};
 }
 

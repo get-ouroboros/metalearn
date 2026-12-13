@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { type ApiUsage, ClaudeBackend, loadSaved } from "@get-ouroboros/ouroboros-server";
 import { LearnStore } from "../src/db.ts";
 import { TUTOR } from "../src/defaults.ts";
-import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, closeSideChatsOnClosedBook, fixedTutorGuard } from "../src/session.ts";
+import type { FixedRole } from "@get-ouroboros/ouroboros-server";
+import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, pauseSideChatsOnClosedBook, SIDE_REFUSED, fixedTutorGuard } from "../src/session.ts";
 import { FakeTutor } from "./fake-tutor.ts";
 
 const dirs: string[] = [];
@@ -44,7 +45,7 @@ test("one agent, the Tutor; the loop is off; the title is the workspace's name, 
 	const ws = store.createWorkspace({ name: "Linear algebra" });
 	const { session } = sessions.add("s1", undefined, store.dirOf(ws.id));
 	expect(session.snapshot().agents).toEqual([{ id: TUTOR, label: "Tutor" }]);
-	expect(session.snapshot().features).toEqual({ loop: false });
+	expect(session.snapshot().features).toEqual({ loop: false, questions: false, suggestions: false, research: false });
 	expect(session.snapshot().roles[TUTOR]).toMatchObject({ spec: "claude:claude-opus-5-5", effort: "medium" });
 	await session.chat(TUTOR, "hello");
 	await Bun.sleep(20);
@@ -405,49 +406,45 @@ test("a /btw side chat's thinking and tool details never reach the btw stream", 
 	expect(json).toContain("read a file");
 });
 
-test("a side chat's send is refused while a closed-book widget is open, and allowed after it is submitted; creating one always works", async () => {
-	const { deps, store, tutors } = setup();
+test("a session built while a closed-book widget is open has its side chat off, and it is on again after the test", async () => {
+	const { deps, store, sessions } = setup();
 	const ws = store.createWorkspace({ name: "A" });
 	const dir = store.dirOf(ws.id);
-	const create = backendFactory(deps, "s1", dir, new SessionStores().get("s1") ?? ({} as never));
-	const ask = { askPermission: async () => true, askQuestion: async () => undefined };
 	store.setPhase(ws.id, "placement", "learner");
 	store.saveSkillMap(ws.id, { topic: "T", subskills: [{ id: "a", name: "A", description: "d" }, { id: "b", name: "B", description: "d" }] });
-	const side = create("claude", { role: TUTOR, model: "m", effort: "low", side: true, ...ask });
-	await expect(side.send("hi", () => {})).resolves.toMatchObject({ stopReason: "end_turn" });
-	const w = store.showWidget(ws.id, { payload: { kind: "exam", purpose: "placement", title: "T", closedBook: true, questions: [1, 2, 3].map((n) => ({ id: `q${n}`, prompt: "?", format: "short_answer" as const, subskillIds: ["a", "b"] })) } });
-	const probe = create("claude", { role: TUTOR, model: "m", effort: "low", side: true, ...ask });
-	expect(probe).toBeDefined();
-	await expect(side.send("peek", () => {})).rejects.toThrow("Side questions are paused during a closed-book test");
-	expect(tutors[0]!.prompts).toEqual(["hi"]);
-	await expect(probe.send("peek", () => {})).rejects.toThrow("Side questions are paused during a closed-book test");
-	expect(tutors[1]!.prompts).toEqual([]);
+	const live = sessions.add("live", undefined, dir).session;
+	expect(live.snapshot().roles[TUTOR]!.sideChatOff).toBeUndefined();
+	const w = store.showWidget(ws.id, { payload: exam(true) });
+	// a live session follows the store, a session built now starts off
+	expect(live.snapshot().roles[TUTOR]!.sideChatOff).toEqual({ reason: SIDE_REFUSED });
+	const s = buildSession(deps, "s1", () => undefined, dir);
+	closers.push(() => s.close());
+	expect(s.snapshot().roles[TUTOR]!.sideChatOff).toEqual({ reason: SIDE_REFUSED });
+	await expect(s.btw(TUTOR, "peek")).rejects.toThrow("Side questions are paused during a closed-book test");
 	store.submitWidget(ws.id, w.id, { q1: "x" });
-	await expect(side.send("again", () => {})).resolves.toMatchObject({ stopReason: "end_turn" });
+	expect(live.snapshot().roles[TUTOR]!.sideChatOff).toBeUndefined();
 });
 
 const exam = (closedBook: boolean) => ({ kind: "exam" as const, purpose: "placement" as const, title: "T", closedBook, questions: [1, 2, 3].map((n) => ({ id: `q${n}`, prompt: "?", format: "short_answer" as const, subskillIds: ["a", "b"] })) });
 
-test("opening a closed-book test closes the side chats of the workspace's live sessions, once per test", () => {
+test("pauseSideChatsOnClosedBook turns the side chat off for the workspace's live sessions while a closed-book test is open, and on after", () => {
 	const { store } = setup();
 	const ws = store.createWorkspace({ name: "A" });
 	const other = store.createWorkspace({ name: "B" });
-	const closed: string[] = [];
-	const entry = (name: string, cwd: string) => ({ id: name, session: { cwd, btwClose: async () => void closed.push(name) } });
-	const sessions = { all: () => [entry("a1", store.dirOf(ws.id)), entry("a2", store.dirOf(ws.id)), entry("b1", store.dirOf(other.id))] };
-	const off = closeSideChatsOnClosedBook(store, sessions as never);
+	const calls: [string, boolean, string | undefined][] = [];
+	const entry = (name: string, cwd: string) => ({ id: name, session: { cwd, setSideChat: async (_r: string, on: boolean, reason?: string) => void calls.push([name, on, reason]) } });
+	const sessions = { all: () => [entry("a1", store.dirOf(ws.id)), entry("b1", store.dirOf(other.id))] };
+	const off = pauseSideChatsOnClosedBook(store, sessions as never);
 	store.setPhase(ws.id, "placement", "learner");
 	store.saveSkillMap(ws.id, { topic: "T", subskills: [{ id: "a", name: "A", description: "d" }, { id: "b", name: "B", description: "d" }] });
 	store.showWidget(ws.id, { payload: exam(false) });
-	expect(closed).toEqual([]);
+	expect(calls.every(([n, on]) => n === "a1" && on)).toBe(true);
+	calls.length = 0;
 	const w = store.showWidget(ws.id, { payload: exam(true) });
-	expect(closed).toEqual(["a1", "a2"]);
-	// Another write while the same test is open leaves the side chats (and a refusal shown in one) alone.
-	store.setFocus(ws.id, "a");
+	expect(calls.at(-1)).toEqual(["a1", false, SIDE_REFUSED]);
+	expect(calls.some(([n]) => n === "b1")).toBe(false);
 	store.submitWidget(ws.id, w.id, { q1: "x" });
-	expect(closed).toEqual(["a1", "a2"]);
-	store.showWidget(ws.id, { payload: exam(true) });
-	expect(closed).toEqual(["a1", "a2", "a1", "a2"]);
+	expect(calls.at(-1)).toEqual(["a1", true, undefined]);
 	off();
 });
 
@@ -596,6 +593,7 @@ test("fixedTutorGuard refuses and strips what the host fixed for the principal, 
 	expect(guard({ type: "setModel", role: "other", spec: "x" }, both)).toBeUndefined();
 	expect(guard({ type: "chat", role: TUTOR, text: "hi", spec: "claude:x", effort: "high" }, both)).toEqual({ type: "chat", role: TUTOR, text: "hi" });
 	expect(guard({ type: "chat", role: TUTOR, text: "hi" }, both)).toBeUndefined();
+	expect(guard({ type: "edit", role: TUTOR, index: 0, text: "hi", spec: "claude:x", effort: "high" }, both)).toEqual({ type: "edit", role: TUTOR, index: 0, text: "hi" });
 	expect(guard({ type: "setRounds", rounds: 2 }, both)).toBeUndefined();
 	const model = { principal: "model" };
 	expect(guard({ type: "setEffort", role: TUTOR, effort: "high" }, model)).toBeUndefined();
@@ -605,4 +603,26 @@ test("fixedTutorGuard refuses and strips what the host fixed for the principal, 
 		expect(guard({ type: "setModel", role: TUTOR, spec: "x" }, { principal })).toBeUndefined();
 		expect(guard({ type: "chat", role: TUTOR, text: "hi", spec: "x" }, { principal })).toBeUndefined();
 	}
+});
+
+test("forceTutor sets the tutor's RoleOption.fixed, so the Session refuses a change and reports it", async () => {
+	const cases: [{ model?: string; effort?: "low" }, FixedRole | undefined][] = [
+		[{ model: "m" }, { model: true, reason: "The tutor's model is set by your administrator." }],
+		[{ effort: "low" }, { effort: true, reason: "The tutor's effort is set by your administrator." }],
+		[{ model: "m", effort: "low" }, { model: true, effort: true, reason: "The tutor's model and effort are set by your administrator." }],
+		[{ model: "  " }, undefined],
+	];
+	for (const [forced, fixed] of cases) {
+		const { deps } = setup({ forceTutor: () => forced });
+		const s = buildSession(deps, "s1", () => undefined);
+		closers.push(() => s.close());
+		expect(s.snapshot().roles[TUTOR]!.fixed).toEqual(fixed);
+		if (forced.model?.trim()) await expect(s.setModel(TUTOR, "claude:x")).rejects.toThrow("set by your administrator");
+		// the role's spec is what the backend applies, so re-sending it is no change
+		if (forced.model?.trim()) await s.chat(TUTOR, "hi", undefined, { spec: s.snapshot().roles[TUTOR]!.spec });
+	}
+	const { deps } = setup();
+	const s = buildSession(deps, "s2", () => undefined);
+	closers.push(() => s.close());
+	expect(s.snapshot().roles[TUTOR]!.fixed).toBeUndefined();
 });

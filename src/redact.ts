@@ -104,11 +104,6 @@ function withMembers<B extends Backend>(backend: B, over: Partial<Record<keyof B
 	});
 }
 
-/** The backend with `send` replaced. */
-export function withSend<B extends Backend>(backend: B, send: Backend["send"]): B {
-	return withMembers(backend, { send });
-}
-
 /** The backend with its events redacted before anything sees them (the session, the page, the saved history). Top-level
  *  text is held back until `send` settles, then flushed unless a tool call followed it or a widget came before it (a
  *  later response of the same turn may call one, e.g. after the askInWidgets Stop hook). A steer the backend takes mid-turn starts a new stretch of the turn: the reply to it is shown. */

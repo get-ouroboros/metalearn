@@ -7,6 +7,7 @@ import {
 	type BackendFactory,
 	type Effort,
 	type FeedbackStore,
+	type FixedRole,
 	loadHistory,
 	loadSaved,
 	newSessionId,
@@ -21,7 +22,7 @@ import {
 	type ApiUsage,
 } from "@get-ouroboros/ouroboros-server";
 import { TUTOR } from "./defaults.ts";
-import { redactHistory, redacting, withSend } from "./redact.ts";
+import { redactHistory, redacting } from "./redact.ts";
 import { type CodeMode, createTutorBackend, forcedModelId, scratchDir, type TutorBackendOptions } from "./tutor-backend.ts";
 import { type LearnStoreApi, openClosedBook } from "./types.ts";
 
@@ -79,7 +80,9 @@ type ClientMessage = { type: string; [key: string]: unknown };
 
 /** `startServer`'s `authorizeMessage` for a host that fixes the tutor's model and/or effort per principal
  *  (`forceTutor`): for what is fixed (as the backend applies it, so a blank or non-Claude model fixes nothing), the
- *  tutor's setModel and setEffort are refused, and a chat message loses the `spec` and `effort` it carries. Undefined
+ *  tutor's setModel and setEffort are refused, and a chat or edit message loses the `spec` and `effort` it carries.
+ *  The Session refuses these itself for what was fixed when it was built (RoleOption.fixed, see tutorRole); this guard
+ *  covers a host whose `forceTutor` changes while the session lives. Undefined
  *  passes a message, a message replaces it, a throw refuses it. Everything else passes. */
 export function fixedTutorGuard(forceTutor: NonNullable<SessionDeps["forceTutor"]>): (msg: ClientMessage, ctx: { principal?: string }) => ClientMessage | undefined {
 	return (msg, ctx) => {
@@ -89,7 +92,7 @@ export function fixedTutorGuard(forceTutor: NonNullable<SessionDeps["forceTutor"
 		const effort = !!forced?.effort;
 		if (msg.type === "setModel" && model) throw new Error("The tutor's model is set by your administrator.");
 		if (msg.type === "setEffort" && effort) throw new Error("The tutor's effort is set by your administrator.");
-		if (msg.type === "chat" && ((model && "spec" in msg) || (effort && "effort" in msg))) {
+		if ((msg.type === "chat" || msg.type === "edit") && ((model && "spec" in msg) || (effort && "effort" in msg))) {
 			const { spec, effort: e, ...rest } = msg;
 			return { ...rest, ...(!model && spec !== undefined && { spec }), ...(!effort && e !== undefined && { effort: e }) };
 		}
@@ -151,7 +154,9 @@ export function save(deps: Pick<SessionDeps, "onSaveError">, fn: () => void) {
 export function tutorRole(config: TutorConfig, saved?: ResumeState["role"], forced?: { model?: string; effort?: Effort }): RoleOption {
 	const useSaved = saved && parseModelSpec(saved.spec).kind === "claude";
 	const model = forcedModelId(forced?.model);
+	const fixed = fixedTutor(!!model, !!forced?.effort);
 	return {
+		...(fixed && { fixed }),
 		id: TUTOR,
 		label: "Tutor",
 		spec: model ? `claude:${model}` : useSaved ? saved.spec : config.spec,
@@ -159,17 +164,16 @@ export function tutorRole(config: TutorConfig, saved?: ResumeState["role"], forc
 	};
 }
 
+/** RoleOption.fixed for a tutor whose model and/or effort the host fixes; undefined when neither is. */
+function fixedTutor(model: boolean, effort: boolean): FixedRole | undefined {
+	if (model && effort) return { model: true, effort: true, reason: "The tutor's model and effort are set by your administrator." };
+	if (model) return { model: true, reason: "The tutor's model is set by your administrator." };
+	if (effort) return { effort: true, reason: "The tutor's effort is set by your administrator." };
+	return undefined;
+}
+
 /** Sent as the error of a /btw question asked during a closed-book test. */
 export const SIDE_REFUSED = 'Side questions are paused during a closed-book test. Submit it (or choose "I don\'t know") and ask again.';
-
-/** A side chat backend whose `send` throws while the workspace has an open closed-book widget. Creating it never throws:
- *  upstream also creates side backends to probe models. */
-function pausedDuringClosedBook<B extends Backend>(backend: B, closedBookOpen: () => boolean): B {
-	return withSend(backend, async (prompt, onEvent, images) => {
-		if (closedBookOpen()) throw new Error(SIDE_REFUSED);
-		return backend.send(prompt, onEvent, images);
-	});
-}
 
 /** The backend factory upstream's Session calls for the tutor and its side chats. The resumed session (id and cost) goes to the first
  *  tutor backend only; the tutor's cumulative cost is saved as it changes (a side chat's is not). Other kinds are refused; the session declares kinds: ["claude"], so the model list never asks. */
@@ -200,7 +204,7 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 		if (kind !== "claude") throw new Error(`metalearn runs Claude models only, so "${kind}:${o.model}" can't be used for the tutor.`);
 		if (workspaceId) mkdirSync(backendCwd, { recursive: true });
 		const common = { ...o, cwd: backendCwd, workspaceId, owner, store: deps.store, sessionId: id, onNotice: deps.onNotice, ...host };
-		if (side) return pausedDuringClosedBook(redacting(make({ ...common, side: true })), () => !!workspaceId && !!openClosedBook(deps.store.listWidgets(workspaceId, { status: "open" })));
+		if (side) return redacting(make({ ...common, side: true }));
 		const resumed = first ? resume : undefined;
 		first = false;
 		return redacting(make({
@@ -238,7 +242,7 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 		parseSpec: parseModelSpec,
 		cwd,
 		roles: [role],
-		features: { loop: false },
+		features: { loop: false, questions: false, suggestions: false, research: false },
 		kinds: ["claude"],
 		yolo,
 		// The workspace's name, with no model call; the lobby is "Welcome".
@@ -256,6 +260,9 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 		store.scheduleHistory(savedHistory);
 	});
 	deps.stores.add(store);
+	// A session built (or restored) while a closed-book test is open starts with the side chat off.
+	const workspaceId = deps.store.workspaceByDir(cwd)?.id;
+	if (workspaceId && openClosedBook(deps.store.listWidgets(workspaceId, { status: "open" }))) void session.setSideChat(TUTOR, false, SIDE_REFUSED).catch(() => {});
 	return session;
 }
 
@@ -291,27 +298,20 @@ export function createSessionManager(deps: SessionDeps): SessionManager {
 	sessions.subscribe((e) => {
 		if (e.type === "removed") deps.stores.flushHistory(e.id);
 	});
-	closeSideChatsOnClosedBook(deps.store, sessions);
+	pauseSideChatsOnClosedBook(deps.store, sessions);
 	return sessions;
 }
 
 /**
- * When a closed-book test opens in a workspace, closes the /btw side chats of its live sessions: an open side chat's
- * drawer still shows its earlier answers, and one already answering would keep going. Tracks the open test's id, so a
- * later write while the same test is open leaves a side chat's refusal on screen.
+ * Keeps the /btw side chat of a workspace's live sessions off (Session.setSideChat) while a closed-book test is open,
+ * and on again once none is: the page drops /btw, an open side chat closes, and an answer in progress ends. Sessions
+ * built while a test is open are set at build time (buildSession).
  */
-export function closeSideChatsOnClosedBook(store: LearnStoreApi, sessions: Pick<SessionManager, "all">): () => void {
-	const openTest = new Map<string, number>();
+export function pauseSideChatsOnClosedBook(store: LearnStoreApi, sessions: Pick<SessionManager, "all">): () => void {
 	return store.subscribe((workspaceId) => {
 		if (!workspaceId) return;
-		const id = openClosedBook(store.listWidgets(workspaceId, { status: "open" }))?.id;
-		if (id === undefined) {
-			openTest.delete(workspaceId);
-			return;
-		}
-		if (openTest.get(workspaceId) === id) return;
-		openTest.set(workspaceId, id);
-		for (const e of sessions.all()) if (store.workspaceByDir(e.session.cwd)?.id === workspaceId) void e.session.btwClose(TUTOR).catch(() => {});
+		const open = !!openClosedBook(store.listWidgets(workspaceId, { status: "open" }));
+		for (const e of sessions.all()) if (store.workspaceByDir(e.session.cwd)?.id === workspaceId) void e.session.setSideChat(TUTOR, !open, open ? SIDE_REFUSED : undefined).catch(() => {});
 	});
 }
 
