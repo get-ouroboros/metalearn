@@ -430,6 +430,30 @@ test("configure: env is merged over process.env (and the options' own), for idle
 	}
 });
 
+test("configure: hostTerminal is read at every query and the prompt follows it", () => {
+	const { store, dir } = setup();
+	let host = true;
+	for (const vm of [true, false]) {
+		const opts = tutorBackendOptions({ role: "tutor", cwd: dir, model: "m", store, workspaceId: store.listWorkspaces()[0]!.id, vm, hostTerminal: () => host });
+		const q = () => opts.configure!({ cwd: dir }, { idle: false, side: false });
+		host = true;
+		expect(prompt(q())).toContain("# Terminal exercises");
+		expect(prompt(q())).toContain(vm ? "**host**" : "REAL and NOT sandboxed");
+		host = false;
+		const p = prompt(q());
+		if (vm) {
+			expect(p).toContain("# Terminal exercises");
+			expect(p).not.toContain("**host**");
+			expect(p).toContain("Host terminal exercises are off in this session");
+		} else {
+			expect(p).not.toContain("# Terminal exercises");
+			expect(p).toContain("Terminal exercises are off in this session");
+		}
+		host = true;
+		expect(prompt(q())).toContain("# Terminal exercises");
+	}
+});
+
 test("configure: a forced model and effort win at real queries only, and are read each time", () => {
 	const { store, dir } = setup();
 	let forced: { model?: string; effort?: "low" | "high" } | undefined = { model: "claude:forced-1", effort: "low" };

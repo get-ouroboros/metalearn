@@ -211,14 +211,15 @@ function widgetText(w: Widget, key?: Record<string, string>): string {
 	return lines.join("\n");
 }
 
-/** What the tutor is told about technical preparation; `terminal` false: terminal exercises are off (--no-run-code). */
-function technicalNote(technical: boolean, terminal: boolean): string {
+/** What the tutor is told about technical preparation; `host` and `vm` say where terminal exercises may run (neither: off). */
+function technicalNote(technical: boolean, host: boolean, vm: boolean): string {
 	if (!technical) return "no, terminal exercises are not allowed";
-	return terminal ? "yes, terminal exercises are allowed" : "yes, but terminal exercises are off in this session (--no-run-code)";
+	if (host) return "yes, terminal exercises are allowed";
+	return vm ? "yes, terminal exercises are allowed in the VM only (environment vm; the host shell is off)" : "yes, but terminal exercises are off in this session";
 }
 
-/** The markdown report workspace_status returns; `opts.terminal` false: terminal exercises are off (--no-run-code). */
-export function statusText(store: LearnStoreApi, workspaceId: string, opts: { terminal?: boolean } = {}): string {
+/** The markdown report workspace_status returns; `opts.hostTerminal` false (default true) and no `opts.vm`: terminal exercises are off. */
+export function statusText(store: LearnStoreApi, workspaceId: string, opts: { hostTerminal?: boolean; vm?: boolean } = {}): string {
 	const snap = store.snapshot(workspaceId);
 	const ws = snap.workspace;
 	// The real path, which is what the tutor's Read allow rule names.
@@ -230,7 +231,7 @@ export function statusText(store: LearnStoreApi, workspaceId: string, opts: { te
 		}
 	})();
 	const out: string[] = [`# ${ws.name}`, ""];
-	out.push(`Goal: ${ws.goal || "(not stated)"}`, `Target level: ${ws.target} (${LEVEL_LABELS[ws.target]})`, `Phase: ${ws.phase}`, `Technical preparation: ${ws.technical || snap.skillMap ? technicalNote(ws.technical, opts.terminal !== false) : "not decided yet (set with skill_map_save)"}`, `Progress: ${Math.round(ws.progress * 100)}%`, "", `Next in this phase: ${NEXT_BY_PHASE[ws.phase]}`, "");
+	out.push(`Goal: ${ws.goal || "(not stated)"}`, `Target level: ${ws.target} (${LEVEL_LABELS[ws.target]})`, `Phase: ${ws.phase}`, `Technical preparation: ${ws.technical || snap.skillMap ? technicalNote(ws.technical, opts.hostTerminal !== false, !!opts.vm) : "not decided yet (set with skill_map_save)"}`, `Progress: ${Math.round(ws.progress * 100)}%`, "", `Next in this phase: ${NEXT_BY_PHASE[ws.phase]}`, "");
 	out.push("## References", "", `Files and notes are read by absolute path; your own working directory is ${join(dir, SCRATCH_DIR)} (scratch work only).`, "");
 	if (!snap.references.length) out.push("None.");
 	for (const r of snap.references) out.push(r.kind === "link" ? `- link: ${r.name} (${r.url})` : `- ${r.kind}: ${r.name}: Read \`${join(dir, r.path ?? "")}\``);
@@ -317,7 +318,8 @@ const GRADED_FINAL =
 
 /** The tool definitions for one workspace; createLearnServer filters them to a tool list. */
 /** `answerKeys: false` (side chats) leaves the answer key out of widget_get, so a side question cannot reveal it. */
-export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; answerKeys?: boolean; terminal?: boolean; vm?: boolean } = {}): SdkMcpToolDefinition<any>[] {
+export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; answerKeys?: boolean; hostTerminal?: boolean; vm?: boolean } = {}): SdkMcpToolDefinition<any>[] {
+	const host = opts.hostTerminal !== false;
 	const show = (payload: WidgetPayload, answerKey: Record<string, string> | undefined, extra: unknown): Result => {
 		const w = store.showWidget(workspaceId, { payload, answerKey, sessionId: opts.sessionId, toolUseId: toolUseIdOf(extra) });
 		return ok(SHOWN(w.id));
@@ -327,7 +329,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 			"workspace_status",
 			"The learning workspace as a readable report: name, goal, target level, phase and what the harness expects next, the references (with the paths to Read), the skill map with levels, focus and the evidence each subskill has toward its next level, widgets waiting for answers or grading, recent attempts and unresolved misconceptions. Read it at the start of a turn and whenever unsure where the course stands.",
 			{},
-			guarded(() => ok(statusText(store, workspaceId, { terminal: opts.terminal }))),
+			guarded(() => ok(statusText(store, workspaceId, { hostTerminal: host, vm: opts.vm }))),
 			{ annotations: { title: "Workspace status", ...READ } },
 		),
 		tool(
@@ -362,7 +364,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 			},
 			guarded((a) => {
 				const m = store.saveSkillMap(workspaceId, a);
-				return ok(`Saved the skill map "${m.topic}" with ${m.subskills.length} subskills: ${m.subskills.map((s) => `${s.id} (level ${s.level})`).join(", ")}. Technical preparation: ${technicalNote(a.technical, opts.terminal !== false)}.`);
+				return ok(`Saved the skill map "${m.topic}" with ${m.subskills.length} subskills: ${m.subskills.map((s) => `${s.id} (level ${s.level})`).join(", ")}. Technical preparation: ${technicalNote(a.technical, host, !!opts.vm)}.`);
 			}),
 			{ annotations: { title: "Save the skill map", ...WRITE } },
 		),
@@ -422,7 +424,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 					.enum(TERMINAL_ENVIRONMENTS)
 					.optional()
 					.describe(
-						"Terminal format only. Where the learner's commands run: host (default), the real shell in your scratch folder on the learner's computer; or vm, a throwaway Alpine Linux VM in the learner's browser that you prepare with `setup` (needs root, can break things safely, has its own users, packages and /etc). Prefer vm for Linux administration, users and permissions, packages, services, /etc, anything destructive or needing root, and Linux tools the learner's computer may lack; host for tasks on files in your scratch folder with the computer's own tools (e.g. git on a repo you prepared).",
+						"Terminal format only. " + (host ? "" : opts.vm ? "The host shell is OFF in this session: always pass environment vm. " : "Terminal exercises are OFF in this session. ") + "Where the learner's commands run: host (default), the real shell in your scratch folder on the learner's computer; or vm, a throwaway Alpine Linux VM in the learner's browser that you prepare with `setup` (needs root, can break things safely, has its own users, packages and /etc). Prefer vm for Linux administration, users and permissions, packages, services, /etc, anything destructive or needing root, and Linux tools the learner's computer may lack; host for tasks on files in your scratch folder with the computer's own tools (e.g. git on a repo you prepared).",
 					),
 				setup: z
 					.string()
@@ -450,8 +452,9 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 					),
 			},
 			guarded((a, extra) => {
-				if (a.format === "terminal" && opts.terminal === false) return fail("Terminal exercises are off in this session (the app runs with --no-run-code). Use a code, text or math exercise instead.");
+				if (a.format === "terminal" && !host && !opts.vm) return fail("Terminal exercises are off in this session. Use a code, text or math exercise instead.");
 				if (a.format !== "terminal" && (a.environment !== undefined || a.setup !== undefined || a.verify !== undefined || a.vm_features !== undefined || a.vm_nodes !== undefined)) return fail("environment, setup, verify, vm_features and vm_nodes are for the terminal format only.");
+				if (a.format === "terminal" && a.environment !== "vm" && !host) return fail("Host terminal exercises are off in this session. Use environment vm (setup, verify, vm_features and vm_nodes), or a code, text or math exercise.");
 				if (a.environment !== "vm" && (a.setup !== undefined || a.verify !== undefined || a.vm_features !== undefined || a.vm_nodes !== undefined)) return fail("setup, verify, vm_features and vm_nodes need environment vm: the host shell runs in your scratch folder, which you prepare with your own tools.");
 				if (a.environment === "vm" && !opts.vm) return fail("VM terminal exercises are not available in this session; use environment host.");
 				const { vm_nodes } = a;
@@ -602,7 +605,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 }
 
 /** An in-process MCP server with the given tools for one workspace. One per query(). */
-export function createLearnServer(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; terminal?: boolean; vm?: boolean; tools: readonly LearnToolName[] }): McpSdkServerConfigWithInstance {
+export function createLearnServer(store: LearnStoreApi, workspaceId: string, opts: { sessionId?: string; hostTerminal?: boolean; vm?: boolean; tools: readonly LearnToolName[] }): McpSdkServerConfigWithInstance {
 	return createSdkMcpServer({
 		name: LEARN_SERVER,
 		version: "1.0.0",

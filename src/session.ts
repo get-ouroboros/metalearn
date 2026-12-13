@@ -45,6 +45,8 @@ export interface SessionDeps {
 	userSettings?: boolean;
 	/** Whether `owner` (undefined in single-user use) may author courses, asked at each query; default: everyone may. */
 	canAuthor?: (owner: string | undefined) => boolean;
+	/** Whether host terminal exercises are on for the owner, asked at each query (default: yes). */
+	hostTerminal?: (owner: string | undefined) => boolean;
 	/** Whether the tutor runs code (default "sandbox"). */
 	code?: CodeMode;
 	/** Whether terminal exercises may run in the learner's browser VM (default false). */
@@ -183,11 +185,12 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 	const listFeedback: TutorBackendOptions["listFeedback"] = feedback && (() => feedback.list());
 	const { env, forceTutor } = deps;
 	// Asked at each query, so the owner's current values apply from the next one.
-	const { permissionPrompts, userSettings, canAuthor, onUsage } = deps;
-	const host: Pick<TutorBackendOptions, "env" | "forced" | "permissionPrompts" | "userSettings" | "canAuthor" | "onApiUsage"> = {
+	const { permissionPrompts, userSettings, canAuthor, hostTerminal, onUsage } = deps;
+	const host: Pick<TutorBackendOptions, "env" | "forced" | "permissionPrompts" | "userSettings" | "canAuthor" | "hostTerminal" | "onApiUsage"> = {
 		...(permissionPrompts !== undefined && { permissionPrompts }),
 		...(userSettings !== undefined && { userSettings }),
 		...(canAuthor && { canAuthor: () => canAuthor(owner) }),
+		...(hostTerminal && { hostTerminal: () => hostTerminal(owner) }),
 		...(env && { env: typeof env === "function" ? () => env(owner) : env }),
 		...(forceTutor && { forced: () => forceTutor(owner) }),
 		...(onUsage && { onApiUsage: (u: ApiUsage) => onUsage(owner, u) }),

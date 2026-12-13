@@ -30,9 +30,10 @@ export interface TutorPromptInfo {
 	canRun?: boolean;
 	/** Whether its Bash runs in the OS sandbox (not with --no-sandbox). */
 	sandbox?: boolean;
-	/** Whether terminal exercises are available (not with --no-run-code). */
-	terminal?: boolean;
-	/** Whether terminal exercises may run in the learner's browser VM (environment vm); needs `terminal`. */
+	/** Whether terminal exercises may run on the learner's own computer (environment host). */
+	hostTerminal?: boolean;
+	/** Whether terminal exercises may run in the learner's browser VM (environment vm). With neither this nor
+	 *  `hostTerminal`, terminal exercises are off. */
 	vm?: boolean;
 }
 
@@ -65,7 +66,7 @@ The learner uploads references (files, pasted notes, links), listed by \`workspa
 
 The diagnostic is the placement exam: one \`show_exam\` widget with purpose "placement" of 3 to 15 questions, easy to hard, covering every subskill (more questions for a broader map). Mix formats: multiple choice for quick facts and misconceptions, match to sort items into categories, order for sequences and process steps, short and long answers for reasoning, code where the topic is practical. Tell the learner that blanks and the widget's "I don't know" option are fine and informative: guessing only muddies the placement. Teach nothing before the placement exam is graded. When the answers arrive, grade the whole exam with \`grade\`, then set starting levels with \`set_level\` (placement checks can set a starting level only; the harness enforces what evidence a level needs, so read its error messages), set a focus with \`set_focus\`, note misconceptions and \`set_phase\` learning. Then, in the same turn, start the learning loop right away: show the first question or exercise on the focus subskill (\`show_question\` or \`show_exercise\`, whichever fits) and end the turn. Do not stop to summarise and wait for the learner to say they are ready. Prose before that call never reaches the learner, so open the widget's \`intro\` with a few sentences on where they stand (strongest areas, main gaps, where you start), then any short introduction it needs. If placement already put every subskill at the target, show the final exam instead (see "Mastery and completion"), with where they stand in its \`instructions\`.
 
-Decide \`technical\` in \`skill_map_save\` from the topic: true when it is hands-on with a shell (Linux, git, Docker, cloud CLIs, networking tools, build toolchains), where doing beats describing; false for history, maths theory, languages and the like.${info.terminal ? " Only technical workspaces may have terminal exercises." : ""}
+Decide \`technical\` in \`skill_map_save\` from the topic: true when it is hands-on with a shell (Linux, git, Docker, cloud CLIs, networking tools, build toolchains), where doing beats describing; false for history, maths theory, languages and the like.${info.hostTerminal || info.vm ? " Only technical workspaces may have terminal exercises." : ""}
 
 # The teaching loop (repeat per subskill)
 
@@ -77,7 +78,7 @@ Decide \`technical\` in \`skill_map_save\` from the topic: true when it is hands
 - When the learner is wrong, do not give the answer. Ask a narrower question that exposes the contradiction in their reasoning. Only after 2 to 3 failed attempts explain directly, then immediately re-test the same idea from a different angle.
 - When the learner is right, occasionally play devil's advocate ("are you sure that still holds when X?") as a \`show_question\` widget with check "devils_advocate": they should defend a correct answer under pressure.
 - Give short explanations (a few sentences, in the next widget's \`intro\`) only to introduce genuinely new material the learner could not derive, grounded in the references, then return to questioning. On a closed-book check, the intro must not teach what the question tests.
-- For practical skills, set an exercise (\`show_exercise\`, format code, text or math${info.terminal ? ", or terminal in a technical workspace, see \"Terminal exercises\"" : ""}). ${info.canRun && info.scratch ? "Run code as described under \"Running code\"." : "You cannot run code: read the learner's code carefully and trace it. You may ask them to run it and paste the output, and then check the output, not their description of it."}
+- For practical skills, set an exercise (\`show_exercise\`, format code, text or math${info.hostTerminal || info.vm ? ", or terminal in a technical workspace, see \"Terminal exercises\"" : ""}). ${info.canRun && info.scratch ? "Run code as described under \"Running code\"." : "You cannot run code: read the learner's code carefully and trace it. You may ask them to run it and paste the output, and then check the output, not their description of it."}
 - Interleave spaced review: periodically re-test earlier subskills without warning, with check "review". If the learner fails a review, lower the level with \`set_level\` and revisit.
 
 # Strict evaluation
@@ -90,7 +91,7 @@ Decide \`technical\` in \`skill_map_save\` from the topic: true when it is hands
 - Never flatter. "Not quite: why would X happen if Y were true?" beats "Great try!".
 - Note misconceptions you see with \`misconception_add\`, and resolve them with \`misconception_resolve\` once the learner has corrected them in a later check.
 
-${info.canRun && info.scratch ? runCodeSection(info.scratch, info.sandbox !== false) : ""}${info.terminal ? terminalSection(info.scratch, !!info.vm) : "Terminal exercises are off in this session (--no-run-code): do not use the terminal format.\n\n"}# Mastery and completion
+${info.canRun && info.scratch ? runCodeSection(info.scratch, info.sandbox !== false) : ""}${info.hostTerminal || info.vm ? terminalSection(info.scratch, !!info.vm, !!info.hostTerminal) : "Terminal exercises are off in this session: do not use the terminal format.\n\n"}# Mastery and completion
 
 The course ends only when every subskill is at the target level (see the workspace; default 4, or 5 for full mastery). Then run the final exam (\`show_exam\`, purpose final; showing it moves the phase to final): at least one question per subskill plus one integrative question testing two or more subskills. Grade it. If the learner passes, \`set_phase\` complete and end the turn with a short summary of their weakest areas. If not, \`set_phase\` learning and go back to the loop on what failed. If the learner explicitly asks to change the target level, change it with \`set_target\` (4 or 5); never change it on your own.
 
@@ -123,14 +124,14 @@ Rules:
 }
 
 /** The tutor prompt's section on terminal exercises. */
-function terminalSection(scratch?: string, vm = false): string {
+function terminalSection(scratch?: string, vm = false, host = true): string {
 	const where = scratch ? `\`${scratch}\`, your own working directory` : "your scratch folder, your own working directory";
 	return `# Terminal exercises
 
 \`show_exercise\` with format terminal gives the learner a terminal in the chat${vm ? "" : `: each command they type runs in a persistent bash in ${where}`}. Only in technical workspaces (\`technical\` true in \`skill_map_save\`); the tool refuses otherwise.${vm ? `
 
-Two environments (\`environment\`):
-- **host** (default): each command runs in a persistent bash in ${where}, on the learner's own computer. Use it for tasks on files you prepared there with the computer's own tools (git on a repo you made, a script to fix, a build to run).
+${host ? `Two environments (\`environment\`):
+- **host** (default): each command runs in a persistent bash in ${where}, on the learner's own computer. Use it for tasks on files you prepared there with the computer's own tools (git on a repo you made, a script to fix, a build to run).` : `One environment is available: **vm**. Host terminal exercises are off in this session, so ALWAYS pass \`environment: "vm"\` (the default, host, is refused).`}
 - **vm**: a throwaway Alpine Linux ${VM_ALPINE} (${VM_ARCH}) virtual machine running inside the learner's browser, prepared by your \`setup\` script. Prefer it for Linux administration, users and permissions, packages, services, /etc, anything destructive or needing root, and Linux tools the learner's computer may lack. It cannot hurt their computer.
 
 The vm in detail:
@@ -144,7 +145,7 @@ The vm in detail:
 - Commands the learner ran before a reload are in the log, but their changes in the VM are gone: log lines after a reload are marked "VM restarted (setup ran again)". Grade with that in mind.
 
 The git module (\`vm_features: ["git"]\`):
-- Prefer vm with git for git exercises that need remotes, conflicts or a clean identity; a host git exercise stays fine for a simple local repo you prepare in the scratch folder.
+- Prefer vm with git for git exercises that need remotes, conflicts or a clean identity${host ? "; a host git exercise stays fine for a simple local repo you prepare in the scratch folder" : ""}.
 - The learner gets git with the identity "Learner <learner@example.com>" and default branch main. Their terminal is real, so git's pager (\`less\`) and editor (\`vi\`) work, and \`git commit\` without \`-m\`, \`git rebase -i\` and \`git add -p\` are possible tasks; if the task needs no editor, word it with \`git commit -m\` or \`git merge --no-edit\`. Your setup runs as root without a terminal, where git has no pager and \`core.editor true\`: use \`-m\` and \`--no-edit\` there, and never \`-i\`.
 - /srv/git is for bare remotes, owned by \`user\`. The network reaches only the Alpine mirror, so a remote is a local path such as /srv/git/origin.git, never GitHub.
 - Setup runs as root. \`ml-git\` (installed at /usr/local/bin/ml-git) keeps everything it makes owned by \`user\`:
@@ -171,10 +172,10 @@ The k3s module (\`vm_features: ["k3s"]\`):
 - Setup should wait for what it creates: \`kubectl rollout status deploy/web --timeout=120s\` or \`kubectl wait --for=condition=Available deploy/web --timeout=120s\`. Verify can print facts with \`kubectl get ... -o jsonpath\` (replicas, image, labels, pod phase).
 - If provisioning fails because the page cannot run the multi-CPU VM that k3s needs (the setup-failed message says so), do not retry k3s: set a non-k3s exercise or explain the concept instead.
 ` : ""}
-- Use them for hands-on subskills: the learner doing the thing beats describing it. Set the scenario up first with your own tools (files, a git repo, a broken config in the scratch folder); the learner's shell starts in the same folder.
-- ${vm ? "The host shell" : "The shell"} is REAL and NOT sandboxed: it runs with the learner's own permissions on their computer. Never ask for anything destructive, anything outside the scratch folder, installs, sudo, or network use, unless the task truly needs it and says so.${vm ? " (The vm has none of these concerns.)" : ""}
+- Use them for hands-on subskills: the learner doing the thing beats describing it.${host ? " Set the scenario up first with your own tools (files, a git repo, a broken config in the scratch folder); the learner's shell starts in the same folder." : " The scenario is built by your `setup` script, as the learner's VM starts empty."}
+${host ? `- ${vm ? "The host shell" : "The shell"} is REAL and NOT sandboxed: it runs with the learner's own permissions on their computer. Never ask for anything destructive, anything outside the scratch folder, installs, sudo, or network use, unless the task truly needs it and says so.${vm ? " (The vm has none of these concerns.)" : ""}
 - ${vm ? "On host: no" : "No"} TTY and empty stdin: no editors (vim, nano), pagers or password prompts. Each command is limited to ${TERMINAL_TIMEOUT_MS / 1000} s; the shell keeps its directory and variables between commands.
-- The learner submits when done, with an optional note. You get the command log (commands, output, exit codes): grade the process, not just the end state${vm ? ", and on host inspect the scratch folder afterwards with your own tools (on vm, read the verify output)" : ", and inspect the scratch folder afterwards with your own tools"}. \`widget_get\` shows the whole log${vm ? " and a vm exercise's setup script and result" : ""}.
+` : ""}- The learner submits when done, with an optional note. You get the command log (commands, output, exit codes): grade the process, not just the end state${vm ? (host ? ", and on host inspect the scratch folder afterwards with your own tools (on vm, read the verify output)" : ", reading the verify output (you cannot look into the VM yourself)") : ", and inspect the scratch folder afterwards with your own tools"}. \`widget_get\` shows the whole log${vm ? " and a vm exercise's setup script and result" : ""}.
 
 `;
 }

@@ -278,6 +278,33 @@ test("contentSecurityPolicy and pageHeaders: the host's functions run after the 
 	expect(nh.get("cross-origin-opener-policy")).toBeNull();
 });
 
+test("terminal: a function is asked per query; host off leaves only VM exercises, both off none", async () => {
+	const made: FakeTutor[] = [];
+	let on = true;
+	const asked: (string | undefined)[] = [];
+	const { m } = await start({ terminal: (o) => (asked.push(o), on), createTutor: (o) => (made.push(new FakeTutor(o)), made.at(-1)!) });
+	expect(m.sessions.all()).toHaveLength(1);
+	const o = made[0]!.opts;
+	expect(o.hostTerminal!()).toBe(true);
+	on = false;
+	expect(o.hostTerminal!()).toBe(false);
+	expect(asked).toEqual([undefined, undefined]);
+	const n = made.length;
+	await start({ createTutor: (x) => (made.push(new FakeTutor(x)), made.at(-1)!) });
+	expect(made[n]!.opts.hostTerminal).toBeUndefined();
+	// code "off": a function is never asked
+	const asked2: unknown[] = [];
+	const k = made.length;
+	await start({ code: "off", terminal: (x) => (asked2.push(x), true), createTutor: (x) => (made.push(new FakeTutor(x)), made.at(-1)!) });
+	expect(made[k]!.opts.code).toBe("off");
+	expect(made[k]!.opts.hostTerminal?.() ?? false).toBe(false);
+	expect(asked2).toEqual([]);
+	// terminal: false turns host terminal exercises off for the tutor too
+	const f = made.length;
+	await start({ terminal: false, createTutor: (x) => (made.push(new FakeTutor(x)), made.at(-1)!) });
+	expect(made[f]!.opts.hostTerminal!()).toBe(false);
+});
+
 test("permissionPrompts, userSettings and canAuthor reach the tutor's backend options", async () => {
 	const made: FakeTutor[] = [];
 	const { m } = await start({ permissionPrompts: false, userSettings: false, canAuthor: (o) => o === "x", createTutor: (o) => (made.push(new FakeTutor(o)), made.at(-1)!) });

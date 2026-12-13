@@ -15,7 +15,7 @@ afterEach(() => {
 	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function setup(terminal?: TerminalRunner, vm?: boolean) {
+function setup(terminal?: TerminalRunner, vm?: boolean, hostTerminal?: (principal: string | undefined) => boolean) {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-page-")));
 	dirs.push(base);
 	const store = new LearnStore(join(base, "home"));
@@ -35,6 +35,7 @@ function setup(terminal?: TerminalRunner, vm?: boolean) {
 		openWorkspace: (id) => (opened.push(id), { sessionId: `session-${id}` }),
 		onError: (e) => errors.push(e),
 		terminal,
+		hostTerminal,
 		vm,
 	});
 	const replies: unknown[] = [];
@@ -366,6 +367,27 @@ function terminalSetup() {
 	};
 	return { ...t, exercise, waitReply };
 }
+
+test("run: hostTerminal is asked at every call and refuses while off", async () => {
+	let on = true;
+	const asked: (string | undefined)[] = [];
+	const runner = createTerminalRunner();
+	runners.push(runner);
+	const t = setup(runner, undefined, (p) => (asked.push(p), on));
+	showQuestion(t.store, t.ws.id);
+	t.store.saveSkillMap(t.ws.id, { topic: "t", technical: true, subskills: [{ id: "a", name: "A", description: "d" }, { id: "b", name: "B", description: "d" }] });
+	const w = t.store.showWidget(t.ws.id, { payload: { kind: "exercise", check: "probe", title: "Shell", task: "Do it", format: "terminal", subskillIds: ["a"] } });
+	const msg = { type: "learn.run", workspaceId: t.ws.id, widgetId: w.id, command: "true" };
+	on = false;
+	const error = refused(t.send, msg);
+	expect(error).toContain("Host terminal exercises are off here");
+	expect(error).not.toContain("--no-run-code");
+	on = true;
+	expect(t.send(msg)).toBe(true);
+	expect(asked).toHaveLength(2);
+	for (let i = 0; i < 200 && !t.replies.length; i++) await Bun.sleep(25);
+	expect((t.replies.shift() as { type: string }).type).toBe("learn.ran");
+});
 
 test("run: runs the command in scratch, logs it, and replies with the entry", async () => {
 	const { send, ws, store, exercise, waitReply } = terminalSetup();

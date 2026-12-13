@@ -52,6 +52,9 @@ export interface LearnPageOptions {
 	onError?: (e: Error) => void;
 	/** The learner's shells for terminal exercises; undefined turns them off (--no-run-code). */
 	terminal?: TerminalRunner;
+	/** Whether `principal` (undefined in single-user use) may run host terminal exercises, asked at every `learn.run`;
+	 *  default: yes (when `terminal` is given). */
+	hostTerminal?: (principal: string | undefined) => boolean;
 	/** Accepts the commands, setup and verify results of "vm" terminal exercises, whose VM runs in the learner's browser
 	 *  (`learn.log`, `learn.vmSetup`), and serves the VM's image and package mirror under /ext/learn/ (the host also
 	 *  needs `vmPageCsp` as startServer's contentSecurityPolicy). Default false. */
@@ -429,6 +432,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					const widgetId = whole(msg, "widgetId", "widget id");
 					const command = text(msg, "command", { max: MAX_COMMAND_CHARS, required: true })!;
 					if (!terminal) throw new Error("Terminal exercises are off in this session (--no-run-code).");
+					if (opts.hostTerminal && !opts.hostTerminal(ctx.principal)) throw new Error("Host terminal exercises are off here.");
 					const widget = store.widget(id, widgetId);
 					if (!widget) throw new Error(`There is no widget #${widgetId} in this workspace.`);
 					if (!isTerminalExercise(widget.payload)) throw new Error(`Widget #${widgetId} is not a terminal exercise.`);

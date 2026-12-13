@@ -431,16 +431,28 @@ test("terminal exercises: technical gate, off switch, status line and the log in
 	r = await s.call("skill_map_save", { topic: "LA", technical: true, subskills: subs });
 	expect(r.text).toContain("terminal exercises are allowed");
 	expect((await s.call("workspace_status")).text).toContain("Technical preparation: yes, terminal exercises are allowed\n");
-	// With --no-run-code the tools say terminal exercises are off, not allowed.
-	const offTools = learnTools(s.store, s.id, { terminal: false });
+	// With host terminals off (and no VM) the tools say terminal exercises are off, not allowed.
+	const offTools = learnTools(s.store, s.id, { hostTerminal: false });
 	const offStatus = await offTools.find((t) => t.name === "workspace_status")?.handler({} as never, {});
-	expect(JSON.stringify(offStatus?.content)).toContain("Technical preparation: yes, but terminal exercises are off in this session (--no-run-code)");
+	expect(JSON.stringify(offStatus?.content)).toContain("Technical preparation: yes, but terminal exercises are off in this session");
 	const offSave = await offTools.find((t) => t.name === "skill_map_save")?.handler({ topic: "LA", technical: true, subskills: subs } as never, {});
 	expect(JSON.stringify(offSave?.content)).toContain("terminal exercises are off in this session");
-	const off = learnTools(s.store, s.id, { terminal: false }).find((t) => t.name === "show_exercise");
+	const off = offTools.find((t) => t.name === "show_exercise");
 	const refused = await off?.handler(ex as never, {});
 	expect(refused?.isError).toBe(true);
-	expect(JSON.stringify(refused?.content)).toContain("--no-run-code");
+	expect(JSON.stringify(refused?.content)).toContain("Terminal exercises are off in this session");
+	// Host off, VM on: the status says VM only, host (the default) is refused with a pointer to vm, and vm works.
+	const vmTools = learnTools(s.store, s.id, { hostTerminal: false, vm: true });
+	const vmStatus = await vmTools.find((t) => t.name === "workspace_status")?.handler({} as never, {});
+	expect(JSON.stringify(vmStatus?.content)).toContain("Technical preparation: yes, terminal exercises are allowed in the VM only");
+	const vmShow = vmTools.find((t) => t.name === "show_exercise");
+	for (const environment of [undefined, "host"]) {
+		const r2 = await vmShow?.handler({ ...ex, ...(environment && { environment }) } as never, {});
+		expect(r2?.isError).toBe(true);
+		expect(JSON.stringify(r2?.content)).toContain("Use environment vm");
+	}
+	const viaVm = await vmShow?.handler({ ...ex, environment: "vm", setup: "true" } as never, {});
+	expect(viaVm?.isError).toBeFalsy();
 	r = await s.call("show_exercise", ex);
 	expect(r.isError).toBe(false);
 	const wid = s.store.listWidgets(s.id).at(-1)?.id ?? 0;

@@ -75,6 +75,9 @@ export interface TutorBackendConfig {
 	/** Whether the session's owner may author courses, read at each query; default: yes. When it returns false the lobby
 	 *  chat gets no plan tools and no draft reading (lobbyLearnerPrompt). */
 	canAuthor?: () => boolean;
+	/** Whether terminal exercises may run on the learner's own computer (environment host), read at each query; default:
+	 *  yes unless `code` is "off". With it off the tutor sets only VM exercises (when `vm` is on), or none. */
+	hostTerminal?: () => boolean;
 }
 
 /** What the agent is told when a tool call is denied because permission prompts are off. */
@@ -131,8 +134,8 @@ export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnl
  *  is a coding agent's read-only investigation prompt, and readOnly already leaves setResearch off, so the page never
  *  offers /research. */
 export function tutorBackendOptions(opts: TutorBackendOptions): ClaudeBackendOptions {
-	const { store, sessionId, workspaceId, code, vm, owner, env, forced, permissionPrompts, userSettings, canAuthor, outstandingQuestions: _questions, suggestSessions: _suggest, research: _research, ...upstream } = opts;
-	const config: TutorBackendConfig = { store, sessionId, workspaceId, code, vm, owner, userSettings, canAuthor };
+	const { store, sessionId, workspaceId, code, vm, owner, env, forced, permissionPrompts, userSettings, canAuthor, hostTerminal, outstandingQuestions: _questions, suggestSessions: _suggest, research: _research, ...upstream } = opts;
+	const config: TutorBackendConfig = { store, sessionId, workspaceId, code, vm, owner, userSettings, canAuthor, hostTerminal };
 	const prompts = permissionPrompts !== false;
 	return {
 		...upstream,
@@ -374,13 +377,15 @@ export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean):
 	}
 	const tools = side ? SIDE_TOOLS : TUTOR_TOOLS;
 	// One server per query: an MCP server instance serves a single connection at a time.
-	options.mcpServers = { ...up.mcpServers, [LEARN_SERVER]: createLearnServer(o.store, workspace.id, { sessionId: o.sessionId, tools, terminal: code !== "off", vm: code !== "off" && !!o.vm }) };
+	const hostTerminal = code !== "off" && (o.hostTerminal?.() ?? true);
+	const vm = code !== "off" && !!o.vm;
+	options.mcpServers = { ...up.mcpServers, [LEARN_SERVER]: createLearnServer(o.store, workspace.id, { sessionId: o.sessionId, tools, hostTerminal, vm }) };
 	options.tools = side ? [...SIDE_BUILTIN_TOOLS] : [...TUTOR_BUILTIN_TOOLS, ...(code === "off" ? [] : RUN_BUILTIN_TOOLS)];
 	// SDK servers' tools need an allow rule (their own permission policy is ignored) or they would prompt. As flag
 	// settings rather than allowedTools, which makes the SDK warn on every query that canUseTool is bypassed. No
 	// WebFetch(domain:) rules: the Bash sandbox merges those into its network allowlist (see linkFetchAllowed).
 	options.settings = { ...iso.settings, permissions: { allow: [...tools.map(learnTool), readRule(dir)] } };
 	if (side) options.systemPrompt = { type: "preset", preset: "claude_code", append: SIDE_APPEND, snapshot: false };
-	else options.systemPrompt = { type: "preset", preset: "claude_code", append: withFeedback(tutorPrompt({ name: workspace.name, dir, scratch, canRun: code !== "off", sandbox: code === "sandbox", terminal: code !== "off", vm: code !== "off" && !!o.vm })) };
+	else options.systemPrompt = { type: "preset", preset: "claude_code", append: withFeedback(tutorPrompt({ name: workspace.name, dir, scratch, canRun: code !== "off", sandbox: code === "sandbox", hostTerminal, vm })) };
 	return options;
 }

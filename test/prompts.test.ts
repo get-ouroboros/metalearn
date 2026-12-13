@@ -197,12 +197,12 @@ test("a terminal submission carries the command log and the learner's note", () 
 test("the tutor prompt decides technical and covers terminal exercises, or says they are off", () => {
 	expect(tutorPrompt()).toContain("decide `technical`");
 	expect(PLACEMENT_REQUEST).toContain("`technical`");
-	const on = tutorPrompt({ name: "W", dir: "/w", scratch: "/w/scratch", canRun: true, terminal: true });
+	const on = tutorPrompt({ name: "W", dir: "/w", scratch: "/w/scratch", canRun: true, hostTerminal: true });
 	expect(on).toContain("# Terminal exercises");
 	expect(on).toContain("REAL and NOT sandboxed");
 	expect(on).toContain("30 s");
 	expect(on).toContain("No TTY");
-	const off = tutorPrompt({ name: "W", canRun: false, terminal: false });
+	const off = tutorPrompt({ name: "W", canRun: false, hostTerminal: false });
 	expect(off).not.toContain("# Terminal exercises");
 	expect(off).toContain("Terminal exercises are off in this session");
 });
@@ -222,7 +222,7 @@ test("the planned placement request keeps the harness prefix and the skill map",
 const vmEx: ExercisePayload = { ...term, environment: "vm", setup: "adduser -D bob", verify: "id bob" };
 
 test("the tutor prompt covers the VM only when it is on", () => {
-	const info = { name: "W", dir: "/w", scratch: "/w/scratch", canRun: true, terminal: true };
+	const info = { name: "W", dir: "/w", scratch: "/w/scratch", canRun: true, hostTerminal: true };
 	const off = tutorPrompt(info);
 	for (const w of ["`environment`", "Alpine", "`setup`", "`verify`", "apk"]) expect(off).not.toContain(w);
 	const on = tutorPrompt({ ...info, vm: true });
@@ -238,8 +238,17 @@ test("the tutor prompt covers the VM only when it is on", () => {
 	for (const w of ['vm_features: ["k3s"]', "ErrImagePull", "NOT enforced", "hostPort", "LoadBalancer", "Ingress", "StorageClass", "kubectl rollout status", "kubectl wait --for=condition=Available", "jsonpath", "multi-CPU", "a few minutes", "busybox:1.37", ...VM_REGISTRY_IMAGES]) expect(on).toContain(w);
 	for (const w of ["vm_nodes", "ML_NODE", "ML_NODES", "10.88.0.0/24", "10.88.0.11", "== node control (exit 0) ==", 'case "$ML_NODE" in', "[control] $ ssh worker hostname", "cordon/drain", "several minutes", "browser memory"]) expect(on).toContain(w);
 	expect(on).not.toContain("the only feature");
-	// vm without terminal exercises says nothing about either
-	expect(tutorPrompt({ ...info, terminal: false, vm: true })).not.toContain("Alpine");
+});
+
+test("the tutor prompt with the host shell off: only VM exercises, or none", () => {
+	const info = { name: "W", dir: "/w", scratch: "/w/scratch", canRun: true };
+	const vmOnly = tutorPrompt({ ...info, hostTerminal: false, vm: true });
+	for (const w of ["# Terminal exercises", "**vm**", "Alpine Linux", "Host terminal exercises are off in this session", 'environment: "vm"']) expect(vmOnly).toContain(w);
+	for (const w of ["**host**", "REAL and NOT sandboxed", "No TTY", "Two environments", "host git exercise"]) expect(vmOnly).not.toContain(w);
+	const none = tutorPrompt({ ...info, hostTerminal: false, vm: false });
+	expect(none).not.toContain("# Terminal exercises");
+	expect(none).toContain("Terminal exercises are off in this session: do not use the terminal format");
+	expect(none).not.toContain("--no-run-code");
 });
 
 test("a vm submission carries the verify result, and log lines mark a restarted VM", () => {

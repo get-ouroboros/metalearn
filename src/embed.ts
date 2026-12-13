@@ -83,8 +83,12 @@ export interface MetalearnOptions {
 	/** Adjusts the page's response headers, after metalearn's own (the VM's cross-origin isolation, when it is on): given
 	 *  the headers so far, returns the ones to send. Default: metalearn's. */
 	pageHeaders?: ServerOptions["pageHeaders"];
-	/** The learner's shells for terminal exercises. Default: code !== "off". */
-	terminal?: boolean;
+	/** Whether host terminal exercises are on: the tutor's `environment: "host"` exercises, the learner's unsandboxed bash
+	 *  in its scratch folder (`learn.run`). A function is asked with the owner at every query and every `learn.run`, so a
+	 *  change applies from the next one; the tutor's prompt, `workspace_status`, `skill_map_save` and `show_exercise`
+	 *  follow it, so while it is off the tutor sets only VM exercises (see `vm`), or none. Default: `code !== "off"`.
+	 *  Always off with `code: "off"` (a function is not asked). */
+	terminal?: boolean | ((owner: string | undefined) => boolean);
 	/** Lets the tutor set terminal exercises that run in an Alpine Linux VM in the learner's browser (`environment: "vm"`).
 	 *  The server then serves the VM's image and package mirror under /ext/learn/ and its page policy allows WebAssembly
 	 *  and blob: workers. Default: true; always off with `code: "off"` (the tutor can't set terminal exercises then). */
@@ -158,7 +162,11 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 	const store = new LearnStore(home);
 	const stores = new SessionStores((e) => warn(`could not save the session: ${e.message}`));
 	const vm = code !== "off" && (options.vm ?? true);
-	const terminal = (options.terminal ?? code !== "off") ? createTerminalRunner() : undefined;
+	// The runner exists whenever host terminals could be on; a function decides per owner (and per call) whether they are,
+	// and false (or code "off") tells the tutor they are off.
+	const hostTerminalOption = code === "off" ? false : (options.terminal ?? true);
+	const terminal = hostTerminalOption !== false ? createTerminalRunner() : undefined;
+	const hostTerminal = typeof hostTerminalOption === "function" ? hostTerminalOption : hostTerminalOption ? undefined : () => false;
 	const authenticate = options.authenticate;
 	const settings = new SettingsStore(paths.settings);
 	const wakeLock = new WakeLock(settings.get());
@@ -196,6 +204,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			permissionPrompts: options.permissionPrompts,
 			userSettings: options.userSettings,
 			canAuthor: options.canAuthor,
+			...(hostTerminal && { hostTerminal }),
 			code,
 			vm,
 			sessionsDir: paths.sessionsDir,
@@ -221,7 +230,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			else manager.create(undefined, principal);
 		};
 		if (!authenticate) openFirst();
-		const page = learnPage(store, { sessions: manager, terminal, vm, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), multiUser: !!authenticate, canAuthor: options.canAuthor, onError: (e) => warn(e.message) });
+		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), multiUser: !!authenticate, canAuthor: options.canAuthor, onError: (e) => warn(e.message) });
 		const s = (server = startServer({
 			sessions: manager,
 			port: options.port ?? 0,
