@@ -5,10 +5,11 @@
 // 'unsafe-inline'), and it works under the cross-origin isolation the VM needs.
 //
 // A VmTerminal outlives the card that shows it (the page re-renders cards): `element` is moved into whichever card
-// is current, and the shell and the scrollback stay.
+// is current, and the shell and the scrollback stay. A multi-node exercise has one VmTerminal per node, all alive at once: a
+// terminal that is not on screen keeps its shell running (its element is only detached).
 
 import { createTerminalView } from "@get-ouroboros/ouroboros-terminal/web/view";
-import type { Vm, VmCommandResult, VmShell } from "./vm.ts";
+import type { VmCommandResult, VmNode, VmShell } from "./vm.ts";
 
 export interface VmTerminalHooks {
 	/** A command finished: log it for the tutor. */
@@ -32,7 +33,8 @@ export interface VmTerminal {
 
 const dim = (text: string) => `\r\n\x1b[2m${text}\x1b[0m\r\n`;
 
-export async function openVmTerminal(vm: Vm, hooks: VmTerminalHooks): Promise<VmTerminal> {
+/** A terminal on a VM, or on one node of a cluster (`vm.nodes[i]`). */
+export async function openVmTerminal(vm: Pick<VmNode, "openShell">, hooks: VmTerminalHooks): Promise<VmTerminal> {
 	let shell: VmShell | undefined;
 	let exited = true;
 	let disposed = false;

@@ -22,7 +22,7 @@ import { onConnection, setToolRenderer, type ToolCallInfo } from "@get-ouroboros
 import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
 import { panes } from "@get-ouroboros/ouroboros-web/src/panes.ts";
 import { storageKey } from "@get-ouroboros/ouroboros-web/src/store.ts";
-import { type Answers, DONT_KNOW, isClosedBook, MAX_TERMINAL_OUTPUT, openClosedBook, SUGGESTION_FORMATS, TERMINAL_TIMEOUT_MS, terminalEnvironment, VM_SCRIPT_TIMEOUT_MS, type ExamPurpose, type ExercisePayload, type Grade, type QuestionSpec, type TerminalEntry, type VmScriptResult, type Widget, type WidgetKind } from "../src/types.ts";
+import { type Answers, DONT_KNOW, isClosedBook, MAX_TERMINAL_OUTPUT, openClosedBook, SUGGESTION_FORMATS, TERMINAL_TIMEOUT_MS, terminalEnvironment, VM_SCRIPT_TIMEOUT_MS, vmNodeAddress, type ExamPurpose, type ExercisePayload, type Grade, type QuestionSpec, type TerminalEntry, type VmScriptResult, type Widget, type WidgetKind } from "../src/types.ts";
 import {
 	answerKey,
 	answerProgress,
@@ -660,7 +660,7 @@ const terminals = new Map<string, TermState>();
 /** Where a widget's VM is: booting (`status` is what the panel says; `vm` once it runs and the setup is under way),
  *  failed to boot (`error`, in plain language), up but the tutor's setup failed (the exercise can't be done; the tutor
  *  has been told), or ready for commands. */
-type VmState = { kind: "booting"; status: string; vm?: Vm } | { kind: "failed"; error: string } | { kind: "setup-failed"; vm: Vm } | { kind: "ready"; vm: Vm; term: VmTerminal };
+type VmState = { kind: "booting"; status: string; vm?: Vm } | { kind: "failed"; error: string } | { kind: "setup-failed"; vm: Vm } | { kind: "ready"; vm: Vm; terms: VmTerminal[] };
 
 interface VmSession {
 	state: VmState;
@@ -668,6 +668,8 @@ interface VmSession {
 	restarted: boolean;
 	/** The next logged command carries `vmRestarted`. */
 	markRestart: boolean;
+	/** A multi-node exercise: the tab (node index) the learner has open, kept across re-renders of the card. */
+	selected: number;
 	/** Entries are logged one after the other, in the order the commands finished. */
 	logged: Promise<void>;
 	/** Settles when booting and setup are over (never rejects). */
@@ -690,7 +692,7 @@ function vmSession(w: Widget, st: TermState): VmSession {
 	const existing = vmSessions.get(key);
 	if (existing) return existing;
 	const restarted = st.log.length > 0 || !!w.setupResult;
-	const session: VmSession = { state: { kind: "booting", status: "Starting the Linux VM…" }, restarted, markRestart: restarted, logged: Promise.resolve(), ready: Promise.resolve(), closed: false };
+	const session: VmSession = { state: { kind: "booting", status: "Starting the Linux VM…" }, restarted, markRestart: restarted, selected: 0, logged: Promise.resolve(), ready: Promise.resolve(), closed: false };
 	vmSessions.set(key, session);
 	session.ready = bootVmSession(w, st, session);
 	return session;
@@ -702,6 +704,7 @@ async function bootVmSession(w: Widget, st: TermState, v: VmSession): Promise<vo
 		const { bootVm } = await import("./vm.ts");
 		const vm = await bootVm({
 			features: vmPayload(w)?.vmFeatures,
+			nodes: vmPayload(w)?.vmNodes,
 			onProgress: (text) => {
 				if (v.state.kind === "booting") v.state.status = text;
 				repaint();
@@ -736,16 +739,28 @@ async function bootVmSession(w: Widget, st: TermState, v: VmSession): Promise<vo
 		} else {
 			// The xterm terminal is part of the VM chunk too.
 			const { openVmTerminal } = await import("./vm-term.ts");
-			const term = await openVmTerminal(vm, {
-				onEntry: (e) => logVmEntry(w, st, v, e),
-				onExit: () => repaint(),
-			});
+			// One terminal per node, all kept alive: a tab that isn't shown keeps its shell running.
+			const opened = await Promise.allSettled(
+				vm.nodes.map((node) =>
+					openVmTerminal(node, {
+						onEntry: (e) => logVmEntry(w, st, v, e, vm.nodes.length > 1 ? node.name : undefined),
+						onExit: () => repaint(),
+					}),
+				),
+			);
+			const terms = opened.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+			const failed = opened.find((r): r is PromiseRejectedResult => r.status === "rejected");
+			if (failed) {
+				// One node's terminal failed: the others must not stay open behind the error.
+				for (const term of terms) term.dispose();
+				throw failed.reason;
+			}
 			if (v.closed) {
-				term.dispose();
+				for (const term of terms) term.dispose();
 				return;
 			}
-			term.element.classList.add(s.termScreen);
-			v.state = { kind: "ready", vm, term };
+			for (const term of terms) term.element.classList.add(s.termScreen);
+			v.state = { kind: "ready", vm, terms };
 		}
 	} catch (e) {
 		vmOf(v)?.close();
@@ -759,17 +774,17 @@ function closeVm(key: string) {
 	if (!v) return;
 	vmSessions.delete(key);
 	v.closed = true;
-	if (v.state.kind === "ready") v.state.term.dispose();
+	if (v.state.kind === "ready") for (const term of v.state.terms) term.dispose();
 	vmOf(v)?.close();
 }
 
-/** Logs a command the learner ran in the VM's terminal for the tutor, and adds it to the card's log. */
-function logVmEntry(w: Widget, st: TermState, v: VmSession, entry: VmCommandResult) {
+/** Logs a command the learner ran in the VM's terminal (on `node`, in a multi-node exercise) for the tutor, and adds it to the card's log. */
+function logVmEntry(w: Widget, st: TermState, v: VmSession, entry: VmCommandResult, node?: string) {
 	v.logged = v.logged.then(async () => {
 		const vmRestarted = v.markRestart;
 		v.markRestart = false;
 		try {
-			const r = await ask<{ type: "learn.ran"; widgetId: number; entry: TerminalEntry }>({ type: "learn.log", workspaceId: w.workspaceId, widgetId: w.id, entry: { ...entry, ...(vmRestarted ? { vmRestarted: true } : {}) } });
+			const r = await ask<{ type: "learn.ran"; widgetId: number; entry: TerminalEntry }>({ type: "learn.log", workspaceId: w.workspaceId, widgetId: w.id, entry: { ...entry, ...(node ? { node } : {}), ...(vmRestarted ? { vmRestarted: true } : {}) } });
 			st.log = mergeEntries(st.log, [r.entry]);
 			st.error = "";
 		} catch (e) {
@@ -819,15 +834,19 @@ const lastCwd = (log: readonly TerminalEntry[]) => log[log.length - 1]?.cwd ?? "
 /** The directory command `e` ran in: the previous command's, or "." (the start) for the first one and after a VM restart
  *  (a fresh VM's shell starts in the home folder, whatever the old one's last directory was). */
 const cwdBefore = (log: readonly TerminalEntry[], e: TerminalEntry) => {
-	const previous = log.find((x) => x.seq === e.seq - 1);
-	return e.vmRestarted || previous?.shellExited ? "." : (previous?.cwd ?? ".");
+	// In a multi-node exercise each node's terminal has its own directory: the previous command is the node's own.
+	let previous: TerminalEntry | undefined;
+	for (const x of log) if (x.node === e.node && x.seq < e.seq && (!previous || x.seq > previous.seq)) previous = x;
+	// A VM restart (a reload) starts every node afresh, though only the first command after it is marked.
+	if (e.vmRestarted || previous?.shellExited || (previous && log.some((x) => x.vmRestarted && x.seq > previous.seq && x.seq < e.seq))) return ".";
+	return previous?.cwd ?? ".";
 };
 
 /** One command and what it printed, as a terminal shows it; `before` is the directory it ran in. */
 function termEntryView(e: TerminalEntry, before: string, home?: string): HTMLElement {
 	const box = el("div", s.termEntry);
 	const cmd = box.appendChild(el("div", s.termCmd));
-	cmd.append(el("span", s.termPrompt, `${cwdLabel(before, home)} $`), el("span", s.termText, e.command));
+	cmd.append(el("span", s.termPrompt, `${e.node ? `${e.node}:` : ""}${cwdLabel(before, home)} $`), el("span", s.termText, e.command));
 	const output = stripAnsi(e.output).replace(/\n+$/, "");
 	if (output) box.append(el("pre", s.termOut, output));
 	for (const status of entryStatus(e)) {
@@ -884,61 +903,134 @@ function paintVm(note: HTMLElement, v: VmSession) {
 }
 
 /** The VM's terminal for an open vm exercise: the xterm terminal on the VM's shell, with the notices and the restart
- *  button around it. The terminal itself is kept in the VM session; this only places it. Entries reach the tutor as the
+ *  button around it. A multi-node exercise has a tab per node, each with a terminal of its own that stays alive when another
+ *  tab is shown. The terminals themselves are kept in the VM session; this only places them. Entries reach the tutor as the
  *  commands finish (logVmEntry), and appear in `st.log` when the server has them. */
 function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () => void): HTMLElement {
 	const root = el("div", s.termWrap);
 	const v = vmSession(w, st);
+	const names = vmPayload(w)?.vmNodes ?? [];
+	const multi = names.length > 1;
 	const notice = root.appendChild(
 		el(
 			"p",
 			s.note,
-			"This is a real terminal on an Alpine Linux VM in your browser: you are the user “user” (sudo works) in its home folder, and editors, pagers and full-screen programs such as vi, less and top work. Nothing in it touches your computer's files, and it can install packages with apk but reaches nothing else on the internet. Each command you run is logged for your tutor. Click the terminal to type in it; Shift+Tab leaves it.",
+			multi
+				? `Each tab is a real terminal on one of ${names.length} Alpine Linux VMs (${names.join(", ")}) in your browser, on a private network where they reach each other by name. In each you are the user “user” (sudo works) in its home folder, and editors, pagers and full-screen programs such as vi, less and top work. Nothing in them touches your computer's files, and they can install packages with apk but reach nothing else on the internet. Each command you run is logged for your tutor, with the node it ran on. Click a terminal to type in it; Shift+Tab leaves it.`
+				: "This is a real terminal on an Alpine Linux VM in your browser: you are the user “user” (sudo works) in its home folder, and editors, pagers and full-screen programs such as vi, less and top work. Nothing in it touches your computer's files, and it can install packages with apk but reaches nothing else on the internet. Each command you run is logged for your tutor. Click the terminal to type in it; Shift+Tab leaves it.",
 		),
 	);
 	notice.style.marginTop = "14px";
 	const vmNote = root.appendChild(el("p", s.note));
 	vmNote.setAttribute("role", "status");
 	vmNote.hidden = true;
+	const idBase = `vm-${widgetKey(w).replace(/\W/g, "-")}`;
+	const tabs = multi ? root.appendChild(el("div", s.vmTabs)) : undefined;
+	if (tabs) {
+		tabs.setAttribute("role", "tablist");
+		tabs.setAttribute("aria-label", "Nodes");
+	}
+	const tabButtons: HTMLButtonElement[] = [];
+	const tabPanels: HTMLElement[] = [];
 	const panel = root.appendChild(el("div", `${s.term} ${s.termVm}`));
 	const hint = el("div", `${s.termHint} ${s.termScreen}`, "The terminal opens when the VM is ready.");
 	const exited = root.appendChild(el("div", s.termExited));
 	exited.hidden = true;
-	exited.append(el("span", null, "The shell exited."));
+	const exitedText = exited.appendChild(el("span", null, "The shell exited."));
 	const restart = exited.appendChild(el("button", s.reset, "Start a new shell"));
 	restart.type = "button";
-	/** A restart is under way: the button stays disabled until it settles. */
-	let restarting = false;
+	/** Terminals whose restart is under way: their button stays disabled until it settles. */
+	const restarting = new Set<VmTerminal>();
 	const error = root.appendChild(el("p", s.termError));
 	error.setAttribute("role", "alert");
 
+	/** Shows tab `i`. `focus`: from the keyboard, so the tab keeps the focus (the terminal does not take it). */
+	const select = (i: number, focus = false) => {
+		v.selected = i;
+		paint();
+		if (focus) tabButtons[i]?.focus();
+		else if (v.state.kind === "ready") v.state.terms[i]?.focus();
+	};
+	if (tabs) {
+		names.forEach((name, i) => {
+			const b = tabs.appendChild(el("button", s.vmTab));
+			b.type = "button";
+			b.id = `${idBase}-tab-${i}`;
+			b.setAttribute("role", "tab");
+			b.setAttribute("aria-controls", `${idBase}-panel-${i}`);
+			b.append(el("span", null, name), el("span", s.vmTabAddr, vmNodeAddress(i)));
+			b.addEventListener("click", () => select(i));
+			b.addEventListener("keydown", (e) => {
+				const last = names.length - 1;
+				const next = e.key === "ArrowRight" ? (i + 1) % names.length : e.key === "ArrowLeft" ? (i + last) % names.length : e.key === "Home" ? 0 : e.key === "End" ? last : undefined;
+				if (next === undefined) return;
+				e.preventDefault();
+				select(next, true);
+			});
+			tabButtons.push(b);
+			const p = el("div", s.vmTabPanel);
+			p.id = `${idBase}-panel-${i}`;
+			p.setAttribute("role", "tabpanel");
+			p.setAttribute("aria-labelledby", b.id);
+			tabPanels.push(p);
+		});
+	}
+
 	const paint = () => {
 		paintVm(vmNote, v);
-		const term = v.state.kind === "ready" ? v.state.term : undefined;
-		if (term) {
-			if (term.element.parentElement !== panel) panel.replaceChildren(term.element);
-			term.fit();
-		} else if (hint.parentElement !== panel) {
-			panel.replaceChildren(hint);
+		const terms = v.state.kind === "ready" ? v.state.terms : undefined;
+		const selected = Math.min(v.selected, Math.max(0, names.length - 1));
+		if (multi) {
+			tabButtons.forEach((b, i) => {
+				b.setAttribute("aria-selected", String(i === selected));
+				b.tabIndex = i === selected ? 0 : -1;
+				b.dataset.exited = String(!!terms?.[i]?.exited);
+			});
+			if (terms) {
+				tabPanels.forEach((p, i) => {
+					p.hidden = i !== selected;
+					const term = terms[i];
+					if (term && term.element.parentElement !== p) p.replaceChildren(term.element);
+				});
+				if (panel.firstChild !== tabPanels[0]) panel.replaceChildren(...tabPanels);
+				// Fit the terminal that is shown, now that its panel has a size.
+				terms[selected]?.fit();
+			} else if (hint.parentElement !== panel) {
+				panel.replaceChildren(hint);
+			}
+		} else {
+			const term = terms?.[0];
+			if (term) {
+				if (term.element.parentElement !== panel) panel.replaceChildren(term.element);
+				term.fit();
+			} else if (hint.parentElement !== panel) {
+				panel.replaceChildren(hint);
+			}
 		}
-		exited.hidden = !term?.exited;
-		restart.disabled = !learn.online || restarting;
+		const shown = terms?.[multi ? selected : 0];
+		exited.hidden = !shown?.exited;
+		exitedText.textContent = multi ? `The shell on ${names[selected]} exited.` : "The shell exited.";
+		restart.disabled = !learn.online || (shown ? restarting.has(shown) : false);
 		error.textContent = st.error;
 		onChange();
 	};
 	st.paint = paint;
 	restart.addEventListener("click", () => {
-		if (v.state.kind !== "ready" || restarting) return;
-		const term = v.state.term;
-		restarting = true;
+		if (v.state.kind !== "ready") return;
+		const term = v.state.terms[multi ? v.selected : 0];
+		if (!term || restarting.has(term)) return;
+		restarting.add(term);
 		paint();
 		void term.restart().then(
-			() => term.focus(),
+			() => {
+				// Only if its tab is still the one shown: the learner may have switched meanwhile.
+				if (v.state.kind === "ready" && v.state.terms[multi ? v.selected : 0] === term) term.focus();
+			},
 			(e: unknown) => {
 				st.error = `The shell could not be restarted: ${e instanceof Error ? e.message : String(e)}`;
 			},
 		).finally(() => {
-			restarting = false;
+			restarting.delete(term);
 			paint();
 		});
 	});

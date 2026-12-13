@@ -12,35 +12,54 @@
 // to the mirror through fetchRoutes, so /etc/apk/repositories is rewritten to http:// at boot. fetchRoutes forwards only
 // Range and If-* headers of a request, so the server's proxy must supply the manifest `Accept` itself.
 //
+// A multi-node exercise (BootOptions.nodes) boots one such VM per node and joins them to the lab network (web/vm-net.ts): a
+// layer-3 switch in the page, reached by each guest over its vsock device (a kernel worker can't take a NetTunnel), on which
+// node i has vmNodeAddress(i) and every node answers to its name. The nodes' mirror and registry routes work as in a single VM.
+//
 // The "k3s" feature boots unkernel's SMP kernel (`cpus`), which a browser runs only on a cross-origin isolated page; if the
 // page isn't, the VM boots with one CPU and provisioning k3s fails at once, saying so.
 
 import { autoMemoryMiB, checkSupport, createKernel, type BootProgress, type WorkerKernel } from "unkernel/web";
-import { MAX_TERMINAL_OUTPUT, VM_MEMORY_MIB, VM_PROVISION_TIMEOUT_MS, type VmFeature, type VmScriptResult } from "../src/types.ts";
-import { GIT_PROVISION } from "./vm-git.ts";
-import { cpuShortfall, K3S_KERNEL_OPTIONS, K3S_PROVISION, REGISTRY_HOST } from "./vm-k3s.ts";
+import { MAX_TERMINAL_OUTPUT, VM_MEMORY_MIB, type VmFeature, type VmScriptResult } from "../src/types.ts";
+import { prepareVm, runOnNodes } from "./vm-cluster.ts";
+import { cpuShortfall, K3S_AGENT_KERNEL_OPTIONS, K3S_KERNEL_OPTIONS, REGISTRY_HOST } from "./vm-k3s.ts";
+import { attachLabNode, labNodes, LabSwitch } from "./vm-net.ts";
 import { apkRouteBase, distroUrl, registryRouteBase } from "../src/vm-urls.ts";
 import type { CommandResult } from "./vm-protocol.ts";
-import { INSTALL_SHELL, spawnShell, type VmShell, type VmShellHooks } from "./vm-shell.ts";
+import { spawnShell, type VmShell, type VmShellHooks } from "./vm-shell.ts";
 import { VM_HOME } from "./vm-protocol.ts";
 
 export type VmCommandResult = CommandResult;
 export type { VmShell, VmShellHooks };
 
-export interface Vm {
-	/** What provisioning the exercise's `vmFeatures` did (undefined: none asked). Its output is for the tutor, not the learner. */
-	readonly provision?: VmScriptResult;
-	/** Runs `script` as root with `sh -c`, stdout and stderr interleaved; stopped (exitCode null) after `timeoutMs`. */
+/** One VM of an exercise: a single-VM exercise has one, named "" (it has no use for a name); a multi-node exercise has one per name. */
+export interface VmNode {
+	readonly name: string;
+	/** Its address on the lab network ("" for a single VM). */
+	readonly address: string;
+	/** Runs `script` as root with `sh -c` on this node, stdout and stderr interleaved; stopped (exitCode null) after `timeoutMs`. */
 	runScript(script: string, timeoutMs: number): Promise<VmScriptResult>;
-	/** Opens the learner's terminal: bash on a pty as `user`, in /home/user, with no time limit. Every command it runs is
-	 *  reported to `hooks.onEntry` as it finishes. Several shells may be open (a restart opens a new one). */
+	/** Opens the learner's terminal on this node: bash on a pty as `user`, in /home/user, with no time limit. Every command it
+	 *  runs is reported to `hooks.onEntry` as it finishes. Several shells may be open (a restart opens a new one). */
 	openShell(size: { cols: number; rows: number }, hooks: VmShellHooks): Promise<VmShell>;
+}
+
+export interface Vm {
+	/** What provisioning the exercise's `vmFeatures` did (undefined: none asked), for all nodes in one result. Its output is for the tutor, not the learner. */
+	readonly provision?: VmScriptResult;
+	/** The VMs, in the order of the exercise's `vmNodes` (one for a single VM). */
+	readonly nodes: readonly VmNode[];
+	/** On a single VM: as VmNode.runScript. On a cluster: runs the script on every node at the same time, as root, with ML_NODE
+	 *  (the node's name) and ML_NODES (all names) set, and reports one result (see combineNodeResults). */
+	runScript(script: string, timeoutMs: number): Promise<VmScriptResult>;
 	close(): void;
 }
 
 export interface BootOptions {
 	/** Software to install before the tutor's setup runs (ExercisePayload.vmFeatures). */
 	features?: readonly VmFeature[];
+	/** Node names of a multi-node exercise (ExercisePayload.vmNodes, 2 to 3): one VM each on the lab network. Absent or one: a single VM. */
+	nodes?: readonly string[];
 	/** Plain-language progress ("Downloading the Linux kernel…"). */
 	onProgress?: (text: string) => void;
 }
@@ -63,41 +82,61 @@ function describeProgress(p: BootProgress): string | undefined {
 	}
 }
 
-/** Boots the VM; rejects with a plain-language Error when the browser can't run it. */
+/** Boots the VM, or the cluster of VMs of a multi-node exercise; rejects with a plain-language Error when the browser can't run it. */
 export async function bootVm(options: BootOptions = {}): Promise<Vm> {
 	const support = await checkSupport();
 	if (!support.ok) {
 		throw new Error(`This browser can't run the Linux VM (${support.problems.join("; ") || "WebAssembly features are missing"}). Try a current Chrome or Edge.`);
 	}
 	const features = options.features ?? [];
+	const names = options.nodes && options.nodes.length > 1 ? [...options.nodes] : [""];
+	const multi = names.length > 1;
+	const k3s = features.includes("k3s");
 	// The same access token the page connects with (none under `authenticate`, or in the dev page): /ext/ routes need it.
 	const pageToken = new URLSearchParams(location.search).get("token");
-	options.onProgress?.("Starting the Linux VM…");
-	let kernel: WorkerKernel;
-	try {
-		kernel = await createKernel({
-			worker: true,
-			distro: distroUrl(location.origin, pageToken),
-			...(features.includes("k3s") ? K3S_KERNEL_OPTIONS : { memoryMiB: Math.min(VM_MEMORY_MIB, autoMemoryMiB().mib) }),
-			net: {
-				kind: "net",
-				backend: {
-					kind: "wisp",
-					servers: [NO_WISP_SERVER],
-					routes: { [APK_HOST]: apkRouteBase(location.origin, pageToken), ...(features.includes("k3s") ? { [REGISTRY_HOST]: registryRouteBase(location.origin, pageToken) } : {}) },
+	const progress = (i: number, text: string) => options.onProgress?.(multi ? `${names[i]}: ${text}` : text);
+	options.onProgress?.(multi ? `Starting ${names.join(", ")}…` : "Starting the Linux VM…");
+	const lab = multi ? new LabSwitch(labNodes(names)) : undefined;
+
+	const started = await Promise.allSettled(
+		names.map(async (name, i) => {
+			const kernel = await createKernel({
+				worker: true,
+				distro: distroUrl(location.origin, pageToken),
+				...(k3s ? (i === 0 ? K3S_KERNEL_OPTIONS : K3S_AGENT_KERNEL_OPTIONS) : { memoryMiB: Math.min(VM_MEMORY_MIB, autoMemoryMiB().mib) }),
+				net: {
+					kind: "net",
+					backend: {
+						kind: "wisp",
+						servers: [NO_WISP_SERVER],
+						routes: { [APK_HOST]: apkRouteBase(location.origin, pageToken), ...(k3s ? { [REGISTRY_HOST]: registryRouteBase(location.origin, pageToken) } : {}) },
+					},
 				},
-			},
-			onProgress: (p) => {
-				const text = describeProgress(p);
-				if (text) options.onProgress?.(text);
-			},
-		});
-	} catch (e) {
+				onProgress: (p) => {
+					const text = describeProgress(p);
+					if (text) progress(i, text);
+				},
+			});
+			if (lab && !kernel.vsock) {
+				kernel.stop();
+				throw new Error("this Linux VM has no vsock device, which the lab network needs");
+			}
+			const detach = lab && kernel.vsock ? attachLabNode(kernel.vsock, lab.port(name), (m) => console.warn(m)) : undefined;
+			return new BrowserNode(kernel, name, lab ? lab.port(name).node.address : "", detach);
+		}),
+	);
+	const nodes = started.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+	const failure = started.find((r): r is PromiseRejectedResult => r.status === "rejected");
+	if (failure) {
+		for (const node of nodes) node.close();
+		const e = failure.reason;
 		throw new Error(`The Linux VM did not start: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
 	}
-	const vm = new BrowserVm(kernel, features);
+	const vm = new BrowserVm(nodes, names);
 	try {
-		await vm.prepare(options.onProgress);
+		// stats() is filled in before createKernel resolves (the worker's "started" message carries it).
+		const clusterNodes = nodes.map((node) => ({ node, noK3s: k3s ? cpuShortfall(node.stats().cpus, node.stats().cpuLimit) : undefined }));
+		vm.provision = await prepareVm(clusterNodes, lab, features, (i, text) => progress(i, text));
 	} catch (e) {
 		vm.close();
 		throw e;
@@ -105,60 +144,21 @@ export async function bootVm(options: BootOptions = {}): Promise<Vm> {
 	return vm;
 }
 
-/** Plain HTTP for fetchRoutes: https:// repositories become http://, and the community repository joins main. Then the
- *  learner's shell (INSTALL_SHELL). */
-const PREPARE_APK = `set -e
-f=/etc/apk/repositories
-sed -i 's|^https://|http://|' "$f"
-if ! grep -q '/community$' "$f"; then
-  main=$(grep '/main$' "$f" | head -n 1 || true)
-  if [ -n "$main" ]; then echo "\${main%/main}/community" >> "$f"; fi
-fi
-${INSTALL_SHELL}`;
-
-/** Installs the exercise's features as root, in order, stopping at the first failure. The output goes to the tutor with
- *  the setup result; a failure names the feature at the start of the output. */
-async function provisionFeatures(vm: Vm, features: readonly VmFeature[], onProgress?: (text: string) => void, noK3s?: string): Promise<VmScriptResult> {
-	const started = performance.now();
-	const deadline = started + VM_PROVISION_TIMEOUT_MS;
-	let output = "";
-	const finish = (ok: boolean, exitCode: number | null): VmScriptResult => ({ ok, output: output.slice(0, MAX_TERMINAL_OUTPUT), exitCode, durationMs: Math.round(performance.now() - started) });
-	for (const feature of features) {
-		if (feature === "k3s" && noK3s) {
-			// Before any download: the VM can't run it.
-			output = `k3s failed: ${noK3s}\n${output}`;
-			return finish(false, null);
-		}
-		onProgress?.(feature === "k3s" ? "Installing Kubernetes (k3s)… this takes a few minutes" : "Installing git…");
-		const r = await vm.runScript(feature === "k3s" ? K3S_PROVISION : GIT_PROVISION, Math.max(1000, deadline - performance.now()));
-		output += `[${feature}] ${r.output}${r.output.endsWith("\n") || !r.output ? "" : "\n"}`;
-		if (!r.ok) {
-			output = `${feature} failed: provisioning did not succeed (exit ${r.exitCode ?? "none"}).\n${output}`;
-			return finish(false, r.exitCode);
-		}
-	}
-	return finish(true, 0);
-}
-
-class BrowserVm implements Vm {
+/** One VM: a kernel in a worker, and the shells opened on it. */
+class BrowserNode implements VmNode {
 	private readonly shells = new Set<VmShell>();
 	private closed = false;
 
-	provision?: VmScriptResult;
-
 	constructor(
 		private readonly kernel: WorkerKernel,
-		private readonly features: readonly VmFeature[],
+		readonly name: string,
+		readonly address: string,
+		private readonly detachLab?: () => void,
 	) {}
 
-	async prepare(onProgress?: (text: string) => void) {
-		onProgress?.("Preparing the Linux VM…");
-		const r = await this.runScript(PREPARE_APK, 120_000);
-		if (!r.ok) throw new Error(`The Linux VM started but could not be prepared: ${r.output.trim() || "exit " + r.exitCode}`);
-		// stats() is filled in before createKernel resolves (the worker's "started" message carries it).
-		const { cpus, cpuLimit } = this.kernel.stats();
-		const noK3s = this.features.includes("k3s") ? cpuShortfall(cpus, cpuLimit) : undefined;
-		if (this.features.length) this.provision = await provisionFeatures(this, this.features, onProgress, noK3s);
+	/** The kernel's own report: how many CPUs it got. */
+	stats() {
+		return this.kernel.stats();
 	}
 
 	async runScript(script: string, timeoutMs: number): Promise<VmScriptResult> {
@@ -190,6 +190,7 @@ class BrowserVm implements Vm {
 		this.closed = true;
 		for (const shell of this.shells) shell.close();
 		this.shells.clear();
+		this.detachLab?.();
 		try {
 			this.kernel.stop();
 		} catch {
@@ -198,3 +199,19 @@ class BrowserVm implements Vm {
 	}
 }
 
+class BrowserVm implements Vm {
+	provision?: VmScriptResult;
+
+	constructor(
+		readonly nodes: readonly BrowserNode[],
+		private readonly names: readonly string[],
+	) {}
+
+	async runScript(script: string, timeoutMs: number): Promise<VmScriptResult> {
+		return runOnNodes(this.nodes, this.names, script, timeoutMs);
+	}
+
+	close() {
+		for (const node of this.nodes) node.close();
+	}
+}

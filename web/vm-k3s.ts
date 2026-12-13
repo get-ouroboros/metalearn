@@ -4,8 +4,15 @@
 // legacy tables, and k3s's bundled iptables picks legacy mode on Alpine) and k3s, points containerd's docker.io mirror at the
 // page's registry route (plain HTTP to registry-1.docker.io, which the page answers from the server's allowlist), starts
 // `k3s server` detached and waits for a Ready node. Keep `$` followed by a brace out of this file: it is a template string.
+//
+// A multi-node exercise (ExercisePayload.vmNodes) runs one k3s cluster over the lab network (web/vm-net.ts): the first node as
+// the server and the others as agents. Flannel's vxlan backend carries the pods' traffic between the nodes (host-gw needs
+// the nodes on one layer-2 segment, which the layer-3 lab network is not); every k3s component advertises the node's lab
+// address on the lab interface, and a fixed token (made by the page per cluster) lets the agents join. The agents start only
+// once the server is Ready (web/vm.ts orders it), and the cluster is done when `kubectl get nodes` shows all nodes Ready.
 
-import { VM_K3S_CPUS, VM_K3S_MEMORY_MIB, VM_REGISTRY_IMAGES } from "../src/types.ts";
+import { VM_K3S_AGENT_MEMORY_MIB, VM_K3S_CPUS, VM_K3S_MEMORY_MIB, VM_REGISTRY_IMAGES } from "../src/types.ts";
+import { LAB_INTERFACE } from "./vm-net.ts";
 
 /** The host name containerd asks for images: the page routes it to the server's registry proxy (web/vm.ts). */
 export const REGISTRY_HOST = "registry-1.docker.io";
@@ -13,6 +20,8 @@ export const REGISTRY_HOST = "registry-1.docker.io";
 /** The kernel options of a VM with the "k3s" feature: unkernel's SMP kernel (more than one CPU) and memory for the cluster,
  *  asking smaller sizes when the browser can't allocate it. */
 export const K3S_KERNEL_OPTIONS = { cpus: VM_K3S_CPUS, memoryMiB: VM_K3S_MEMORY_MIB, memoryFallbackMiB: [2560, 2048] };
+/** The kernel options of a k3s agent node: the SMP kernel too, with VM_K3S_AGENT_MEMORY_MIB (an agent needs no control plane). */
+export const K3S_AGENT_KERNEL_OPTIONS = { cpus: VM_K3S_CPUS, memoryMiB: VM_K3S_AGENT_MEMORY_MIB, memoryFallbackMiB: [1536, 1024] };
 
 /** The sentence for a k3s VM that got fewer CPUs than it asked for (`reason` is unkernel's `stats().cpuLimit.reason`), or
  *  undefined when it got them all. It reaches the tutor in the setup output. */
@@ -31,10 +40,31 @@ const K3S_KUBECONFIG = "/etc/rancher/k3s/k3s.yaml";
 
 /** How long the script waits for the node and its first pods before it gives up and shows the k3s log. */
 const K3S_READY_TIMEOUT_S = 420;
+/** How long an agent waits to join the server, and the cluster to show all its nodes Ready. */
+const K3S_JOIN_TIMEOUT_S = 300;
+
+/** Which part of a cluster a VM is. A single VM is its own cluster (flannel host-gw, the address k3s picks). */
+export type K3sRole = { role: "single" } | { role: "server"; address: string; token: string } | { role: "agent"; address: string; serverAddress: string; token: string };
+
+/** The k3s command line of a role (after `k3s`). */
+export function k3sCommand(r: K3sRole): string {
+	const disable = "--disable=traefik,servicelb,metrics-server,local-storage";
+	switch (r.role) {
+		case "single":
+			return `server --flannel-backend=host-gw ${disable} --write-kubeconfig-mode 644`;
+		case "server":
+			return `server --flannel-backend=vxlan --flannel-iface ${LAB_INTERFACE} --node-ip ${r.address} --node-external-ip ${r.address} --advertise-address ${r.address} --tls-san ${r.address} --token ${r.token} ${disable} --write-kubeconfig-mode 644`;
+		case "agent":
+			return `agent --server https://${r.serverAddress}:6443 --token ${r.token} --node-ip ${r.address} --node-external-ip ${r.address} --flannel-iface ${LAB_INTERFACE}`;
+	}
+}
 
 /** Run as root once per boot, before the tutor's setup. Prints a one-line summary at the end; on failure it says why and,
- *  when k3s ran, shows the end of /var/log/k3s.log. */
-export const K3S_PROVISION = `set -e
+ *  when k3s ran, shows the end of /var/log/k3s.log. `role` defaults to a single VM. */
+export function k3sProvision(r: K3sRole = { role: "single" }): string {
+	const agent = r.role === "agent";
+	const readyCheck = agent ? `[ -s /var/lib/rancher/k3s/agent/kubelet.kubeconfig ]` : `$KUBECTL get nodes --no-headers 2>/dev/null | grep -qw Ready`;
+	return `set -e
 START=$(date +%s)
 fail() {
 	echo "k3s: $*" >&2
@@ -55,8 +85,8 @@ if ! mountpoint -q /sys/fs/cgroup; then mount -t cgroup2 none /sys/fs/cgroup || 
 grep -qw cpuset /sys/fs/cgroup/cgroup.controllers || fail "this Linux kernel has no cpuset cgroup controller, so Kubernetes can't run (it needs the multi-CPU Linux VM, which this page can't run)."
 
 # A second run on a provisioned VM: k3s is up, so only report.
-if [ -s /run/ml-k3s.pid ] && kill -0 "$(cat /run/ml-k3s.pid)" 2>/dev/null && $KUBECTL get nodes --no-headers 2>/dev/null | grep -qw Ready; then
-	echo "k3s $(k3s --version | head -n 1 | cut -d' ' -f3) is already running; node Ready"
+if [ -s /run/ml-k3s.pid ] && kill -0 "$(cat /run/ml-k3s.pid)" 2>/dev/null && ${readyCheck}; then
+	echo "k3s $(k3s --version | head -n 1 | cut -d' ' -f3) is already running${agent ? "; joined the cluster" : "; node Ready"}"
 	exit 0
 fi
 
@@ -82,10 +112,15 @@ mountpoint -q /var/lib/rancher/k3s || mount -t tmpfs -o size=1536m tmpfs /var/li
 # 5. Start k3s detached, once.
 if ! { [ -s /run/ml-k3s.pid ] && kill -0 "$(cat /run/ml-k3s.pid)" 2>/dev/null; }; then
 	: > /var/log/k3s.log
-	PATH="$PATH:/usr/libexec/cni" setsid k3s server --flannel-backend=host-gw --disable=traefik,servicelb,metrics-server,local-storage --write-kubeconfig-mode 644 </dev/null >/var/log/k3s.log 2>&1 &
+	PATH="$PATH:/usr/libexec/cni" setsid k3s ${k3sCommand(r)} </dev/null >/var/log/k3s.log 2>&1 &
 	echo $! > /run/ml-k3s.pid
 fi
+${agent ? agentWait(r.serverAddress) : serverWait()}`;
+}
 
+/** Steps 6 and 7 of a single VM or a cluster's server: wait for a Ready node and the default service account (pods can't be
+ *  made before it exists), then kubectl for root and the learner, and CoreDNS. */
+const serverWait = () => `
 # 6. Wait for a Ready node and the default service account (pods can't be made before it exists).
 i=0
 until $KUBECTL get nodes --no-headers 2>/dev/null | grep -qw Ready && $KUBECTL get serviceaccount default -n default >/dev/null 2>&1; do
@@ -113,3 +148,61 @@ DNS=$($KUBECTL -n kube-system get pods -l k8s-app=kube-dns --no-headers 2>/dev/n
 [ -n "$DNS" ] || DNS="not started"
 echo "k3s $(k3s --version | head -n 1 | cut -d' ' -f3): node Ready after $(( $(date +%s) - START )) s, CoreDNS $DNS; kubectl works for root and user"
 `;
+
+/** Step 6 of an agent: wait until it has joined the server (its kubelet has credentials; the server's own view, a Ready node,
+ *  is checked by k3sWaitNodes once every agent is up). */
+const agentWait = (serverAddress: string) => `
+# 6. Wait until the agent has joined the server at ${serverAddress}.
+i=0
+until [ -s /var/lib/rancher/k3s/agent/kubelet.kubeconfig ]; do
+	kill -0 "$(cat /run/ml-k3s.pid)" 2>/dev/null || fail "k3s agent stopped before it joined the server."
+	i=$((i + 5))
+	[ "$i" -le ${K3S_JOIN_TIMEOUT_S} ] || fail "the agent had not joined the server at ${serverAddress} after ${K3S_JOIN_TIMEOUT_S} s."
+	sleep 5
+done
+echo "k3s $(k3s --version | head -n 1 | cut -d' ' -f3): agent joined the server at ${serverAddress} after $(( $(date +%s) - START )) s"
+`;
+
+/** The script of a single VM (a VM with the "k3s" feature and no other nodes). */
+export const K3S_PROVISION = k3sProvision();
+
+/** Run on a cluster's agent once the server is up: gives root and the learner a kubeconfig that reaches the server over the lab
+ *  network (the server's own file says 127.0.0.1). `kubeconfig` is the server's /etc/rancher/k3s/k3s.yaml. */
+export function k3sAgentKubeconfig(kubeconfig: string, serverAddress: string): string {
+	if (kubeconfig.includes("__ML_KUBECONFIG__")) throw new Error("the kubeconfig contains the script's end marker");
+	return `set -e
+mkdir -p /etc/rancher/k3s
+cat > ${K3S_KUBECONFIG} <<'__ML_KUBECONFIG__'
+${kubeconfig.replace(/\n*$/, "\n")}__ML_KUBECONFIG__
+sed -i 's|https://127.0.0.1:6443|https://${serverAddress}:6443|' ${K3S_KUBECONFIG}
+for home in /root /home/user; do
+	mkdir -p "$home/.kube"
+	cp ${K3S_KUBECONFIG} "$home/.kube/config"
+	chmod 600 "$home/.kube/config"
+done
+chown -R user:user /home/user/.kube
+echo "kubectl works for root and user (server ${serverAddress})"
+`;
+}
+
+/** Run on a cluster's server after the agents joined: waits until `kubectl get nodes` shows `count` nodes, all Ready. */
+export function k3sWaitNodes(count: number): string {
+	return `KUBECTL="kubectl --kubeconfig ${K3S_KUBECONFIG}"
+i=0
+while :; do
+	total=$($KUBECTL get nodes --no-headers 2>/dev/null | grep -c . || true)
+	ready=$($KUBECTL get nodes --no-headers 2>/dev/null | grep -cw Ready || true)
+	[ "$total" -eq ${count} ] && [ "$ready" -eq ${count} ] && break
+	i=$((i + 5))
+	if [ "$i" -gt ${K3S_JOIN_TIMEOUT_S} ]; then
+		echo "k3s: the cluster did not have ${count} Ready nodes after ${K3S_JOIN_TIMEOUT_S} s:" >&2
+		$KUBECTL get nodes >&2 || true
+		tail -n 20 /var/log/k3s.log >&2 || true
+		exit 1
+	fi
+	sleep 5
+done
+echo "all ${count} nodes Ready:"
+$KUBECTL get nodes
+`;
+}

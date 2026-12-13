@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { cpuShortfall, K3S_KERNEL_OPTIONS, K3S_PROVISION, REGISTRY_HOST } from "../web/vm-k3s.ts";
-import { VM_K3S_CPUS, VM_K3S_MEMORY_MIB } from "../src/types.ts";
+import { cpuShortfall, K3S_AGENT_KERNEL_OPTIONS, K3S_KERNEL_OPTIONS, K3S_PROVISION, k3sAgentKubeconfig, k3sCommand, k3sProvision, k3sWaitNodes, REGISTRY_HOST } from "../web/vm-k3s.ts";
+import { VM_K3S_AGENT_MEMORY_MIB, VM_K3S_CPUS, VM_K3S_MEMORY_MIB } from "../src/types.ts";
 
 // The behaviour in a real VM is checked by scripts/vm-k3s-check.ts; these are the parts that need no VM.
 
@@ -62,4 +62,62 @@ test("fewer CPUs than asked for is explained, with the reason", () => {
 	expect(notIsolated).toContain(`1 of ${VM_K3S_CPUS} CPUs`);
 	expect(cpuShortfall(1, { requested: VM_K3S_CPUS, reason: "unsupported" })).toContain("unsupported");
 	expect(cpuShortfall(1, undefined)).toContain("one CPU");
+});
+
+const shValid = (script: string) => {
+	const r = Bun.spawnSync(["sh", "-n"], { stdin: new TextEncoder().encode(script) });
+	expect(r.stderr.toString()).toBe("");
+	expect(r.exitCode).toBe(0);
+};
+const server = { role: "server", address: "10.88.0.11", token: "abc123" } as const;
+const agent = { role: "agent", address: "10.88.0.12", serverAddress: "10.88.0.11", token: "abc123" } as const;
+
+test("a single VM's script is the one for a role-less VM: host-gw, no addresses", () => {
+	expect(K3S_PROVISION).toBe(k3sProvision({ role: "single" }));
+	expect(k3sCommand({ role: "single" })).not.toContain("--node-ip");
+});
+
+test("the server advertises its lab address, uses vxlan on the lab interface and a fixed token", () => {
+	const cmd = k3sCommand(server);
+	expect(cmd).toStartWith("server ");
+	expect(cmd).toContain("--flannel-backend=vxlan");
+	expect(cmd).not.toContain("host-gw");
+	for (const flag of ["--node-ip 10.88.0.11", "--node-external-ip 10.88.0.11", "--advertise-address 10.88.0.11", "--flannel-iface lab0", "--token abc123"]) expect(cmd).toContain(flag);
+	expect(k3sProvision(server)).toMatch(/setsid k3s server .*--token abc123 .*<\/dev\/null >\/var\/log\/k3s\.log 2>&1 &/);
+	shValid(k3sProvision(server));
+});
+
+test("an agent joins the server's lab address with the token, and reports once it has joined", () => {
+	const cmd = k3sCommand(agent);
+	expect(cmd).toStartWith("agent --server https://10.88.0.11:6443 --token abc123 ");
+	expect(cmd).toContain("--node-ip 10.88.0.12");
+	expect(cmd).toContain("--flannel-iface lab0");
+	const script = k3sProvision(agent);
+	expect(script).toContain("kubelet.kubeconfig");
+	expect(script).not.toContain("get serviceaccount");
+	expect(script).not.toContain("${");
+	// It installs and checks the same things before it starts k3s.
+	expect(script.indexOf("apk add --no-progress iptables\n")).toBeLessThan(script.indexOf("apk add --no-progress k3s\n"));
+	expect(script.indexOf("nproc")).toBeLessThan(script.indexOf("apk add"));
+	shValid(script);
+});
+
+test("the agent's kubeconfig points at the server's lab address, for root and the learner", () => {
+	const script = k3sAgentKubeconfig("apiVersion: v1\nclusters:\n- cluster:\n    server: https://127.0.0.1:6443\n", "10.88.0.11");
+	expect(script).toContain("sed -i 's|https://127.0.0.1:6443|https://10.88.0.11:6443|'");
+	expect(script).toContain("$home/.kube/config");
+	expect(script).toContain("chown -R user:user /home/user/.kube");
+	shValid(script);
+	expect(() => k3sAgentKubeconfig("x\n__ML_KUBECONFIG__\n", "10.88.0.11")).toThrow();
+});
+
+test("the cluster is done when all nodes are Ready", () => {
+	const script = k3sWaitNodes(3);
+	expect(script).toContain('[ "$total" -eq 3 ] && [ "$ready" -eq 3 ]');
+	shValid(script);
+});
+
+test("an agent boots the SMP kernel with the agent's memory", () => {
+	expect(K3S_AGENT_KERNEL_OPTIONS.cpus).toBe(VM_K3S_CPUS);
+	expect(K3S_AGENT_KERNEL_OPTIONS.memoryMiB).toBe(VM_K3S_AGENT_MEMORY_MIB);
 });
