@@ -17,7 +17,7 @@ Then install with a token that has `read:packages` (GitHub Packages asks for one
 GITHUB_TOKEN=$(gh auth token) bun add @get-ouroboros/metalearn-server
 ```
 
-`metalearn-server` brings the rest of what it needs. Add the others as dependencies where you import from them: `@get-ouroboros/metalearn-core` for the store, sessions and tutor backend, `@get-ouroboros/metalearn-protocol` for the types, and `@get-ouroboros/metalearn-web` for the page parts and the built page.
+`metalearn-server` is all a gateway needs, plus `@get-ouroboros/metalearn-web` for the built page. It re-exports what you use with it, so you import no `@get-ouroboros/ouroboros-*` package and nothing from `metalearn-core`: `MAX_MESSAGE_BYTES` (the largest WebSocket message the page may send, for a proxy's `maxPayloadLength`), `DEFAULTS`, and the types `HostLink`, `LearnStore`, `CodeMode`, `Effort`, `ApiUsage` and the option types (`AuthenticateFn`, `LinksFn`, `CspFn`, `PageHeadersFn`, `AuthorizeMessageFn`, `EnvOption`, `TutorFn`, `UsageFn`). Add `@get-ouroboros/metalearn-core` only for the tutor backend and sessions, and `@get-ouroboros/metalearn-protocol` for the wire types.
 
 ## Run the server
 
@@ -48,7 +48,7 @@ await ml.stop();
 | `env`, `tutor`, `createTutor`, `permissionPrompts`, `userSettings`, `contentSecurityPolicy`, `pageHeaders` | Host hooks; see [Host hooks](#host-hooks) |
 | `authenticate`, `userDir`, `canAuthor`, `links` | Serve many users from one process; see [Many users in one process](#many-users-in-one-process) |
 
-It returns `{ url, host, port, token, store, sessions, open, publish, stop() }`. `store` is the SQLite store and `sessions` the session manager. `open(workspaceId, userId?)` and `publish(msg, userId?)` are for [many users](#many-users-in-one-process).
+It returns `{ url, host, port, token, store, open, publish, closeUser, stop() }`. `store` is the SQLite store. `open(workspaceId, userId?)`, `publish(msg, userId?)` and `closeUser(userId)` are for [many users](#many-users-in-one-process). `closeUser` closes and saves every live session of that user and closes their sockets without opening a replacement; their next connection starts afresh. It also returns `sessions`, the session manager of ouroboros-core, which is deprecated: use `open`, `closeUser` and `publish`.
 
 The server package exports `startMetalearn`, `learnPage` and the types `Metalearn`, `MetalearnOptions`, `LearnPage`, `LearnPageOptions` and `ApiUsage`. The building blocks are in `@get-ouroboros/metalearn-core` (`LearnStore`, `createSessionManager`, `buildSession`, `createTutorBackend`, `createTerminalRunner` and the rest) and their types in `@get-ouroboros/metalearn-protocol`.
 
@@ -115,7 +115,11 @@ For metalearn's teal accent, also import `@get-ouroboros/metalearn-web/brand.css
 
 On the server side, pass `learnPage`'s `onConnect` and `onMessage` to upstream's `startServer`, so the page's `learn.*` messages reach the store, then call `page.publishTo((msg, principal) => server.publish(msg, principal))` so store changes reach the page. Pass `multiUser: true` to `learnPage` when you use `authenticate`.
 
-To serve the built page from your own files (for example, to embed it in a compiled executable), take it from `@get-ouroboros/metalearn-web/dist`, e.g. `node_modules/@get-ouroboros/metalearn-web/dist`.
+To embed the app in a compiled executable, generate its entry with `writeCompileEntry` from `@get-ouroboros/metalearn-server/compile`. It takes `entry`, `outFile` and optionally `platform`, `arch`, `servers` and `webDir`; `webDir` defaults to the built page in `@get-ouroboros/metalearn-web` and it throws when `index.html` is missing there. Inside the executable `startMetalearn` serves the embedded page and needs no `webDir`.
+
+## Testing
+
+`@get-ouroboros/metalearn-server/testing` exports `FakeTutor`, a backend that answers "ok" without starting the Claude CLI: `startMetalearn({ createTutor: (o) => new FakeTutor(o) })`.
 
 ## Migrating from `@get-ouroboros/metalearn`
 
