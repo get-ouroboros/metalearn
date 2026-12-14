@@ -41,13 +41,24 @@ export const MAX_ANSWER_CHARS = 50_000;
 export interface LearnPageOptions {
 	/** The live sessions (SessionManager): looked up by id for startPlacement and submit. With a principal, `all` returns
 	 *  only that user's. */
-	sessions: { all(principal?: string): { id: string; owner?: string; session: Pick<Session, "cwd" | "after" | "busy"> }[] };
+	sessions: {
+		all(principal?: string): { id: string; owner?: string; session: Pick<Session, "cwd" | "after" | "busy"> }[];
+		/** Told of every change to the set of sessions (SessionManager.subscribe); the page publishes `learn.chats` after
+		 *  an "added", "removed" or "reordered" one (publishTo). Without it the list is sent on connect only. */
+		subscribe?(fn: (e: { type: string; owner?: string }) => void): () => void;
+	};
 	/** Opens the workspace's session (session.ts, openWorkspace); throws a sentence when it can't, or when the workspace
 	 *  is not the principal's. */
 	openWorkspace: (workspaceId: string, principal?: string) => { sessionId: string };
 	/** True when users sign in (startServer's `authenticate`): a change to data without an owner is then published to
 	 *  nobody, so legacy unowned workspaces never reach a signed-in user. Default: single-user, changes go to everyone. */
 	multiUser?: boolean;
+	/** Opens a fresh session in the workspace (session.ts, newWorkspaceChat) for `learn.newChat`; throws a sentence when
+	 *  it can't: the workspace is not the principal's, or the cap on open chats is reached. */
+	newChat: (workspaceId: string, principal?: string) => { sessionId: string };
+	/** The most open chats one workspace may have for its owner, reported as `maxPerWorkspace` in `learn.chats`. The
+	 *  cap itself is enforced by `newChat`. Default: no cap. */
+	maxChatsPerWorkspace?: number;
 	/** Where a failed background turn is reported. Default: console.error. */
 	onError?: (e: Error) => void;
 	/** The learner's shells for terminal exercises; undefined turns them off (--no-run-code). */
@@ -248,6 +259,16 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 	};
 	const existing = (id: string, principal?: string) => owned(id, principal).id;
 
+	/** `principal`'s live sessions that are in a workspace (lobby sessions are not listed), with the cap. */
+	const chatsMessage = (principal?: string): LearnServerMessage => {
+		const chats: { sessionId: string; workspaceId: string }[] = [];
+		for (const e of opts.sessions.all(principal)) {
+			const ws = store.workspaceByDir(e.session.cwd);
+			if (ws && ws.owner === e.owner) chats.push({ sessionId: e.id, workspaceId: ws.id });
+		}
+		return { type: "learn.chats", chats, ...(opts.maxChatsPerWorkspace !== undefined && { maxPerWorkspace: opts.maxChatsPerWorkspace }) };
+	};
+
 	/** The live session `id`, which must be in workspace `wid`'s folder: the learner is talking to that workspace's tutor. */
 	const sessionOf = (wid: string, id: string, principal?: string) => {
 		const entry = opts.sessions.all(principal).find((e) => e.id === id);
@@ -298,6 +319,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 		extension: () => ({ name: "learn", onRequest: vmRoutes }),
 		onConnect: (send, ctx) => {
 			send(workspacesMessage(ctx.principal));
+			send(chatsMessage(ctx.principal));
 			const ws = store.workspaceByDir(ctx.session.cwd);
 			if (ws && (ctx.principal === undefined || ws.owner === ctx.principal)) send(snapshotMessage(store.snapshot(ws.id)));
 			else if (isLobby(ctx.session.cwd, ctx.principal)) send(planMessage(store.planSnapshot(ctx.sessionId)));
@@ -356,6 +378,11 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 				case "learn.open": {
 					const id = existing(workspaceId(msg), ctx.principal);
 					ctx.reply({ type: "learn.opened", workspaceId: id, sessionId: opts.openWorkspace(id, ctx.principal).sessionId } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.newChat": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					ctx.reply({ type: "learn.opened", workspaceId: id, sessionId: opts.newChat(id, ctx.principal).sessionId } satisfies LearnServerMessage);
 					return true;
 				}
 				case "learn.addFile": {
@@ -501,9 +528,16 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					// not a plannable session id
 				}
 			});
+			// A session added or removed changes the chat list of its owner (unowned: everyone, or nobody with multiUser).
+			const stopChats = opts.sessions.subscribe?.((e) => {
+				if (e.type !== "added" && e.type !== "removed" && e.type !== "reordered") return;
+				if (hidden(e.owner)) return;
+				publish(chatsMessage(e.owner), e.owner);
+			});
 			return () => {
 				stopWorkspaces();
 				stopPlans();
+				stopChats?.();
 			};
 		},
 	};

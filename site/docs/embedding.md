@@ -46,9 +46,10 @@ await ml.stop();
 | `webDir` | The built page to serve; default the prebuilt page in `@get-ouroboros/metalearn-web`'s `dist` |
 | `onWarning` | Called with warnings instead of printing them |
 | `env`, `tutor`, `createTutor`, `permissionPrompts`, `userSettings`, `contentSecurityPolicy`, `pageHeaders` | Host hooks; see [Host hooks](#host-hooks) |
+| `maxChatsPerWorkspace` | The most chats one user may have open in one course at a time (a whole number of at least 1); default no cap. See [Several chats per course](#several-chats-per-course) |
 | `authenticate`, `userDir`, `canAuthor`, `links` | Serve many users from one process; see [Many users in one process](#many-users-in-one-process) |
 
-It returns `{ url, host, port, token, store, open, publish, closeUser, stop() }`. `store` is the SQLite store. `open(workspaceId, userId?)`, `publish(msg, userId?)` and `closeUser(userId)` are for [many users](#many-users-in-one-process). `closeUser` closes and saves every live session of that user and closes their sockets without opening a replacement; their next connection starts afresh. It also returns `sessions`, the session manager of ouroboros-core, which is deprecated: use `open`, `closeUser` and `publish`.
+It returns `{ url, host, port, token, store, open, newChat, publish, closeUser, stop() }`. `store` is the SQLite store. `open(workspaceId, userId?)`, `newChat(workspaceId, userId?)`, `publish(msg, userId?)` and `closeUser(userId)` are for [many users](#many-users-in-one-process). `closeUser` closes and saves every live session of that user and closes their sockets without opening a replacement; their next connection starts afresh. It also returns `sessions`, the session manager of ouroboros-core, which is deprecated: use `open`, `closeUser` and `publish`.
 
 The server package exports `startMetalearn`, `learnPage` and the types `Metalearn`, `MetalearnOptions`, `LearnPage`, `LearnPageOptions` and `ApiUsage`. The building blocks are in `@get-ouroboros/metalearn-core` (`LearnStore`, `createSessionManager`, `buildSession`, `createTutorBackend`, `createTerminalRunner` and the rest) and their types in `@get-ouroboros/metalearn-protocol`.
 
@@ -93,6 +94,14 @@ Pass `authenticate: (req) => userId | undefined` (upstream's option: undefined a
 
 - `canAuthor: (userId) => boolean` says who may author courses; default everyone. For a user who may not, the page hides the plan card's attachments and create button, refuses `learn.createFromPlan`, `learn.addDraftFile` and `learn.removeDraftFile`, and the lobby chat gets no plan tools and no file reading (it says courses are given to them and appear in their workspace list). Courses you build through `store` are unaffected. Choosing a user's model and effort is `tutor`'s job, above.
 - `links: (userId) => [{ label, href, method? }]` puts links to your own pages in the page's sidebar, e.g. `[{ label: "Admin", href: "/admin" }, { label: "Sign out", href: "/signout", method: "post" }]`. It is asked once per connecting client, so each user can get their own, and may be async. An `href` must be a same-origin path (`/admin`); others are dropped. A link opens in the same tab, and `method: "post"` makes it a form that POSTs (for signing out).
+
+## Several chats per course
+
+A course (workspace) can have several chats open at once, each its own session with the same tutor context; progress belongs to the course, so every chat shares it. The page asks for another with `learn.newChat` (`{ type: "learn.newChat", workspaceId }`, answered by `learn.opened` with the new `sessionId`), and a host does the same with `newChat(workspaceId, userId?)`, which returns `{ sessionId }`.
+
+Set `maxChatsPerWorkspace` to cap them. A chat is open while its session is live; each user's chats are counted separately, a lobby chat is not in a course and never counts, and closing a chat frees its slot. At the cap `learn.newChat`, `newChat` and a `forkSession` of a chat in that course are refused with a sentence such as "You have 3 open chats in "Algebra". Close a chat to start another." Opening a course (`learn.open`, `open`) reuses a live chat and only starts one when there is none, so it never goes over the cap. A cap lower than the chats already open refuses new chats but closes none.
+
+The server tells the page about the chats with `learn.chats`: `{ type: "learn.chats", chats: [{ sessionId, workspaceId }], maxPerWorkspace? }` lists the user's live chats that are in a course (lobby chats are not listed) and carries the cap (absent: no cap). It is sent on connect and again to the user (to everyone in single-user use) whenever one of their sessions is added or removed.
 
 ## Copy a course between workspaces
 

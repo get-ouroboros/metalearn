@@ -7,6 +7,7 @@ import {
 	type FeedbackStore,
 	loadHistory,
 	loadSaved,
+	type ManagedSession,
 	newSessionId,
 	parseModelSpec,
 	type RoleOption,
@@ -73,6 +74,9 @@ export interface SessionDeps {
 	forceTutor?: (owner: string | undefined) => { model?: string; effort?: Effort } | undefined;
 	/** Called once per Claude API response of the tutor, its side chats and the lobby Planner, with the session's owner. */
 	onUsage?: (owner: string | undefined, usage: ApiUsage) => void;
+	/** The most live sessions one owner may have in one workspace (lobby sessions never count); default: no cap.
+	 *  newWorkspaceChat and forks (sessionBuilder, assertCanFork) are refused at it; opening a workspace never exceeds it. */
+	maxChatsPerWorkspace?: number;
 }
 
 /** Makes live session `id`'s tutor fix what `forceTutor` says for its owner now (Session.setFixed), so a host that
@@ -282,6 +286,9 @@ export function peerNote(sessions: Pick<SessionManager, "all">, store: Pick<Lear
 /** upstream's SessionBuilder for a manager: forks continue the source's conversation. */
 export function sessionBuilder(deps: SessionDeps, sessions: () => SessionManager) {
 	return (id: string, _peers: () => string | undefined, cwd?: string, fork?: SessionFork, owner?: string) => {
+		// Checked again here, synchronously before the manager adds the session: a fork awaits its source first, so two
+		// forks (or a fork and a new chat) sent together would both pass a check made before that await.
+		if (fork && cwd !== undefined) checkChatCap(deps, sessions(), deps.store.workspaceByDir(cwd)?.id, owner);
 		const resume: ResumeState | undefined = fork && { sessionId: fork.resume[TUTOR], restore: fork.restore, role: fork.roles[TUTOR] };
 		return buildSession(deps, id, () => peerNote(sessions(), deps.store, id), cwd, resume, owner);
 	};
@@ -335,6 +342,11 @@ export function resumeSession(deps: SessionDeps, sessions: Sessions, id: string)
 	return addSaved(deps, sessions, id, saved, deps.store.dirOf(ws.id), ws.owner);
 }
 
+/** The live sessions of `owner` that are in workspace `workspaceId`'s folder, in the manager's order. */
+export function workspaceChats(store: LearnStoreApi, sessions: Pick<SessionManager, "all">, workspaceId: string, owner: string | undefined): ManagedSession[] {
+	return sessions.all().filter((e) => e.owner === owner && store.workspaceByDir(e.session.cwd)?.id === workspaceId);
+}
+
 /**
  * Opens a workspace's session: its live one, else the latest saved one (its tutor's conversation and transcript
  * restored), else a new one in the workspace folder. Throws a sentence when the workspace does not exist (or, with `principal`, is not theirs).
@@ -346,7 +358,7 @@ export function openWorkspace(deps: SessionDeps, sessions: Sessions, workspaceId
 	const dir = deps.store.dirOf(workspaceId);
 	// A deleted folder comes back empty, so the session is recognised as the workspace's (workspaceByDir needs it).
 	mkdirSync(dir, { recursive: true });
-	const live = sessions.all().find((e) => e.owner === ws.owner && deps.store.workspaceByDir(e.session.cwd)?.id === workspaceId);
+	const live = workspaceChats(deps.store, sessions, workspaceId, ws.owner)[0];
 	if (live) return { sessionId: live.id };
 
 	const last = deps.store.lastSession(workspaceId);
@@ -361,4 +373,35 @@ export function openWorkspace(deps: SessionDeps, sessions: Sessions, workspaceId
 		}
 	}
 	return { sessionId: sessions.add(newSessionId(), undefined, dir, undefined, ws.owner).id };
+}
+
+/**
+ * Opens a fresh session in a workspace's folder, next to its live ones (same tutor context; progress is per workspace).
+ * Throws a sentence when the owner already has `deps.maxChatsPerWorkspace` live chats in the workspace, or when the
+ * workspace does not exist (or, with `principal`, is not theirs).
+ */
+export function newWorkspaceChat(deps: SessionDeps, sessions: Sessions, workspaceId: string, principal?: string): { sessionId: string } {
+	const ws = deps.store.workspace(workspaceId);
+	if (!ws || (principal !== undefined && ws.owner !== principal)) throw new Error(`There is no workspace "${workspaceId}".`);
+	const dir = deps.store.dirOf(workspaceId);
+	mkdirSync(dir, { recursive: true });
+	checkChatCap(deps, sessions, workspaceId, ws.owner);
+	return { sessionId: sessions.add(newSessionId(), undefined, dir, undefined, ws.owner).id };
+}
+
+/** Throws the cap's sentence when a fork of live session `sessionId` would go over `deps.maxChatsPerWorkspace` (for a
+ *  fast refusal before the fork copies its source; sessionBuilder checks again when it is added). */
+export function assertCanFork(deps: Pick<SessionDeps, "store" | "maxChatsPerWorkspace">, sessions: Pick<SessionManager, "all">, sessionId: string): void {
+	const from = sessions.all().find((e) => e.id === sessionId);
+	if (from) checkChatCap(deps, sessions, deps.store.workspaceByDir(from.session.cwd)?.id, from.owner);
+}
+
+/** Throws a sentence when `owner` already has `deps.maxChatsPerWorkspace` live chats in workspace `workspaceId` (one
+ *  they own); does nothing without a cap or a workspace. */
+function checkChatCap(deps: Pick<SessionDeps, "store" | "maxChatsPerWorkspace">, sessions: Pick<SessionManager, "all">, workspaceId: string | undefined, owner: string | undefined): void {
+	const max = deps.maxChatsPerWorkspace;
+	if (max === undefined || workspaceId === undefined) return;
+	const ws = deps.store.workspace(workspaceId);
+	if (!ws || ws.owner !== owner || workspaceChats(deps.store, sessions, workspaceId, owner).length < max) return;
+	throw new Error(`You have ${max} open ${max === 1 ? "chat" : "chats"} in "${ws.name}". Close a chat to start another.`);
 }

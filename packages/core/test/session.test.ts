@@ -6,7 +6,7 @@ import { type ApiUsage, ClaudeBackend, loadSaved } from "@get-ouroboros/ouroboro
 import { LearnStore } from "../src/db.ts";
 import { TUTOR } from "../src/defaults.ts";
 import type { FixedRole } from "@get-ouroboros/ouroboros-protocol";
-import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, pauseSideChatsOnClosedBook, SIDE_REFUSED, syncTutorFixed } from "../src/session.ts";
+import { assertCanFork, buildSession, LOBBY_TITLE, newWorkspaceChat, workspaceChats, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, pauseSideChatsOnClosedBook, SIDE_REFUSED, syncTutorFixed } from "../src/session.ts";
 import { FakeTutor } from "../src/testing.ts";
 
 const dirs: string[] = [];
@@ -106,6 +106,57 @@ test("openWorkspace: a new session in the folder, then the live one", () => {
 	expect(b.sessionId).not.toBe(a.sessionId);
 	expect(sessions.all()).toHaveLength(2);
 	expect(() => openWorkspace(deps, sessions, "nope")).toThrow("no workspace");
+});
+
+test("newWorkspaceChat: a fresh session in the workspace next to the live one; the cap counts the owner's chats there only", async () => {
+	const { deps, store, sessions } = setup();
+	const ws = store.createWorkspace({ name: "Algebra", owner: "alice" });
+	const other = store.createWorkspace({ name: "Other", owner: "alice" });
+	const bobWs = store.createWorkspace({ name: "Bob", owner: "bob" });
+	// newWorkspaceChat with the cap at `max` (undefined: none)
+	const chat = (id: string, owner: string, max?: number) => newWorkspaceChat({ ...deps, maxChatsPerWorkspace: max }, sessions, id, owner);
+	const a = openWorkspace(deps, sessions, ws.id, "alice");
+	const b = chat(ws.id, "alice", 2);
+	expect(b.sessionId).not.toBe(a.sessionId);
+	expect(sessions.get(b.sessionId).session.cwd).toBe(store.dirOf(ws.id));
+	expect(sessions.get(b.sessionId).owner).toBe("alice");
+	// opening the workspace reuses a live chat, so it never goes over
+	expect(openWorkspace(deps, sessions, ws.id, "alice").sessionId).toBe(a.sessionId);
+	expect(() => chat(ws.id, "alice", 2)).toThrow('You have 2 open chats in "Algebra". Close a chat to start another.');
+	expect(() => chat(ws.id, "alice", 1)).toThrow('You have 1 open chat in "Algebra".');
+	// lobby chats, other workspaces and other owners' chats don't count
+	sessions.add("lobby", undefined, undefined, undefined, "alice");
+	chat(other.id, "alice", 1);
+	openWorkspace(deps, sessions, bobWs.id, "bob");
+	expect(chat(bobWs.id, "bob", 2).sessionId).toBeTruthy();
+	// no cap: always allowed
+	chat(ws.id, "alice");
+	// closing a chat frees a slot
+	await sessions.close(b.sessionId, "alice");
+	await sessions.close(a.sessionId, "alice");
+	expect(() => chat(ws.id, "alice", 2)).not.toThrow();
+	expect(() => chat(ws.id, "alice", 2)).toThrow("Close a chat");
+	// someone else's workspace is reported like a missing one
+	expect(() => chat(ws.id, "bob", 5)).toThrow("There is no workspace");
+	expect(() => newWorkspaceChat(deps, sessions, "nope", "alice")).toThrow("no workspace");
+});
+
+test("the chat cap holds for forks sent together: the second is refused when the session is added", async () => {
+	const { deps, store, sessions } = setup();
+	const ws = store.createWorkspace({ name: "Algebra", owner: "alice" });
+	deps.maxChatsPerWorkspace = 2;
+	const a = openWorkspace(deps, sessions, ws.id, "alice");
+	// both pass the early check (one chat open) before either is added
+	expect(() => assertCanFork(deps, sessions, a.sessionId)).not.toThrow();
+	const results = await Promise.allSettled([sessions.fork(a.sessionId), sessions.fork(a.sessionId)]);
+	expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+	const refused = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+	expect((refused.reason as Error).message).toBe('You have 2 open chats in "Algebra". Close a chat to start another.');
+	expect(workspaceChats(store, sessions, ws.id, "alice")).toHaveLength(2);
+	expect(() => assertCanFork(deps, sessions, a.sessionId)).toThrow("Close a chat");
+	// a lobby chat's fork is never capped
+	const lobby = sessions.add("lobby", undefined, undefined, undefined, "alice");
+	expect(() => assertCanFork(deps, sessions, lobby.id)).not.toThrow();
 });
 
 test("openWorkspace: the saved last session is resumed with its conversation and transcript", async () => {

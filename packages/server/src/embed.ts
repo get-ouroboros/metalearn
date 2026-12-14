@@ -29,6 +29,8 @@ import {
 	LearnStore,
 	resolveExerciseKnobs,
 	openWorkspace,
+	newWorkspaceChat,
+	assertCanFork,
 	type CodeMode,
 	type SessionDeps,
 	SessionStores,
@@ -103,6 +105,16 @@ export interface MetalearnOptions {
 	 *  and no file reading (it tells them courses are given to them and appear in their workspace list). Courses made
 	 *  through `store` by the host are unaffected. Choosing the model and effort per owner is `tutor`'s. */
 	canAuthor?: (owner: string | undefined) => boolean;
+	/** The most chats (live sessions) one user may have open in one course (workspace) at a time: a whole number of at
+	 *  least 1. Default: no cap. A chat is open while its session is live (a lobby chat is not in a workspace and never
+	 *  counts); closing a chat frees its slot, and each user's chats are counted separately. `learn.newChat` and `newChat`
+	 *  are refused with a sentence ("You have 3 open chats in "Algebra". Close a chat to start another.") when the user is
+	 *  at the cap, and so is a `forkSession` of a chat in a course that is. Opening a course (`learn.open`, `open`,
+	 *  `learn.createFromPlan`) reuses a live chat and only starts one when there is none, so it never goes over the cap.
+	 *  The cap is sent to the page as `maxPerWorkspace` of `learn.chats`, which also lists each user's open chats per
+	 *  course. A cap lower than the chats already open (a lowered setting, or a session restored at start) refuses new ones
+	 *  but closes none. */
+	maxChatsPerWorkspace?: number;
 	/** Adjusts the page's Content-Security-Policy directives, after metalearn's own (the VM's, when it is on): given the
 	 *  directives so far, returns the ones to send, e.g. to add a gateway's WebSocket origin to connect-src. Default:
 	 *  metalearn's. */
@@ -186,6 +198,10 @@ export interface Metalearn {
 	/** Opens (or reuses) the session of workspace `workspaceId` for `principal` (undefined in single-user use); throws a
 	 *  sentence when the workspace is not theirs. */
 	open(workspaceId: string, principal?: string): { sessionId: string };
+	/** Opens a fresh chat (a new session) in workspace `workspaceId` for `principal` (undefined in single-user use), next to
+	 *  its live ones: the same tutor context, and progress is shared. Throws a sentence when the workspace is not theirs
+	 *  or `maxChatsPerWorkspace` is reached (what `learn.newChat` does). */
+	newChat(workspaceId: string, principal?: string): { sessionId: string };
 	/** Sends a message to every connected client, or with `principal` to that user's clients only. */
 	publish(msg: { type: string }, principal?: string): void;
 	/** Closes and saves every live session of `principal` and closes their open sockets, without opening a replacement;
@@ -202,6 +218,8 @@ export interface Metalearn {
  *  `authenticate` no session is opened at start: each user's first connection opens their own the same way. */
 export async function startMetalearn(options: MetalearnOptions = {}): Promise<Metalearn> {
 	const warn = options.onWarning ?? ((m: string) => console.warn(m));
+	const maxChats = options.maxChatsPerWorkspace;
+	if (maxChats !== undefined && (!Number.isSafeInteger(maxChats) || maxChats < 1)) throw new Error(`maxChatsPerWorkspace: ${String(maxChats)} is not a whole number of at least 1`);
 	if (options.permissionPrompts === false && options.yolo) throw new Error("yolo: can't be combined with permissionPrompts: false; yolo approves every tool call, which that option exists to prevent");
 	// vm is independent of code and on by default here, where its routes and headers are served; host terminals need code.
 	const { code, vm, hostTerminal: hostTerminalOption } = resolveExerciseKnobs({ code: options.code, vm: options.vm ?? true, terminal: options.terminal });
@@ -270,6 +288,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			env: options.env,
 			forceTutor: options.tutor,
 			onUsage: options.onUsage,
+			...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }),
 		};
 		// metalearn's own policy and headers (the VM's), then the host's.
 		const csp = composed(vm ? vmPageCsp : undefined, options.contentSecurityPolicy);
@@ -279,9 +298,12 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 		// The host's policy then decides.
 		const hostAuthorize = options.authorizeMessage;
 		const authorize: ServerOptions["authorizeMessage"] =
-			options.tutor || hostAuthorize
+			options.tutor || hostAuthorize || maxChats !== undefined
 				? (msg, ctx) => {
 						if (options.tutor) syncTutorFixed(deps, manager, ctx.sessionId);
+						// A fork is a new chat in the same course: refused at the cap before it copies its source (a throw refuses the
+						// message); the session builder checks again when it is added, for forks sent together.
+						if (maxChats !== undefined && msg.type === "forkSession") assertCanFork(deps, manager, ctx.sessionId);
 						return hostAuthorize?.(msg, ctx);
 					}
 				: undefined;
@@ -293,7 +315,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			else manager.create(undefined, principal);
 		};
 		if (!authenticate) openFirst();
-		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), multiUser: !!authenticate, canAuthor: options.canAuthor, onError: (e) => warn(e.message) });
+		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), newChat: (id, principal) => newWorkspaceChat(deps, manager, id, principal), ...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }), multiUser: !!authenticate, canAuthor: options.canAuthor, onError: (e) => warn(e.message) });
 		const s = (server = startServer({
 			sessions: manager,
 			port: options.port ?? 0,
@@ -329,6 +351,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			store,
 			sessions: manager,
 			open: (workspaceId, principal) => openWorkspace(deps, manager, workspaceId, principal),
+			newChat: (workspaceId, principal) => newWorkspaceChat(deps, manager, workspaceId, principal),
 			publish: (msg, principal) => s.publish(msg, principal),
 			closeUser: async (principal) => void (await manager.closeOwner(principal)),
 			stop,

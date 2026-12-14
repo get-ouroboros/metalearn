@@ -499,3 +499,53 @@ test("closeUser closes one user's sessions and sockets, keeps the others', and t
 		b.close();
 	}
 });
+
+test("maxChatsPerWorkspace must be a whole number of at least 1", async () => {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	for (const bad of [0, -1, 1.5, Number.NaN, Infinity]) {
+		await expect(startMetalearn({ home: join(base, "home"), maxChatsPerWorkspace: bad, createTutor: (o) => new FakeTutor(o) })).rejects.toThrow(/maxChatsPerWorkspace: /);
+	}
+});
+
+test("maxChatsPerWorkspace: newChat and learn.newChat refuse at the cap, learn.chats lists the chats, forkSession is refused, closing frees a slot", async () => {
+	const { m } = await startMulti({ maxChatsPerWorkspace: 2 });
+	const course = m.store.createWorkspace({ name: "Algebra", owner: "bob" });
+	const b = await connect(m, "bob");
+	try {
+		const first = await b.waitFor((x) => x.type === "learn.chats");
+		expect(first.maxPerWorkspace).toBe(2);
+		expect(first.chats.map((c: any) => c.workspaceId)).toEqual([course.id]);
+		const open = m.sessions.all("bob")[0]!.id;
+		// the second chat through the page
+		b.ws.send(JSON.stringify({ type: "learn.newChat", workspaceId: course.id, id: "n1" }));
+		const opened = await b.waitFor((x) => x.type === "learn.opened" && x.id === "n1");
+		expect(opened.sessionId).not.toBe(open);
+		// the list is published
+		await b.waitFor((x) => x.type === "learn.chats" && x.chats.length === 2);
+		// at the cap: refused by the page, the API and a fork; opening the course reuses a chat
+		b.ws.send(JSON.stringify({ type: "learn.newChat", workspaceId: course.id, id: "n2" }));
+		expect((await b.waitFor((x) => x.type === "rejected" && x.id === "n2")).message).toBe('You have 2 open chats in "Algebra". Close a chat to start another.');
+		expect(() => m.newChat(course.id, "bob")).toThrow("Close a chat");
+		expect(m.open(course.id, "bob").sessionId).toBe(open);
+		b.ws.send(JSON.stringify({ type: "forkSession", id: "f1" }));
+		expect((await b.waitFor((x) => x.type === "rejected" && x.id === "f1")).message).toContain("Close a chat");
+		expect(m.sessions.all("bob")).toHaveLength(2);
+		// another user is unaffected, and closing a chat frees a slot
+		const other = m.store.createWorkspace({ name: "Other", owner: "alice" });
+		expect(m.newChat(other.id, "alice").sessionId).toBeTruthy();
+		await m.sessions.close(opened.sessionId, "bob");
+		await b.waitFor((x) => x.type === "learn.chats" && x.chats.length === 1 && x === b.got.at(-1));
+		expect(m.newChat(course.id, "bob").sessionId).toBeTruthy();
+	} finally {
+		b.close();
+	}
+});
+
+test("newChat without a cap opens as many as asked", async () => {
+	const { m } = await startMulti();
+	const course = m.store.createWorkspace({ name: "A", owner: "bob" });
+	for (let i = 0; i < 3; i++) m.newChat(course.id, "bob");
+	expect(m.sessions.all("bob")).toHaveLength(3);
+	expect(() => m.newChat(course.id, "alice")).toThrow("There is no workspace");
+});

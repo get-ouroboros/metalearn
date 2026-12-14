@@ -31,6 +31,7 @@ function setup(terminal?: TerminalRunner, vm?: boolean, hostTerminal?: (principa
 	const page = learnPage(store, {
 		sessions: sessions as never,
 		openWorkspace: (id) => (opened.push(id), { sessionId: `session-${id}` }),
+		newChat: (id) => ({ sessionId: `chat-${id}` }),
 		onError: (e) => errors.push(e),
 		terminal,
 		hostTerminal,
@@ -56,13 +57,13 @@ test("onConnect: the list with the root, and the snapshot of the session's works
 	const { store, page, ws } = setup();
 	const sent: any[] = [];
 	page.onConnect((m) => sent.push(m), { sessionId: "s1", session: { cwd: store.dirOf(ws.id) } });
-	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces", "learn.workspace"]);
+	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces", "learn.chats", "learn.workspace"]);
 	expect(sent[0].root).toBe(store.workspacesRoot);
 	expect(sent[0].workspaces[0].id).toBe(ws.id);
-	expect(sent[1].snapshot.workspace.id).toBe(ws.id);
+	expect(sent[2].snapshot.workspace.id).toBe(ws.id);
 	const lobby: any[] = [];
 	page.onConnect((m) => lobby.push(m), { sessionId: "l", session: { cwd: store.workspacesRoot } });
-	expect(lobby.map((m) => m.type)).toEqual(["learn.workspaces", "learn.plan"]);
+	expect(lobby.map((m) => m.type)).toEqual(["learn.workspaces", "learn.chats", "learn.plan"]);
 });
 
 test("other message types are not ours", () => {
@@ -141,8 +142,8 @@ test("onConnect to a lobby session sends its plan snapshot too", () => {
 	store.savePlan("lobby-1", planInput);
 	const sent: any[] = [];
 	page.onConnect((m) => sent.push(m), { sessionId: "lobby-1", session: { cwd: store.workspacesRoot } });
-	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces", "learn.plan"]);
-	expect(sent[1].snapshot.plan.name).toBe("Calculus");
+	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces", "learn.chats", "learn.plan"]);
+	expect(sent[2].snapshot.plan.name).toBe("Calculus");
 });
 
 test("publishTo also publishes a changed plan, and stops both subscriptions", () => {
@@ -277,6 +278,7 @@ test("startPlacement: a failing turn is reported, not thrown", async () => {
 	const page = learnPage(base.store, {
 		sessions: { all: () => [{ id: "s1", session: { cwd: base.store.dirOf(base.ws.id), after: async () => Promise.reject(new Error("boom")) } }] } as never,
 		openWorkspace: () => ({ sessionId: "s1" }),
+		newChat: () => ({ sessionId: "s2" }),
 		onError: (e) => errors.push(e),
 	});
 	page.onMessage({ type: "learn.startPlacement", workspaceId: base.ws.id, sessionId: "s1" } as never, { reply() {} });
@@ -469,7 +471,7 @@ test("run: a widget submitted while the command ran is rejected, not logged", as
 
 // --- several users ---
 
-function multiSetup(multiUser = true, canAuthor?: (p: string | undefined) => boolean) {
+function multiSetup(multiUser = true, canAuthor?: (p: string | undefined) => boolean, cap?: number) {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-page-multi-")));
 	dirs.push(base);
 	const store = new LearnStore(join(base, "home"));
@@ -477,11 +479,15 @@ function multiSetup(multiUser = true, canAuthor?: (p: string | undefined) => boo
 	const live = new Map<string, { cwd: string; owner?: string }>();
 	const calls: string[] = [];
 	const session = (id: string, cwd: string) => ({ cwd, busy: false, after: async () => void calls.push(id) });
+	const listeners = new Set<(e: { type: string; owner?: string }) => void>();
 	const sessions = {
 		all: (principal?: string) => [...live].filter(([, s]) => principal === undefined || s.owner === principal).map(([id, s]) => ({ id, owner: s.owner, session: session(id, s.cwd) })),
+		subscribe: (fn: (e: { type: string; owner?: string }) => void) => (listeners.add(fn), () => void listeners.delete(fn)),
 	};
+	const emit = (e: { type: string; owner?: string }) => listeners.forEach((l) => l(e));
+	const newChats: [string, string | undefined][] = [];
 	const opened: [string, string | undefined][] = [];
-	const page = learnPage(store, { sessions, openWorkspace: (id, p) => (opened.push([id, p]), { sessionId: `session-${id}` }), multiUser, canAuthor, onError: () => {} });
+	const page = learnPage(store, { sessions, openWorkspace: (id, p) => (opened.push([id, p]), { sessionId: `session-${id}` }), newChat: (id, p) => (newChats.push([id, p]), { sessionId: `chat-${id}` }), maxChatsPerWorkspace: cap, multiUser, canAuthor, onError: () => {} });
 	const replies: any[] = [];
 	const as = (principal: string | undefined) => (msg: Record<string, unknown>) => page.onMessage(msg as never, { reply: (m) => void replies.push(m), principal });
 	const alice = store.createWorkspace({ name: "Alice course", owner: "alice" });
@@ -490,7 +496,7 @@ function multiSetup(multiUser = true, canAuthor?: (p: string | undefined) => boo
 	live.set("sb", { cwd: store.dirOf(bob.id), owner: "bob" });
 	live.set("la", { cwd: store.rootOf("alice"), owner: "alice" });
 	live.set("lb", { cwd: store.rootOf("bob"), owner: "bob" });
-	return { store, page, as, replies, alice, bob, opened, calls, live };
+	return { store, page, as, replies, alice, bob, opened, calls, live, emit, listeners, newChats };
 }
 
 test("a principal's list holds only their workspaces and their own root", () => {
@@ -500,11 +506,11 @@ test("a principal's list holds only their workspaces and their own root", () => 
 	expect(replies[0].root).toBe(store.rootOf("alice"));
 	const sent: any[] = [];
 	page.onConnect((m) => sent.push(m), { sessionId: "la", session: { cwd: store.rootOf("alice") }, principal: "alice" });
-	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces", "learn.plan"]);
+	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces", "learn.chats", "learn.plan"]);
 	expect(sent[0].root).toBe(store.rootOf("alice"));
 	const inWs: any[] = [];
 	page.onConnect((m) => inWs.push(m), { sessionId: "sa", session: { cwd: store.dirOf(alice.id) }, principal: "alice" });
-	expect(inWs.map((m) => m.type)).toEqual(["learn.workspaces", "learn.workspace"]);
+	expect(inWs.map((m) => m.type)).toEqual(["learn.workspaces", "learn.chats", "learn.workspace"]);
 });
 
 test("another user's workspace is refused like an unknown id, by every handler", () => {
@@ -519,6 +525,7 @@ test("another user's workspace is refused like an unknown id, by every handler",
 	unknown("learn.get");
 	unknown("learn.update", { name: "x" });
 	unknown("learn.open");
+	unknown("learn.newChat");
 	unknown("learn.addFile", { name: "a.txt", data: "" });
 	unknown("learn.addNote", { title: "t", text: "x" });
 	unknown("learn.addLink", { url: "https://example.com" });
@@ -610,7 +617,7 @@ test("onConnect sends no snapshot of a workspace the principal doesn't own", () 
 	const { page, store, bob } = multiSetup();
 	const sent: any[] = [];
 	page.onConnect((m) => sent.push(m), { sessionId: "x", session: { cwd: store.dirOf(bob.id) }, principal: "alice" });
-	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces"]);
+	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces", "learn.chats"]);
 });
 
 // --- vm terminal exercises ---
@@ -802,4 +809,61 @@ test("without canAuthor everyone may author", () => {
 	as("bob")({ type: "learn.list" });
 	expect(replies[0].canAuthor).toBeUndefined();
 	expect(refused(as("bob"), { type: "learn.createFromPlan", sessionId: "lb" })).toContain("no plan");
+});
+
+test("learn.newChat: opens a fresh chat through newChat and replies learn.opened; refusals are readable", () => {
+	const { as, replies, alice, bob, newChats } = multiSetup();
+	const send = as("alice");
+	expect(send({ type: "learn.newChat", workspaceId: alice.id })).toBe(true);
+	expect(replies.at(-1)).toEqual({ type: "learn.opened", workspaceId: alice.id, sessionId: `chat-${alice.id}` });
+	expect(newChats).toEqual([[alice.id, "alice"]]);
+	expect(refused(send, { type: "learn.newChat", workspaceId: bob.id })).toContain("There is no workspace");
+	expect(refused(send, { type: "learn.newChat" })).toContain("workspace id");
+});
+
+test("learn.chats: the principal's workspace chats and the cap on connect; lobby chats and other users' are not listed", () => {
+	const { page, alice, store, live } = multiSetup(true, undefined, 3);
+	live.set("sa2", { cwd: store.dirOf(alice.id), owner: "alice" });
+	const sent: any[] = [];
+	page.onConnect((m) => sent.push(m), { sessionId: "sa", session: { cwd: store.dirOf(alice.id) }, principal: "alice" });
+	const chats = sent.find((m) => m.type === "learn.chats");
+	expect(chats).toEqual({ type: "learn.chats", chats: [{ sessionId: "sa", workspaceId: alice.id }, { sessionId: "sa2", workspaceId: alice.id }], maxPerWorkspace: 3 });
+	const none = multiSetup();
+	const s2: any[] = [];
+	none.page.onConnect((m) => s2.push(m), { sessionId: "sb", session: { cwd: none.store.dirOf(none.bob.id) }, principal: "bob" });
+	expect(s2.find((m) => m.type === "learn.chats")).toEqual({ type: "learn.chats", chats: [{ sessionId: "sb", workspaceId: none.bob.id }] });
+});
+
+test("learn.chats is published to the owner when a session is added, removed or reordered, not when it changes; stop unsubscribes", () => {
+	const { page, emit, listeners, live, store, alice } = multiSetup();
+	const out: [any, string | undefined][] = [];
+	const stop = page.publishTo((m, p) => void out.push([m, p]));
+	expect(listeners.size).toBe(1);
+	live.set("sa2", { cwd: store.dirOf(alice.id), owner: "alice" });
+	emit({ type: "added", owner: "alice" });
+	emit({ type: "changed", owner: "alice" });
+	expect(out).toHaveLength(1);
+	expect(out[0]![1]).toBe("alice");
+	expect(out[0]![0].chats.map((c: any) => c.sessionId)).toEqual(["sa", "sa2"]);
+	live.delete("sa2");
+	emit({ type: "removed", owner: "alice" });
+	expect(out.at(-1)![0].chats.map((c: any) => c.sessionId)).toEqual(["sa"]);
+	emit({ type: "reordered", owner: "bob" });
+	expect(out.at(-1)![1]).toBe("bob");
+	expect(out.at(-1)![0].chats.map((c: any) => c.sessionId)).toEqual(["sb"]);
+	// unowned sessions: hidden with multiUser
+	const n = out.length;
+	emit({ type: "added" });
+	expect(out).toHaveLength(n);
+	stop();
+	expect(listeners.size).toBe(0);
+});
+
+test("learn.chats for unowned sessions goes to everyone in single-user use", () => {
+	const { page, emit } = multiSetup(false);
+	const out: [any, string | undefined][] = [];
+	page.publishTo((m, p) => void out.push([m, p]));
+	emit({ type: "added" });
+	expect(out).toHaveLength(1);
+	expect(out[0]![1]).toBeUndefined();
 });

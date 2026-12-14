@@ -607,6 +607,10 @@ export type LearnClientMessage =
 	| { type: "learn.update"; id?: string; workspaceId: string; name?: string; goal?: string; target?: Level }
 	/** Opens the workspace's session (its live one, else the latest saved one, else a new one); replies learn.opened. */
 	| { type: "learn.open"; id?: string; workspaceId: string }
+	/** Opens a fresh session in the workspace (the same tutor context; progress is per workspace, so it is shared with
+	 *  the workspace's other chats); replies learn.opened. Refused with a sentence when the host's cap on open chats per
+	 *  workspace (`maxPerWorkspace` of learn.chats) is reached. */
+	| { type: "learn.newChat"; id?: string; workspaceId: string }
 	/** data: base64 without a data: prefix. */
 	| { type: "learn.addFile"; id?: string; workspaceId: string; name: string; mimeType?: string; data: string }
 	| { type: "learn.addNote"; id?: string; workspaceId: string; title: string; text: string }
@@ -630,8 +634,11 @@ export type LearnServerMessage =
 	| { type: "learn.workspaces"; id?: string; workspaces: WorkspaceSummary[]; root: string; /** False when the host does not let this user author courses (LearnPageOptions.canAuthor): the page hides the plan card's attachments and create button. Absent: true. */ canAuthor?: boolean }
 	/** One workspace in full; sent on learn.get (as the reply) and to every client after a change to it. */
 	| { type: "learn.workspace"; id?: string; snapshot: WorkspaceSnapshot }
-	/** Reply to learn.createFromPlan / learn.open: the session to switch to. */
+	/** Reply to learn.createFromPlan / learn.open / learn.newChat: the session to switch to. */
 	| { type: "learn.opened"; id?: string; workspaceId: string; sessionId: string }
+	/** The principal's live sessions that are in a workspace (lobby sessions are not listed), and the cap on them per
+	 *  workspace; sent on connect and to the owner whenever a session is added or removed. */
+	| { type: "learn.chats"; id?: string; chats: { sessionId: string; workspaceId: string }[]; /** Most open chats one workspace may have (the host's `maxChatsPerWorkspace`). Absent: no cap. */ maxPerWorkspace?: number }
 	/** A lobby chat's planning; sent on connect to a lobby session's client, as the reply to learn.getPlan, and to every
 	 *  client after any change to that chat's plan or files (the page keeps the one for the session it shows). */
 	| { type: "learn.plan"; id?: string; snapshot: PlanSnapshot }
