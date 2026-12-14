@@ -228,6 +228,7 @@ const serve = (p: number) =>
 		updater,
 		webDir,
 		appName: APP_NAME,
+		version: pkg.version,
 		remoteControl: remote,
 		extensions: [page.extension],
 		...(cfg.vm && { contentSecurityPolicy: vmPageCsp, pageHeaders: vmPageHeaders }),

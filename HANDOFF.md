@@ -1,10 +1,14 @@
 # Handoff: what the ouroboros packages still need for clean reuse
 
-metalearn is built on `@get-ouroboros/ouroboros-core`, `@get-ouroboros/ouroboros-server`, `@get-ouroboros/ouroboros-client`, `@get-ouroboros/ouroboros-web` and `@get-ouroboros/ouroboros-terminal` **7.5.0**. This lists only what needs a change in the upstream ouroboros packages.
+metalearn is built on `@get-ouroboros/ouroboros-core`, `@get-ouroboros/ouroboros-server`, `@get-ouroboros/ouroboros-client`, `@get-ouroboros/ouroboros-web` and `@get-ouroboros/ouroboros-terminal` **7.6.0**. This lists only what needs a change in the upstream ouroboros packages.
 
 ## Still open
 
 Nothing.
+
+## Resolved in 7.6.0
+
+- Naming the host app in the sidebar's version label: upstream now shows `appName` with the version from `startServer`'s `version` option. The CLI (`src/index.ts`) passes metalearn's package version, and `startMetalearn` (`packages/server/src/embed.ts`) passes its new `version` option, by default the `@get-ouroboros/metalearn-server` package version, so the label reads "metalearn v0.1.0" instead of "Ouroboros v7.5.0".
 
 ## Resolved in 7.0.0
 

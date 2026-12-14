@@ -17,6 +17,7 @@ import {
 import { compiled } from "@get-ouroboros/ouroboros-core/compiled";
 import type { Effort, FeedbackEntry, HostLink } from "@get-ouroboros/ouroboros-protocol";
 import { startServer, type ServerOptions, WakeLock } from "@get-ouroboros/ouroboros-server";
+import pkg from "../package.json" with { type: "json" };
 import { metalearnWebDir } from "./web-dir.ts";
 import { learnPage } from "./page.ts";
 import { vmPageCsp, vmPageHeaders } from "@get-ouroboros/metalearn-vm/server";
@@ -193,6 +194,9 @@ export interface MetalearnOptions {
 	 *  their own; may be async. An `href` must be a same-origin path (`/admin`), others are dropped; `method: "post"`
 	 *  makes the link a form POST. Default: none. */
 	links?: LinksFn;
+	/** The version shown in the sidebar after the app's name ("metalearn v1.2.0"): upstream's `version`. Default: this
+	 *  package's version. */
+	version?: string;
 }
 
 export interface Metalearn {
@@ -343,6 +347,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			// The compiled executable serves the page it embeds, and startServer ignores webDir then.
 			webDir: options.webDir ?? (compiled ? undefined : metalearnWebDir()),
 			appName: APP_NAME,
+			version: options.version ?? pkg.version,
 			extensions: [page.extension],
 			...(csp && { contentSecurityPolicy: csp }),
 			...(headers && { pageHeaders: headers }),
