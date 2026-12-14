@@ -473,3 +473,29 @@ test("links: each user gets their own links to the host's pages, unsafe ones dro
 		c.close();
 	}
 });
+
+test("closeUser closes one user's sessions and sockets, keeps the others', and the workspace can be opened again", async () => {
+	const { m } = await startMulti();
+	const course = m.store.createWorkspace({ name: "Bob's course", owner: "bob" });
+	const a = await connect(m, "alice");
+	const b = await connect(m, "bob");
+	try {
+		await a.waitFor((x) => x.type === "learn.workspaces");
+		await b.waitFor((x) => x.type === "learn.workspaces");
+		const aliceId = m.sessions.all("alice")[0]!.id;
+		const bobId = m.sessions.all("bob")[0]!.id;
+		const closed = new Promise<void>((resolve) => b.ws.addEventListener("close", () => resolve()));
+		await m.closeUser("bob");
+		await closed;
+		expect(m.sessions.all("bob")).toHaveLength(0);
+		expect(m.sessions.all("alice").map((e) => e.id)).toEqual([aliceId]);
+		expect(a.ws.readyState).toBe(WebSocket.OPEN);
+		// no replacement is opened; open() makes a new session of the workspace
+		const reopened = m.open(course.id, "bob");
+		expect(reopened.sessionId).not.toBe(bobId);
+		expect(m.sessions.all("bob").map((e) => e.id)).toEqual([reopened.sessionId]);
+	} finally {
+		a.close();
+		b.close();
+	}
+});

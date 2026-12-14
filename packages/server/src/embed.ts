@@ -2,9 +2,9 @@
 // keys or signals, prints nothing (warnings go to `onWarning`), never calls process.exit, and has no restart, updater
 // or remote control. The host owns the process; call `stop()` to release everything metalearn opened.
 
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import {
+	type ApiUsage,
 	appHome,
 	FeedbackStore,
 	feedbackPath,
@@ -14,8 +14,10 @@ import {
 	SettingsStore,
 	settingsPath,
 } from "@get-ouroboros/ouroboros-core";
-import type { Effort } from "@get-ouroboros/ouroboros-protocol";
+import { compiled } from "@get-ouroboros/ouroboros-core/compiled";
+import type { Effort, HostLink } from "@get-ouroboros/ouroboros-protocol";
 import { startServer, type ServerOptions, WakeLock } from "@get-ouroboros/ouroboros-server";
+import { metalearnWebDir } from "./web-dir.ts";
 import { learnPage } from "./page.ts";
 import { vmPageCsp, vmPageHeaders } from "@get-ouroboros/metalearn-vm/server";
 import {
@@ -34,8 +36,22 @@ import {
 } from "@get-ouroboros/metalearn-core";
 
 
-/** The built page (`bun run build`) inside @get-ouroboros/metalearn-web, found through its package.json. */
-const defaultWebDir = () => join(dirname(fileURLToPath(import.meta.resolve("@get-ouroboros/metalearn-web/package.json"))), "dist");
+/** Maps a request to a user id (the principal), or undefined to refuse it (401): upstream's `authenticate`. */
+export type AuthenticateFn = (req: Request) => string | undefined | Promise<string | undefined>;
+/** The links to show a user in the page's sidebar: upstream's `links`. */
+export type LinksFn = (owner: string | undefined) => HostLink[] | Promise<HostLink[]>;
+/** The page's Content-Security-Policy directives: upstream's `contentSecurityPolicy`. */
+export type CspFn = (directives: Record<string, string[]>) => Record<string, string[]>;
+/** The page's response headers for a file: upstream's `pageHeaders`. */
+export type PageHeadersFn = (headers: Record<string, string>, file: string) => Record<string, string>;
+/** A client message and who sent it: upstream's `authorizeMessage`. */
+export type AuthorizeMessageFn = (msg: { type: string; [key: string]: unknown }, ctx: { principal?: string; sessionId: string }) => unknown | Promise<unknown>;
+/** Added to the environment of every query: a record, or a function of the session's owner. */
+export type EnvOption = Record<string, string> | ((owner: string | undefined) => Record<string, string> | undefined);
+/** The model and effort the tutor must use for an owner. */
+export type TutorFn = (owner: string | undefined) => { model?: string; effort?: Effort } | undefined;
+/** Receives each Claude API response's usage with the session's owner. */
+export type UsageFn = (owner: string | undefined, usage: ApiUsage) => void;
 
 /** `a` then `b`, each applied to what the one before returned; undefined when neither is given. */
 function composed<T, A extends unknown[]>(a: ((x: T, ...rest: A) => T) | undefined, b: ((x: T, ...rest: A) => T) | undefined): ((x: T, ...rest: A) => T) | undefined {
@@ -90,10 +106,10 @@ export interface MetalearnOptions {
 	/** Adjusts the page's Content-Security-Policy directives, after metalearn's own (the VM's, when it is on): given the
 	 *  directives so far, returns the ones to send, e.g. to add a gateway's WebSocket origin to connect-src. Default:
 	 *  metalearn's. */
-	contentSecurityPolicy?: ServerOptions["contentSecurityPolicy"];
+	contentSecurityPolicy?: CspFn;
 	/** Adjusts the page's response headers, after metalearn's own (the VM's cross-origin isolation, when it is on): given
 	 *  the headers so far, returns the ones to send. Default: metalearn's. */
-	pageHeaders?: ServerOptions["pageHeaders"];
+	pageHeaders?: PageHeadersFn;
 	/** Whether host terminal exercises are on: the tutor's `environment: "host"` exercises, the learner's unsandboxed bash
 	 *  in its scratch folder (`learn.run`). A function is asked with the owner at every query and every `learn.run`, so a
 	 *  change applies from the next one; the tutor's prompt, `workspace_status`, `skill_map_save` and `show_exercise`
@@ -116,24 +132,24 @@ export interface MetalearnOptions {
 	createTutor?: SessionDeps["createTutor"];
 	/** Added to the environment of every query of the tutor and its side chats, idle ones (model list) included, merged
 	 *  over process.env. A function is asked at each query with the session's owner (undefined in single-user use). */
-	env?: SessionDeps["env"];
+	env?: EnvOption;
 	/** The model and effort the tutor must use for the owner, read at every real query: they win over the session's own,
 	 *  saved or chosen on the page, and over `model` and `effort`. `model` is `claude:<id>` or a bare id.
 	 *  The server refuses the page's changes of what is fixed (setModel, setEffort, and a chat or edit carrying another
 	 *  model or effort); the pickers show it as fixed. Asked again when a client connects and before each message, so a
 	 *  change made while a session lives (an admin's edit) reaches the session's pickers and refusals then; the model and
 	 *  effort the tutor runs follow at its next query. */
-	tutor?: SessionDeps["forceTutor"];
+	tutor?: TutorFn;
 	/** Called once per Claude API response of the tutor, its /btw side chats and the lobby Planner (subagent and
 	 *  `unattributed` remainders included), with the session's owner: the principal from `authenticate`, undefined in
 	 *  single-user use. A throw is ignored. */
-	onUsage?: SessionDeps["onUsage"];
+	onUsage?: UsageFn;
 	/** Signs users in: maps a request to a user id (the principal), or undefined to refuse it (401). With it one process
 	 *  serves many users, each seeing only their own workspaces, chats, plans, settings and feedback, and the access token
 	 *  is not used. Without it metalearn is single-user. A host that builds courses or reads progress for a user goes
 	 *  through `store` with that owner (`savePlan(sessionId, input, owner)` then `createFromPlan(sessionId)`,
 	 *  `listWorkspaces(owner)`), opens their session with `open` and pushes messages with `publish`. */
-	authenticate?: ServerOptions["authenticate"];
+	authenticate?: AuthenticateFn;
 	/** With `authenticate`: the folder holding a user's settings.json and feedback.jsonl. Default:
 	 *  <home>/users/<the user id as a folder name, as under the workspaces root>. */
 	userDir?: (principal: string) => string;
@@ -148,12 +164,12 @@ export interface MetalearnOptions {
 	 *  re-reads `tutor`'s fix and never refuses), with the same arguments; its verdict is the server's (undefined or true
 	 *  lets the message through, an object with a string `type` replaces it, false or a throw refuses it). It runs before
 	 *  the `hosted` refusals, so it sees host-wide messages too. Default: none. */
-	authorizeMessage?: ServerOptions["authorizeMessage"];
+	authorizeMessage?: AuthorizeMessageFn;
 	/** Links to the host's own pages (e.g. "Admin", "Courses", "Sign out"), shown in the page's sidebar: upstream's
 	 *  `links`. Called once per connecting client with its principal (undefined in single-user use), so each user can get
 	 *  their own; may be async. An `href` must be a same-origin path (`/admin`), others are dropped; `method: "post"`
 	 *  makes the link a form POST. Default: none. */
-	links?: ServerOptions["links"];
+	links?: LinksFn;
 }
 
 export interface Metalearn {
@@ -163,12 +179,18 @@ export interface Metalearn {
 	port: number;
 	token: string;
 	store: LearnStore;
+	/** @deprecated The manager of ouroboros-core; use `open`, `closeUser` and `publish`. */
 	sessions: SessionManager;
 	/** Opens (or reuses) the session of workspace `workspaceId` for `principal` (undefined in single-user use); throws a
 	 *  sentence when the workspace is not theirs. */
 	open(workspaceId: string, principal?: string): { sessionId: string };
 	/** Sends a message to every connected client, or with `principal` to that user's clients only. */
 	publish(msg: { type: string }, principal?: string): void;
+	/** Closes and saves every live session of `principal` and closes their open sockets, without opening a replacement;
+	 *  the user's next connection starts afresh (their newest workspace's session, else a new lobby). To shut a user out,
+	 *  make `authenticate` refuse them first, then call this: a connection already past `authenticate` may still open a
+	 *  new session. */
+	closeUser(principal: string): Promise<void>;
 	/** Closes the server, the learner's shells and every session, saves the transcripts and releases the wake lock and
 	 *  the store. Safe to call more than once. */
 	stop(): Promise<void>;
@@ -278,7 +300,8 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			...(settings && wakeLock && { settings, wakeLock }),
 			feedback,
 			...(authenticate && { authenticate, onFirstSession: (p: string) => openFirst(p), ...(!hosted && { settingsFor: settingsOf }), feedbackFor: feedbackOf }),
-			webDir: options.webDir ?? defaultWebDir(),
+			// The compiled executable serves the page it embeds, and startServer ignores webDir then.
+			webDir: options.webDir ?? (compiled ? undefined : metalearnWebDir()),
 			appName: APP_NAME,
 			extensions: [page.extension],
 			...(csp && { contentSecurityPolicy: csp }),
@@ -305,6 +328,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			sessions: manager,
 			open: (workspaceId, principal) => openWorkspace(deps, manager, workspaceId, principal),
 			publish: (msg, principal) => s.publish(msg, principal),
+			closeUser: async (principal) => void (await manager.closeOwner(principal)),
 			stop,
 		};
 	} catch (e) {
