@@ -241,7 +241,7 @@ test("settings and feedback are kept per user under userDir (default <home>/user
 	}
 });
 
-test("feedbackVisible hides the feedback panel from a user while their tutors' reports are kept", async () => {
+test("feedbackVisible hides the feedback panel from a user while their tutors' reports are kept and listFeedback reads them", async () => {
 	const { m, base } = await startMulti({ feedbackVisible: (owner) => owner === "admin" });
 	const admin = await connect(m, "admin");
 	const bob = await connect(m, "bob");
@@ -255,14 +255,15 @@ test("feedbackVisible hides the feedback panel from a user while their tutors' r
 		await Bun.sleep(200);
 		// bob gets no list, at connect or after his tutor's report, and can't delete or dismiss
 		expect(bob.got.some((x) => x.type === "feedback")).toBe(false);
-		const file = Bun.file(join(base, "home", "users", "bob", "feedback.jsonl"));
-		const stored = await file.text();
-		const entry = JSON.parse(stored);
-		expect(entry.title).toBe("from bob");
-		bob.ws.send(JSON.stringify({ type: "deleteFeedback", feedbackId: entry.id }));
-		bob.ws.send(JSON.stringify({ type: "dismissFeedback", feedbackId: entry.id, dismissed: true }));
+		const [entry] = m.listFeedback("bob");
+		expect(entry!.title).toBe("from bob");
+		expect(existsSync(join(base, "home", "users", "bob", "feedback.jsonl"))).toBe(true);
+		bob.ws.send(JSON.stringify({ type: "deleteFeedback", feedbackId: entry!.id }));
+		bob.ws.send(JSON.stringify({ type: "dismissFeedback", feedbackId: entry!.id, dismissed: true }));
 		await Bun.sleep(200);
-		expect(await file.text()).toBe(stored);
+		expect(m.listFeedback("bob")).toEqual([entry!]);
+		expect(m.listFeedback("admin").map((e) => e.title)).toEqual(["from admin"]);
+		expect(m.listFeedback()).toEqual([]);
 	} finally {
 		admin.close();
 		bob.close();

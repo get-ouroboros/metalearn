@@ -15,7 +15,7 @@ import {
 	settingsPath,
 } from "@get-ouroboros/ouroboros-core";
 import { compiled } from "@get-ouroboros/ouroboros-core/compiled";
-import type { Effort, HostLink } from "@get-ouroboros/ouroboros-protocol";
+import type { Effort, FeedbackEntry, HostLink } from "@get-ouroboros/ouroboros-protocol";
 import { startServer, type ServerOptions, WakeLock } from "@get-ouroboros/ouroboros-server";
 import { metalearnWebDir } from "./web-dir.ts";
 import { learnPage } from "./page.ts";
@@ -167,7 +167,7 @@ export interface MetalearnOptions {
 	/** With `authenticate`: whether `owner` sees the page's feedback panel (the agents' reports about the harness):
 	 *  upstream's `feedbackVisible`, asked once when a client connects. A user who doesn't gets no feedback list, then or
 	 *  on later changes, and their deleteFeedback and dismissFeedback are refused; their tutors' reports are still stored
-	 *  in their own feedback.jsonl. A throw counts as hidden. Default: everyone sees it.
+	 *  in their own feedback.jsonl (read them with `listFeedback`). A throw counts as hidden. Default: everyone sees it.
 	 *  Ignored without `authenticate`. */
 	feedbackVisible?: (owner: string) => boolean;
 	/** With `authenticate`: the folder holding a user's settings.json and feedback.jsonl. Default:
@@ -210,6 +210,10 @@ export interface Metalearn {
 	newChat(workspaceId: string, principal?: string): { sessionId: string };
 	/** Sends a message to every connected client, or with `principal` to that user's clients only. */
 	publish(msg: { type: string }, principal?: string): void;
+	/** The newest `limit` (default 100) feedback reports of `principal`'s agents, oldest first, whether or not
+	 *  `feedbackVisible` shows them the panel; without `principal` (single-user use), the home store's. With
+	 *  `authenticate` every user has their own store, so a principal is needed to read theirs. */
+	listFeedback(principal?: string, limit?: number): FeedbackEntry[];
 	/** Closes and saves every live session of `principal` and closes their open sockets, without opening a replacement;
 	 *  the user's next connection starts afresh (their newest workspace's session, else a new lobby). To shut a user out,
 	 *  make `authenticate` refuse them first, then call this: a connection already past `authenticate` may still open a
@@ -359,6 +363,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			open: (workspaceId, principal) => openWorkspace(deps, manager, workspaceId, principal),
 			newChat: (workspaceId, principal) => newWorkspaceChat(deps, manager, workspaceId, principal),
 			publish: (msg, principal) => s.publish(msg, principal),
+			listFeedback: (principal, limit) => (authenticate && principal !== undefined ? feedbackOf(principal) : feedback).list(limit),
 			closeUser: async (principal) => void (await manager.closeOwner(principal)),
 			stop,
 		};

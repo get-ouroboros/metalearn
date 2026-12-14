@@ -5,7 +5,7 @@ export type { ApiUsage } from "@get-ouroboros/ouroboros-core";
 export type { HostLink } from "@get-ouroboros/ouroboros-protocol";
 export { MAX_MESSAGE_BYTES } from "@get-ouroboros/ouroboros-server";
 export { DEFAULTS, type CodeMode, type LearnStore } from "@get-ouroboros/metalearn-core";
-export type { Effort } from "@get-ouroboros/ouroboros-protocol";
+export type { Effort, FeedbackEntry } from "@get-ouroboros/ouroboros-protocol";
 export {
 	type AuthenticateFn,
 	type AuthorizeMessageFn,
