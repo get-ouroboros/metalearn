@@ -13,7 +13,7 @@ afterEach(() => {
 	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function setup(terminal?: TerminalRunner, vm?: boolean, hostTerminal?: (principal: string | undefined) => boolean) {
+function setup(terminal?: TerminalRunner, vm?: boolean, hostTerminal?: (principal: string | undefined) => boolean, demos = true) {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-page-")));
 	dirs.push(base);
 	const store = new LearnStore(join(base, "home"));
@@ -36,6 +36,7 @@ function setup(terminal?: TerminalRunner, vm?: boolean, hostTerminal?: (principa
 		terminal,
 		hostTerminal,
 		vm,
+		demos,
 	});
 	const replies: unknown[] = [];
 	const send = (msg: Record<string, unknown>) => page.onMessage(msg as never, { reply: (m) => void replies.push(m) });
@@ -57,13 +58,14 @@ test("onConnect: the list with the root, and the snapshot of the session's works
 	const { store, page, ws } = setup();
 	const sent: any[] = [];
 	page.onConnect((m) => sent.push(m), { sessionId: "s1", session: { cwd: store.dirOf(ws.id) } });
-	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces", "learn.chats", "learn.workspace"]);
-	expect(sent[0].root).toBe(store.workspacesRoot);
-	expect(sent[0].workspaces[0].id).toBe(ws.id);
-	expect(sent[2].snapshot.workspace.id).toBe(ws.id);
+	expect(sent.map((m) => m.type)).toEqual(["learn.config", "learn.workspaces", "learn.chats", "learn.workspace"]);
+	expect(sent[0]).toEqual({ type: "learn.config", demos: true });
+	expect(sent[1].root).toBe(store.workspacesRoot);
+	expect(sent[1].workspaces[0].id).toBe(ws.id);
+	expect(sent[3].snapshot.workspace.id).toBe(ws.id);
 	const lobby: any[] = [];
 	page.onConnect((m) => lobby.push(m), { sessionId: "l", session: { cwd: store.workspacesRoot } });
-	expect(lobby.map((m) => m.type)).toEqual(["learn.workspaces", "learn.chats", "learn.plan"]);
+	expect(lobby.map((m) => m.type)).toEqual(["learn.config", "learn.workspaces", "learn.chats", "learn.plan"]);
 });
 
 test("other message types are not ours", () => {
@@ -142,8 +144,8 @@ test("onConnect to a lobby session sends its plan snapshot too", () => {
 	store.savePlan("lobby-1", planInput);
 	const sent: any[] = [];
 	page.onConnect((m) => sent.push(m), { sessionId: "lobby-1", session: { cwd: store.workspacesRoot } });
-	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces", "learn.chats", "learn.plan"]);
-	expect(sent[2].snapshot.plan.name).toBe("Calculus");
+	expect(sent.map((m) => m.type)).toEqual(["learn.config", "learn.workspaces", "learn.chats", "learn.plan"]);
+	expect(sent[3].snapshot.plan.name).toBe("Calculus");
 });
 
 test("publishTo also publishes a changed plan, and stops both subscriptions", () => {
@@ -521,11 +523,11 @@ test("a principal's list holds only their workspaces and their own root", () => 
 	expect(replies[0].root).toBe(store.rootOf("alice"));
 	const sent: any[] = [];
 	page.onConnect((m) => sent.push(m), { sessionId: "la", session: { cwd: store.rootOf("alice") }, principal: "alice" });
-	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces", "learn.chats", "learn.plan"]);
-	expect(sent[0].root).toBe(store.rootOf("alice"));
+	expect(sent.map((m) => m.type)).toEqual(["learn.config", "learn.workspaces", "learn.chats", "learn.plan"]);
+	expect(sent[1].root).toBe(store.rootOf("alice"));
 	const inWs: any[] = [];
 	page.onConnect((m) => inWs.push(m), { sessionId: "sa", session: { cwd: store.dirOf(alice.id) }, principal: "alice" });
-	expect(inWs.map((m) => m.type)).toEqual(["learn.workspaces", "learn.chats", "learn.workspace"]);
+	expect(inWs.map((m) => m.type)).toEqual(["learn.config", "learn.workspaces", "learn.chats", "learn.workspace"]);
 });
 
 test("another user's workspace is refused like an unknown id, by every handler", () => {
@@ -633,7 +635,7 @@ test("onConnect sends no snapshot of a workspace the principal doesn't own", () 
 	const { page, store, bob } = multiSetup();
 	const sent: any[] = [];
 	page.onConnect((m) => sent.push(m), { sessionId: "x", session: { cwd: store.dirOf(bob.id) }, principal: "alice" });
-	expect(sent.map((m) => m.type)).toEqual(["learn.workspaces", "learn.chats"]);
+	expect(sent.map((m) => m.type)).toEqual(["learn.config", "learn.workspaces", "learn.chats"]);
 });
 
 // --- vm terminal exercises ---
@@ -813,7 +815,7 @@ test("canAuthor: a user who may not author courses is refused the authoring mess
 	expect(replies[1].canAuthor).toBeUndefined();
 	const sent: any[] = [];
 	page.onConnect((m) => sent.push(m), { sessionId: "lb", session: { cwd: store.rootOf("bob") }, principal: "bob" });
-	expect(sent[0]).toMatchObject({ type: "learn.workspaces", canAuthor: false });
+	expect(sent[1]).toMatchObject({ type: "learn.workspaces", canAuthor: false });
 	// other messages still work for bob
 	as("bob")({ type: "learn.get", workspaceId: multiBob(store) });
 });
@@ -882,4 +884,26 @@ test("learn.chats for unowned sessions goes to everyone in single-user use", () 
 	emit({ type: "added" });
 	expect(out).toHaveLength(1);
 	expect(out[0]![1]).toBeUndefined();
+});
+
+test("demoExercise: shows the example exercise as a widget, refuses with the VM off, an unknown demo or no skill map", () => {
+	const { send, ws, store, replies } = vmSetup();
+	send({ type: "learn.demoExercise", workspaceId: ws.id, sessionId: "s1", demo: "cluster" });
+	expect(replies.shift()).toEqual({ type: "learn.ok" });
+	const widgets = store.listWidgets(ws.id, { status: "open" });
+	expect(widgets).toHaveLength(1);
+	expect(widgets[0]?.payload).toMatchObject({ kind: "exercise", title: "Demo: cluster", environment: "vm", vmFeatures: ["k3s"], vmNodes: ["control", "worker"], subskillIds: ["a"] });
+	expect(widgets[0]?.sessionId).toBe("s1");
+	expect(refused(send, { type: "learn.demoExercise", workspaceId: ws.id, sessionId: "s1", demo: "nope" })).toContain("git, k3s, cluster");
+	expect(refused(send, { type: "learn.demoExercise", workspaceId: ws.id, sessionId: "gone", demo: "git" })).toContain("not open any more");
+	const off = vmSetup(false);
+	expect(refused(off.send, { type: "learn.demoExercise", workspaceId: off.ws.id, sessionId: "s1", demo: "git" })).toContain("not available");
+	expect(off.store.listWidgets(off.ws.id, { status: "open" }).filter((w) => w.payload.kind === "exercise")).toHaveLength(0);
+	const noDemos = setup(undefined, true, undefined, false);
+	expect(refused(noDemos.send, { type: "learn.demoExercise", workspaceId: noDemos.ws.id, sessionId: "s1", demo: "git" })).toContain("development mode");
+	const sent: any[] = [];
+	noDemos.page.onConnect((m) => sent.push(m), { sessionId: "s1", session: { cwd: noDemos.store.dirOf(noDemos.ws.id) } });
+	expect(sent[0]).toEqual({ type: "learn.config", demos: false });
+	const bare = setup(undefined, true);
+	expect(refused(bare.send, { type: "learn.demoExercise", workspaceId: bare.ws.id, sessionId: "s1", demo: "git" })).toContain("skill map");
 });

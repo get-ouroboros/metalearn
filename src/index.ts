@@ -198,7 +198,7 @@ process.on("unhandledRejection", crash);
 // The learner's shells for terminal exercises; --no-run-code turns them off.
 const terminal = cfg.code === "off" ? undefined : createTerminalRunner();
 process.on("exit", () => terminal?.closeAll());
-const page = learnPage(store, { sessions, terminal, vm: cfg.vm, openWorkspace: (id) => openWorkspace(deps, sessions, id), newChat: (id) => newWorkspaceChat(deps, sessions, id), onError: (e) => printWarning(e.message) });
+const page = learnPage(store, { sessions, terminal, vm: cfg.vm, demos: !compiled, openWorkspace: (id) => openWorkspace(deps, sessions, id), newChat: (id) => newWorkspaceChat(deps, sessions, id), onError: (e) => printWarning(e.message) });
 const isPortTaken = (e: unknown) => (e as { code?: string }).code === "EADDRINUSE";
 // Set when a /restart or a quit begins; the key handler, rebuild and restart check it.
 let quitting = false;

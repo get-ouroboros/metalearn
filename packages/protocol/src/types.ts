@@ -325,6 +325,11 @@ export const terminalEnvironment = (payload: ExercisePayload): TerminalEnvironme
  *    pull images through the server's allowlisted registry route (VM_REGISTRY_PATH, VM_REGISTRY_IMAGES). `kubectl` works
  *    for root and for `user`. */
 export const VM_FEATURES = ["git", "k3s"] as const;
+
+/** The example exercises `/demo` shows (learn.demoExercise). */
+export const DEMOS = ["git", "k3s", "cluster"] as const;
+export type Demo = (typeof DEMOS)[number];
+export const isDemo = (v: unknown): v is Demo => typeof v === "string" && (DEMOS as readonly string[]).includes(v);
 export type VmFeature = (typeof VM_FEATURES)[number];
 /** The fewest and most nodes of a multi-node "vm" exercise (ExercisePayload.vmNodes). Each node is a VM in the learner's
  *  browser, so more cost memory and CPU there. */
@@ -628,10 +633,14 @@ export type LearnClientMessage =
 	| { type: "learn.log"; id?: string; workspaceId: string; widgetId: number; entry: Omit<TerminalEntry, "seq" | "ranAt"> }
 	/** How an open "vm" terminal exercise's setup went in the page. The first report is kept (Widget.setupResult); a
 	 *  failed first run is sent to the tutor so it can show a fixed exercise. Replies learn.ok. */
-	| { type: "learn.vmSetup"; id?: string; workspaceId: string; widgetId: number; result: VmScriptResult; /** Required when `result.ok` is false: the session the tutor is told in. */ sessionId?: string };
+	| { type: "learn.vmSetup"; id?: string; workspaceId: string; widgetId: number; result: VmScriptResult; /** Required when `result.ok` is false: the session the tutor is told in. */ sessionId?: string }
+	/** The composer's `/demo`: shows an example "vm" terminal exercise (git, k3s or cluster) in the workspace, as if the tutor had shown it, to try the VM. Refused when the VM is off; replies learn.ok. */
+	| { type: "learn.demoExercise"; id?: string; workspaceId: string; sessionId: string; demo: Demo };
 
 /** Server -> client. */
 export type LearnServerMessage =
+	/** What the page may offer; sent first on connect. `demos`: the composer's /demo command is enabled (dev mode). */
+	| { type: "learn.config"; id?: string; demos: boolean }
 	/** Every workspace, most recently updated first; sent on connect and after any change. */
 	| { type: "learn.workspaces"; id?: string; workspaces: WorkspaceSummary[]; root: string; /** False when the host does not let this user author courses (LearnPageOptions.canAuthor): the page hides the plan card's attachments and create button. Absent: true. */ canAuthor?: boolean }
 	/** One workspace in full; sent on learn.get (as the reply) and to every client after a change to it. */

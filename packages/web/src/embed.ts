@@ -7,6 +7,7 @@
 // An embedder wanting the accent imports "@get-ouroboros/metalearn-web/brand.css" after upstream's stylesheet.
 
 import { initCourseSidebar } from "./courses.ts";
+import { initDemo } from "./demo.ts";
 import { initPlan } from "./plan.ts";
 import { initState } from "@get-ouroboros/metalearn-client";
 import { initWidgets } from "./widgets.ts";
@@ -30,4 +31,6 @@ export function initMetalearn(): void {
 	initWorkspace();
 	initWidgets();
 	initPlan();
+	// The composer's /demo command (example VM exercises).
+	initDemo();
 }

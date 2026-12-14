@@ -3,6 +3,7 @@
 // terminal runner and the defaults. The wire contract these share with the page is @get-ouroboros/metalearn-protocol.
 
 export * from "./db.ts";
+export * from "./demos.ts";
 export * from "./defaults.ts";
 export * from "./prompts.ts";
 export * from "./question-guard.ts";

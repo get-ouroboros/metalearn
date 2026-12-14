@@ -5,7 +5,7 @@
 
 import type { Session } from "@get-ouroboros/ouroboros-core";
 import type { CustomMessage, MessageContext, ServerExtension } from "@get-ouroboros/ouroboros-server";
-import { PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, formatSubmission, setupFailedNotice, type TerminalRunner } from "@get-ouroboros/metalearn-core";
+import { DEMOS, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, demoExercise, formatSubmission, isDemo, setupFailedNotice, type TerminalRunner } from "@get-ouroboros/metalearn-core";
 import { vmHandler } from "@get-ouroboros/metalearn-vm/server";
 import {
 	type LearnClientMessage,
@@ -70,6 +70,9 @@ export interface LearnPageOptions {
 	 *  (`learn.log`, `learn.vmSetup`), and serves the VM's image and package mirror under /ext/learn/ (the host also
 	 *  needs `vmPageCsp` as startServer's contentSecurityPolicy). Default false. */
 	vm?: boolean;
+	/** Dev only: enables the composer's /demo command (`learn.demoExercise`, example VM exercises). Needs `vm`. Told to the
+	 *  page on connect (`learn.config`); while off the server refuses `learn.demoExercise`. Default false. */
+	demos?: boolean;
 	/** Whether `principal` (undefined in single-user use) may author courses; default: everyone may. For one who may not,
 	 *  `learn.createFromPlan`, `learn.addDraftFile` and `learn.removeDraftFile` are refused, and the page is told
 	 *  (`canAuthor: false` in learn.workspaces) to hide the plan card's controls. */
@@ -331,6 +334,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 	return {
 		extension: () => ({ name: "learn", onRequest: vmRoutes }),
 		onConnect: (send, ctx) => {
+			send({ type: "learn.config", demos: !!opts.demos } satisfies LearnServerMessage);
 			send(workspacesMessage(ctx.principal));
 			send(chatsMessage(ctx.principal));
 			const ws = store.workspaceByDir(ctx.session.cwd);
@@ -515,6 +519,22 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					const session = result.ok ? undefined : sessionOf(id, sessionId(msg), ctx.principal);
 					const first = store.setVmSetup(id, widgetId, result);
 					if (first && session) session.after(TUTOR, setupFailedNotice(widget, result), undefined, undefined, { hidden: true }).catch(onError);
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.demoExercise": {
+					if (!opts.demos) throw new Error("The /demo command is only available in development mode (a source checkout), so there is no demo to show.");
+					if (!opts.vm) throw new Error("VM terminal exercises are not available in this session, so there is no demo to show.");
+					const id = existing(workspaceId(msg), ctx.principal);
+					const sid = sessionId(msg);
+					sessionOf(id, sid, ctx.principal);
+					if (!isDemo(msg.demo)) throw new Error(`Unknown demo "${String(msg.demo)}"; choose one of: ${DEMOS.join(", ")}.`);
+					const map = store.skillMap(id);
+					// The widget must test a subskill of the course: the one in focus, else the first.
+					const subskill = map?.focus ?? map?.subskills[0]?.id;
+					if (!subskill) throw new Error("The course has no skill map yet, so a demo exercise has no subskill to test; start the course first.");
+					const { payload, answerKey } = demoExercise(msg.demo, [subskill]);
+					store.showWidget(id, { payload, answerKey, sessionId: sid });
 					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
 					return true;
 				}

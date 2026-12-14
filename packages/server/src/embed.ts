@@ -137,6 +137,8 @@ export interface MetalearnOptions {
 	 *  and blob: workers. Default: true, whatever `code` is: the exercises (setup, verify, vm_features, vm_nodes) run
 	 *  entirely in the learner's browser, so they need none of the tutor's own tools. */
 	vm?: boolean;
+	/** Dev only: enables the page's /demo command (example VM exercises). Default: false. */
+	demos?: boolean;
 	/** The built web UI. Default: @get-ouroboros/metalearn-web's dist. */
 	webDir?: string;
 	/** Where non-fatal problems go (a session that could not be saved, a failed background turn). Default: console.warn. */
@@ -335,7 +337,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			else manager.create(undefined, principal);
 		};
 		if (!authenticate) openFirst();
-		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), newChat: (id, principal) => newWorkspaceChat(deps, manager, id, principal), ...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }), multiUser: !!authenticate, canAuthor: options.canAuthor, onError: (e) => warn(e.message) });
+		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, demos: options.demos ?? false, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), newChat: (id, principal) => newWorkspaceChat(deps, manager, id, principal), ...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }), multiUser: !!authenticate, canAuthor: options.canAuthor, onError: (e) => warn(e.message) });
 		const s = (server = startServer({
 			sessions: manager,
 			port: options.port ?? 0,
