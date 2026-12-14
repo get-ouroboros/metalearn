@@ -46,7 +46,7 @@ await ml.stop();
 | `webDir` | The built page to serve; default the prebuilt page in `@get-ouroboros/metalearn-web`'s `dist` |
 | `onWarning` | Called with warnings instead of printing them |
 | `env`, `tutor`, `createTutor`, `permissionPrompts`, `userSettings`, `contentSecurityPolicy`, `pageHeaders` | Host hooks; see [Host hooks](#host-hooks) |
-| `authenticate`, `userDir`, `canAuthor` | Serve many users from one process; see [Many users in one process](#many-users-in-one-process) |
+| `authenticate`, `userDir`, `canAuthor`, `links` | Serve many users from one process; see [Many users in one process](#many-users-in-one-process) |
 
 It returns `{ url, host, port, token, store, sessions, open, publish, stop() }`. `store` is the SQLite store and `sessions` the session manager. `open(workspaceId, userId?)` and `publish(msg, userId?)` are for [many users](#many-users-in-one-process).
 
@@ -92,6 +92,7 @@ Pass `authenticate: (req) => userId | undefined` (upstream's option: undefined a
 - A host builds courses and reads progress through `store` with owners: `store.savePlan(sessionId, plan, userId)` then `store.createFromPlan(sessionId)` makes a workspace owned by `userId`, and `store.listWorkspaces(userId)` lists theirs. Store changes are published to the owner only; data without an owner (made before `authenticate` was used) is shown to nobody.
 
 - `canAuthor: (userId) => boolean` says who may author courses; default everyone. For a user who may not, the page hides the plan card's attachments and create button, refuses `learn.createFromPlan`, `learn.addDraftFile` and `learn.removeDraftFile`, and the lobby chat gets no plan tools and no file reading (it says courses are given to them and appear in their workspace list). Courses you build through `store` are unaffected. Choosing a user's model and effort is `tutor`'s job, above.
+- `links: (userId) => [{ label, href, method? }]` puts links to your own pages in the page's sidebar, e.g. `[{ label: "Admin", href: "/admin" }, { label: "Sign out", href: "/signout", method: "post" }]`. It is asked once per connecting client, so each user can get their own, and may be async. An `href` must be a same-origin path (`/admin`); others are dropped. A link opens in the same tab, and `method: "post"` makes it a form that POSTs (for signing out).
 
 ## Copy a course between workspaces
 
