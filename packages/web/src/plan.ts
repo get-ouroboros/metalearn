@@ -23,7 +23,8 @@
 
 import type { Role } from "@get-ouroboros/ouroboros-protocol";
 import { el, renderRich, ui } from "@get-ouroboros/ouroboros-web/ui";
-import { primaryPane, setPaneFoot, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/extend";
+import { primaryPane, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/extend";
+import { hideFoot, showFoot } from "./foot.ts";
 import type { CoursePlan, LearnServerMessage } from "@get-ouroboros/metalearn-protocol";
 import { ask, draftUploading, groupByBranch, inLobby, learn, openWorkspace, subscribe, targetLabel, viewedSessionBusy } from "@get-ouroboros/metalearn-client";
 import { failure } from "./parts.ts";
@@ -189,9 +190,9 @@ let footRole: Role | undefined;
 
 function setFoot(role: Role | undefined) {
 	if (footRole === role) return;
-	if (footRole) setPaneFoot(footRole, undefined);
+	if (footRole) hideFoot(footRole, root);
 	footRole = role;
-	if (role) setPaneFoot(role, root);
+	if (role) showFoot(role, root);
 }
 
 /**
