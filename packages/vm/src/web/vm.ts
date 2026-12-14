@@ -24,14 +24,14 @@ import { MAX_TERMINAL_OUTPUT, VM_MEMORY_MIB, type VmFeature, type VmScriptResult
 import { prepareVm, runOnNodes } from "./cluster.ts";
 import { cpuShortfall, K3S_AGENT_KERNEL_OPTIONS, K3S_KERNEL_OPTIONS, REGISTRY_HOST } from "./k3s.ts";
 import { attachLabNode, labNodes, LabSwitch } from "./net.ts";
-import { createBootProgress } from "./progress.ts";
+import { createBootProgress, type NodeBootProgress } from "./progress.ts";
 import { apkRouteBase, distroUrl, registryRouteBase } from "../urls.ts";
 import { type CommandResult, VM_HOME } from "./protocol.ts";
 import { runSteppedScript } from "./steps.ts";
 import { spawnShell, type VmShell, type VmShellHooks } from "./shell.ts";
 
 export type VmCommandResult = CommandResult;
-export type { VmShell, VmShellHooks };
+export type { NodeBootProgress, VmShell, VmShellHooks };
 
 /** One VM of an exercise: a single-VM exercise has one, named "" (it has no use for a name); a multi-node exercise has one per name. */
 export interface VmNode {
@@ -62,9 +62,10 @@ export interface BootOptions {
 	features?: readonly VmFeature[];
 	/** Node names of a multi-node exercise (ExercisePayload.vmNodes, 2 to 3): one VM each on the lab network. Absent or one: a single VM. */
 	nodes?: readonly string[];
-	/** Plain-language progress ("Downloading the Linux kernel…") and how far the whole boot is (0..1, never going back).
-	 *  The last part is left for what the caller does after the boot. */
-	onProgress?: (text: string, fraction: number) => void;
+	/** Every node's progress, at each change: its plain-language text ("Downloading the Linux kernel…") and how far it is (0..1,
+	 *  never going back), in the order of `nodes` (one entry, named "", for a single VM). The last part is left for what the caller
+	 *  does after the boot. */
+	onProgress?: (nodes: readonly NodeBootProgress[]) => void;
 }
 
 /** Where the guest's apk mirror requests go, and the name it asks for. */

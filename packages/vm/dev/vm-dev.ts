@@ -29,7 +29,7 @@ $("boot").addEventListener("click", async () => {
 		if (nodes.length && (nodes.length < VM_MIN_NODES || nodes.length > VM_MAX_NODES || new Set(nodes).size !== nodes.length || !nodes.every((n) => VM_NODE_NAME.test(n)))) {
 			throw new Error(`Nodes: ${VM_MIN_NODES} to ${VM_MAX_NODES} different names (lower case, like "control worker"), or none.`);
 		}
-		vm = await bootVm({ features, nodes, onProgress: (text, fraction) => (status.textContent = `${Math.round(fraction * 100)}% ${text}`) });
+		vm = await bootVm({ features, nodes, onProgress: (nodes) => (status.textContent = nodes.map((n) => `${n.name ? `${n.name}: ` : ""}${Math.round(n.fraction * 100)}% ${n.text}`).join(" | ")) });
 		status.textContent = `ready (booted in ${Math.round(performance.now() - t0)} ms)`;
 		enable(true);
 		if (vm.provision) show(vm.provision);

@@ -42,25 +42,30 @@ export interface BootProgressTracker {
 	onPrepare(node: number, text: string, fraction: number): void;
 }
 
-/** Tracks the boot of the nodes `names` ([""] for a single VM) and reports it to `onProgress`: the text (with the node's name
- *  in front on several nodes) and the whole boot's fraction, the mean of each node's highest so far, which never goes down.
- *  Reports "Starting…" at 0 at once. */
-export function createBootProgress(names: readonly string[], onProgress: (text: string, fraction: number) => void = () => {}): BootProgressTracker {
-	const multi = names.length > 1;
-	const nodes = names.map(() => ({ kernel: 0, image: 0, reached: 0, text: "Starting the Linux VM…" }));
-	let reported = 0;
-	const report = (i: number, text: string, fraction?: number) => {
+/** One node's boot: its own text and how far it is (0..1). */
+export interface NodeBootProgress {
+	name: string;
+	text: string;
+	fraction: number;
+}
+
+/** Tracks the boot of the nodes `names` ([""] for a single VM) and reports every node's state to `onProgress` at each change:
+ *  its own text and its own fraction (its highest so far, which never goes down). Reports every node at "Starting…", 0 at once. */
+export function createBootProgress(names: readonly string[], onProgress: (nodes: readonly NodeBootProgress[]) => void = () => {}): BootProgressTracker {
+	const nodes = names.map((name) => ({ name, kernel: 0, image: 0, reached: 0, text: "Starting the Linux VM…" }));
+	const emit = () => onProgress(nodes.map((n) => ({ name: n.name, text: n.text, fraction: n.reached })));
+	/** Node `i`'s new text (undefined: it keeps its last) and fraction (undefined: the bar stays). */
+	const report = (i: number, text?: string, fraction?: number) => {
 		const node = nodes[i]!;
+		if (text !== undefined) node.text = text;
 		if (fraction !== undefined) node.reached = Math.max(node.reached, fraction);
-		reported = Math.max(reported, nodes.reduce((sum, n) => sum + n.reached, 0) / nodes.length);
-		onProgress(multi ? `${names[i]}: ${text}` : text, reported);
+		emit();
 	};
-	onProgress(multi ? `Starting ${names.join(", ")}…` : "Starting the Linux VM…", 0);
+	emit();
 	return {
 		onKernel(i, p) {
 			const node = nodes[i]!;
 			const text = describe(p);
-			if (text) node.text = text;
 			let fraction: number | undefined;
 			if (p.stage === "download") {
 				const f = p.done ? 1 : p.total > 0 ? Math.min(1, p.loaded / p.total) : undefined;
@@ -72,7 +77,7 @@ export function createBootProgress(names: readonly string[], onProgress: (text: 
 			} else if (p.stage === "compiled") fraction = WEIGHTS.compiled;
 			else if (p.stage === "start") fraction = WEIGHTS.start;
 			// "compiled" (and a finished download) have no text of their own: they move the bar under the last one.
-			if (text || fraction !== undefined) report(i, node.text, fraction);
+			if (text || fraction !== undefined) report(i, text, fraction);
 		},
 		onPrepare(i, text, fraction) {
 			report(i, text, WEIGHTS.prepareFrom + (WEIGHTS.prepareTo - WEIGHTS.prepareFrom) * fraction);

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { BootProgress } from "unkernel/web";
-import { createBootProgress } from "../src/web/progress.ts";
+import { createBootProgress, type NodeBootProgress } from "../src/web/progress.ts";
 
 /** A download that is `percent` done of `total` bytes (20 MB unless said). */
 const download = (what: "kernel" | "initrd", percent: number, total = 20_000_000, done = percent >= 100): BootProgress =>
@@ -8,22 +8,29 @@ const download = (what: "kernel" | "initrd", percent: number, total = 20_000_000
 const stage = (s: "compile" | "start"): BootProgress => ({ stage: s }) as BootProgress;
 const compiled = { stage: "compiled", ms: 5, memory64: false } as BootProgress;
 
-/** A tracker and the reports it made. */
+/** A tracker and the reports it made: `reports` are the first node's, `all` every node's at each report. */
 function track(names: readonly string[] = [""]) {
-	const reports: { text: string; fraction: number }[] = [];
-	const progress = createBootProgress(names, (text, fraction) => reports.push({ text, fraction }));
-	return { progress, reports, last: () => reports.at(-1)! };
+	const all: (readonly NodeBootProgress[])[] = [];
+	const progress = createBootProgress(names, (nodes) => all.push(nodes));
+	const first = (n: readonly NodeBootProgress[]) => ({ text: n[0]!.text, fraction: n[0]!.fraction });
+	return { progress, all, reports: () => all.map(first), last: () => first(all.at(-1)!), lastNodes: () => all.at(-1)! };
 }
 
-test("starts at 0 with the node names on several nodes", () => {
-	expect(track().reports).toEqual([{ text: "Starting the Linux VM…", fraction: 0 }]);
-	expect(track(["control", "worker"]).reports).toEqual([{ text: "Starting control, worker…", fraction: 0 }]);
+test("starts every node at 0", () => {
+	expect(track().all).toEqual([[{ name: "", text: "Starting the Linux VM…", fraction: 0 }]]);
+	expect(track(["control", "worker"]).all).toEqual([
+		[
+			{ name: "control", text: "Starting the Linux VM…", fraction: 0 },
+			{ name: "worker", text: "Starting the Linux VM…", fraction: 0 },
+		],
+	]);
 });
 
 test("the unkernel's order: the bar rises during the downloads and never falls", () => {
-	const { progress, reports, last } = track();
+	const { progress, last, reports: all } = track();
 	const events: BootProgress[] = [stage("compile"), download("kernel", 0), download("initrd", 0), download("kernel", 50), download("initrd", 20), download("kernel", 100), download("initrd", 60), download("initrd", 100), compiled, stage("start")];
 	for (const e of events) progress.onKernel(0, e);
+	const reports = all();
 	// compile, announced before the downloads, does not move the bar.
 	expect(reports[1]).toEqual({ text: "Preparing the Linux kernel…", fraction: 0 });
 	expect(reports.find((r) => r.text === "Downloading the Linux kernel: 10 of 20 MB (50%)…")!.fraction).toBeCloseTo(0.1, 10);
@@ -61,18 +68,22 @@ test("the preparing fills 0.65 to 0.95", () => {
 	expect(last().fraction).toBeCloseTo(0.95, 10);
 });
 
-test("several nodes: named text, the mean of each node's highest, never decreasing", () => {
-	const { progress, last } = track(["a", "b"]);
+test("several nodes progress independently, each only upward, with its own text", () => {
+	const { progress, lastNodes } = track(["a", "b"]);
 	progress.onKernel(0, compiled);
-	expect(last()).toEqual({ text: "a: Starting the Linux VM…", fraction: 0.25 }); // no text of its own: the node's last
+	expect(lastNodes()).toEqual([
+		{ name: "a", text: "Starting the Linux VM…", fraction: 0.5 }, // no text of its own: the node's last
+		{ name: "b", text: "Starting the Linux VM…", fraction: 0 },
+	]);
 	progress.onKernel(0, stage("start"));
-	expect(last()).toEqual({ text: "a: Starting Linux…", fraction: 0.3 });
+	expect(lastNodes()[0]).toEqual({ name: "a", text: "Starting Linux…", fraction: 0.6 });
 	progress.onKernel(1, download("kernel", 100));
-	expect(last().fraction).toBeCloseTo(0.4, 10);
-	// A lower report from a node changes nothing.
-	progress.onKernel(0, download("kernel", 10));
-	expect(last().fraction).toBeCloseTo(0.4, 10);
-	progress.onPrepare(0, "Preparing the Linux VM…", 1);
-	progress.onPrepare(1, "Preparing the Linux VM…", 1);
-	expect(last()).toEqual({ text: "b: Preparing the Linux VM…", fraction: 0.95 });
+	expect(lastNodes()[0]!.fraction).toBe(0.6);
+	expect(lastNodes()[1]!.fraction).toBeCloseTo(0.2, 10);
+	// A lower report from a node changes nothing of its bar.
+	progress.onKernel(1, download("kernel", 10));
+	expect(lastNodes()[1]!.fraction).toBeCloseTo(0.2, 10);
+	progress.onPrepare(0, "Installing git…", 1);
+	expect(lastNodes()[0]).toEqual({ name: "a", text: "Installing git…", fraction: 0.95 });
+	expect(lastNodes()[1]!.fraction).toBeCloseTo(0.2, 10);
 });

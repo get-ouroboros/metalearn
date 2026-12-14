@@ -69,7 +69,7 @@ import {
 	learn,
 	subscribe,
 } from "@get-ouroboros/metalearn-client";
-import type { Vm, VmCommandResult } from "@get-ouroboros/metalearn-vm/web";
+import type { NodeBootProgress, Vm, VmCommandResult } from "@get-ouroboros/metalearn-vm/web";
 import type { VmTerminal } from "@get-ouroboros/metalearn-vm/web/term";
 import s from "./widgets.module.css";
 
@@ -693,10 +693,10 @@ const terminals = new Map<string, TermState>();
 // a chunk of its own). One VM per open widget, kept here across re-renders of the card and closed when the widget is no
 // longer open or the page is left. The tutor's `setup` and `verify` scripts run in it but are never shown.
 
-/** Where a widget's VM is: booting (`status` is what the panel says, `fraction` how far it is (0..1); `vm` once
+/** Where a widget's VM is: booting (`nodes` has what the panel says of each node and how far it is (0..1); `vm` once
  *  it runs and the setup is under way), failed to boot (`error`, in plain language), up but the tutor's setup failed (the
  *  exercise can't be done; the tutor has been told), or ready for commands. */
-type VmState = { kind: "booting"; status: string; fraction: number; vm?: Vm } | { kind: "failed"; error: string } | { kind: "setup-failed"; vm: Vm } | { kind: "ready"; vm: Vm; terms: VmTerminal[] };
+type VmState = { kind: "booting"; nodes: readonly NodeBootProgress[]; vm?: Vm } | { kind: "failed"; error: string } | { kind: "setup-failed"; vm: Vm } | { kind: "ready"; vm: Vm; terms: VmTerminal[] };
 
 interface VmSession {
 	state: VmState;
@@ -729,11 +729,14 @@ function vmSession(w: Widget, st: TermState): VmSession {
 
 /** Boots a new VM session for the widget (the caller has closed any old one). */
 function startVmSession(w: Widget, st: TermState, restarted: VmSession["restarted"]): VmSession {
-	const session: VmSession = { state: { kind: "booting", status: "Starting the Linux VM…", fraction: 0 }, restarted, markRestart: !!restarted, selected: 0, logged: Promise.resolve(), ready: Promise.resolve(), closed: false };
+	const session: VmSession = { state: { kind: "booting", nodes: (vmPayload(w)?.vmNodes ?? [""]).map((name) => ({ name, text: "Starting the Linux VM…", fraction: 0 })) }, restarted, markRestart: !!restarted, selected: 0, logged: Promise.resolve(), ready: Promise.resolve(), closed: false };
 	vmSessions.set(widgetKey(w), session);
 	session.ready = bootVmSession(w, st, session);
 	return session;
 }
+
+/** The phases after the boot run on every node together: each shows the step's text and fraction. */
+const sharedStep = (nodes: readonly { readonly name: string }[], text: string, fraction: number): NodeBootProgress[] => nodes.map((n) => ({ name: n.name, text, fraction }));
 
 async function bootVmSession(w: Widget, st: TermState, v: VmSession): Promise<void> {
 	const repaint = () => st.paint?.();
@@ -742,11 +745,8 @@ async function bootVmSession(w: Widget, st: TermState, v: VmSession): Promise<vo
 		const vm = await bootVm({
 			features: vmPayload(w)?.vmFeatures,
 			nodes: vmPayload(w)?.vmNodes,
-			onProgress: (text, fraction) => {
-				if (v.state.kind === "booting") {
-					v.state.status = text;
-					v.state.fraction = fraction;
-				}
+			onProgress: (nodes) => {
+				if (v.state.kind === "booting") v.state.nodes = nodes;
 				repaint();
 			},
 		});
@@ -754,12 +754,12 @@ async function bootVmSession(w: Widget, st: TermState, v: VmSession): Promise<vo
 			vm.close();
 			return;
 		}
-		v.state = { kind: "booting", status: "Preparing the exercise…", fraction: 0.97, vm };
+		v.state = { kind: "booting", nodes: sharedStep(vm.nodes, "Preparing the exercise…", 0.97), vm };
 		// What the tutor is told: the features' provisioning output, then the setup script's.
 		let result: VmScriptResult | undefined = vm.provision;
 		const setup = vmPayload(w)?.setup;
 		if (setup && (!result || result.ok)) {
-			v.state.status = "Running the exercise's setup…";
+			v.state.nodes = sharedStep(v.state.nodes, "Running the exercise's setup…", 0.97);
 			repaint();
 			const ran = await vm.runScript(setup, VM_SCRIPT_TIMEOUT_MS);
 			result = result ? { ...ran, output: `${result.output}${ran.output}`.slice(0, MAX_TERMINAL_OUTPUT), durationMs: result.durationMs + ran.durationMs } : ran;
@@ -778,7 +778,7 @@ async function bootVmSession(w: Widget, st: TermState, v: VmSession): Promise<vo
 		if (result && !result.ok) {
 			v.state = { kind: "setup-failed", vm };
 		} else {
-			v.state.status = "Opening the terminal…";
+			v.state.nodes = sharedStep(v.state.nodes, "Opening the terminal…", 0.97);
 			repaint();
 			// The xterm terminal is part of the VM chunk too.
 			const { openVmTerminal } = await import("@get-ouroboros/metalearn-vm/web/term");
@@ -1054,19 +1054,31 @@ function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () =>
 	// An empty placeholder keeps the panel's size while the VM boots; the overlay on it shows the progress.
 	const hint = el("div", s.termScreen);
 	const overlay = el("div", s.vmBoot);
-	// The status text is the live region (steps are announced); the bar is the progressbar, named and with a text value.
-	const overlayText = el("span");
-	overlayText.setAttribute("role", "status");
-	const overlayFill = el("span", s.vmBootFill);
-	const row = el("span", s.vmBootRow);
-	row.append(spinner(), overlayText);
-	const bar = el("span", s.vmBootBar);
-	bar.setAttribute("role", "progressbar");
-	bar.setAttribute("aria-label", "Starting the Linux VM");
-	bar.setAttribute("aria-valuemin", "0");
-	bar.setAttribute("aria-valuemax", "100");
-	bar.append(overlayFill);
-	overlay.append(row, bar);
+	// Each row's text is a live region (its steps are announced); each bar, outside it, is a progressbar, named and with a text value.
+	const bootRows = names.length > 1 ? names : [""];
+	const bootParts = bootRows.map((name) => {
+		const text = el("span");
+		const fill = el("span", s.vmBootFill);
+		const status = el("span", s.vmBootRow);
+		status.setAttribute("role", "status");
+		const bar = el("span", s.vmBootBar);
+		bar.setAttribute("role", "progressbar");
+		bar.setAttribute("aria-label", name ? `Starting ${name}` : "Starting the Linux VM");
+		bar.setAttribute("aria-valuemin", "0");
+		bar.setAttribute("aria-valuemax", "100");
+		bar.append(fill);
+		if (!multi) {
+			status.append(spinner(), text);
+			overlay.append(status, bar);
+		} else {
+			const item = el("div", s.vmBootNode);
+			status.append(el("strong", null, name), text);
+			item.append(status, bar);
+			overlay.append(item);
+		}
+		return { text, fill, bar };
+	});
+	if (multi) overlay.classList.add(s.vmBootMulti!);
 	const exited = root.appendChild(el("div", s.termExited));
 	exited.hidden = true;
 	const exitedText = exited.appendChild(el("span", null, "The shell exited."));
@@ -1145,11 +1157,15 @@ function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () =>
 		}
 		// The overlay stays in place across repaints, so the bar's width animates.
 		if (booting) {
-			const percent = Math.round(Math.max(0, Math.min(1, booting.fraction)) * 100);
-			overlayText.textContent = booting.status;
-			overlayFill.style.width = `${percent}%`;
-			bar.setAttribute("aria-valuenow", String(percent));
-			bar.setAttribute("aria-valuetext", `${percent}%: ${booting.status}`);
+			bootParts.forEach((part, i) => {
+				const node = booting.nodes[i];
+				if (!node) return;
+				const percent = Math.round(Math.max(0, Math.min(1, node.fraction)) * 100);
+				part.text.textContent = node.text;
+				part.fill.style.width = `${percent}%`;
+				part.bar.setAttribute("aria-valuenow", String(percent));
+				part.bar.setAttribute("aria-valuetext", `${percent}%: ${node.text}`);
+			});
 			if (overlay.parentElement !== panel) panel.append(overlay);
 		} else overlay.remove();
 		const shown = terms?.[multi ? selected : 0];
