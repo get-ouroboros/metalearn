@@ -164,6 +164,12 @@ export interface MetalearnOptions {
 	 *  through `store` with that owner (`savePlan(sessionId, input, owner)` then `createFromPlan(sessionId)`,
 	 *  `listWorkspaces(owner)`), opens their session with `open` and pushes messages with `publish`. */
 	authenticate?: AuthenticateFn;
+	/** With `authenticate`: whether `owner` sees the page's feedback panel (the agents' reports about the harness):
+	 *  upstream's `feedbackVisible`, asked once when a client connects. A user who doesn't gets no feedback list, then or
+	 *  on later changes, and their deleteFeedback and dismissFeedback are refused; their tutors' reports are still stored
+	 *  in their own feedback.jsonl. A throw counts as hidden. Default: everyone sees it.
+	 *  Ignored without `authenticate`. */
+	feedbackVisible?: (owner: string) => boolean;
 	/** With `authenticate`: the folder holding a user's settings.json and feedback.jsonl. Default:
 	 *  <home>/users/<the user id as a folder name, as under the workspaces root>. */
 	userDir?: (principal: string) => string;
@@ -323,7 +329,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			token: options.token,
 			...(settings && wakeLock && { settings, wakeLock }),
 			feedback,
-			...(authenticate && { authenticate, onFirstSession: (p: string) => openFirst(p), ...(!hosted && { settingsFor: settingsOf }), feedbackFor: feedbackOf }),
+			...(authenticate && { authenticate, onFirstSession: (p: string) => openFirst(p), ...(!hosted && { settingsFor: settingsOf }), feedbackFor: feedbackOf, ...(options.feedbackVisible && { feedbackVisible: options.feedbackVisible }) }),
 			// The compiled executable serves the page it embeds, and startServer ignores webDir then.
 			webDir: options.webDir ?? (compiled ? undefined : metalearnWebDir()),
 			appName: APP_NAME,

@@ -47,7 +47,7 @@ await ml.stop();
 | `onWarning` | Called with warnings instead of printing them |
 | `env`, `tutor`, `createTutor`, `permissionPrompts`, `userSettings`, `contentSecurityPolicy`, `pageHeaders` | Host hooks; see [Host hooks](#host-hooks) |
 | `maxChatsPerWorkspace` | The most chats one user may have open in one course at a time (a whole number of at least 1); default no cap. See [Several chats per course](#several-chats-per-course) |
-| `authenticate`, `userDir`, `canAuthor`, `links` | Serve many users from one process; see [Many users in one process](#many-users-in-one-process) |
+| `authenticate`, `userDir`, `canAuthor`, `links`, `feedbackVisible` | Serve many users from one process; see [Many users in one process](#many-users-in-one-process) |
 
 It returns `{ url, host, port, token, store, open, newChat, publish, closeUser, stop() }`. `store` is the SQLite store. `open(workspaceId, userId?)`, `newChat(workspaceId, userId?)`, `publish(msg, userId?)` and `closeUser(userId)` are for [many users](#many-users-in-one-process). `closeUser` closes and saves every live session of that user and closes their sockets without opening a replacement; their next connection starts afresh. It also returns `sessions`, the session manager of ouroboros-core, which is deprecated: use `open`, `closeUser` and `publish`.
 
@@ -89,6 +89,7 @@ Pass `authenticate: (req) => userId | undefined` (upstream's option: undefined a
 
 - No session is opened at start. When a user first connects, `onFirstSession` opens their newest workspace's session, else a new chat in their own lobby (a folder under the workspaces root named for them).
 - `userDir: (userId) => dir` chooses where each user's `settings.json` and `feedback.jsonl` live; the default is `<home>/users/<id as a folder name>`. The wake lock stays shared.
+- `feedbackVisible: (userId) => boolean` says who sees the page's feedback panel (the agents' reports about the harness); default everyone. It is asked once when a client connects. A user who doesn't see the panel gets no feedback list, then or when reports come in later, and their `deleteFeedback` and `dismissFeedback` are refused. Their tutors' reports are still stored in their own `feedback.jsonl`. If the function throws, the panel is hidden. For example, `feedbackVisible: (userId) => isAdmin(userId)` shows the panel to admins only.
 - The handle's `open(workspaceId, userId?)` opens (or reuses) a workspace's session for its owner, and throws "There is no workspace" for someone else's. `publish(msg, userId?)` sends a message to one user's clients, or to all without `userId`.
 - A host builds courses and reads progress through `store` with owners: `store.savePlan(sessionId, plan, userId)` then `store.createFromPlan(sessionId)` makes a workspace owned by `userId`, and `store.listWorkspaces(userId)` lists theirs. Store changes are published to the owner only; data without an owner (made before `authenticate` was used) is shown to nobody.
 

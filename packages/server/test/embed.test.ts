@@ -241,6 +241,34 @@ test("settings and feedback are kept per user under userDir (default <home>/user
 	}
 });
 
+test("feedbackVisible hides the feedback panel from a user while their tutors' reports are kept", async () => {
+	const { m, base } = await startMulti({ feedbackVisible: (owner) => owner === "admin" });
+	const admin = await connect(m, "admin");
+	const bob = await connect(m, "bob");
+	try {
+		await admin.waitFor((x) => x.type === "feedback");
+		await bob.waitFor((x) => x.type === "state");
+		const report = (owner: string) => seen.find((t) => t.opts.sessionId === m.sessions.all(owner)[0]!.id)!.opts.onFeedback!({ title: `from ${owner}`, details: "d", category: "bug" } as never);
+		await report("bob");
+		await report("admin");
+		await admin.waitFor((x) => x.type === "feedback" && x.entries.length === 1);
+		await Bun.sleep(200);
+		// bob gets no list, at connect or after his tutor's report, and can't delete or dismiss
+		expect(bob.got.some((x) => x.type === "feedback")).toBe(false);
+		const file = Bun.file(join(base, "home", "users", "bob", "feedback.jsonl"));
+		const stored = await file.text();
+		const entry = JSON.parse(stored);
+		expect(entry.title).toBe("from bob");
+		bob.ws.send(JSON.stringify({ type: "deleteFeedback", feedbackId: entry.id }));
+		bob.ws.send(JSON.stringify({ type: "dismissFeedback", feedbackId: entry.id, dismissed: true }));
+		await Bun.sleep(200);
+		expect(await file.text()).toBe(stored);
+	} finally {
+		admin.close();
+		bob.close();
+	}
+});
+
 test("userDir chooses where a user's files go", async () => {
 	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
 	dirs.push(base);
