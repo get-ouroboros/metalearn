@@ -291,8 +291,16 @@ fieldset.question > legend + * { clear: both; }
 .termRunning:empty { display: none; }
 /* a vm exercise's terminal: ouroboros's terminal view takes the page's terminal colours (--sunken, --text) in light and
    dark, so its panel does too; this sizes it (xterm.css does the rest) */
-.termVm { background: var(--sunken); color: var(--text); }
-.termVm .termHint { color: var(--muted); }
+.termVm { position: relative; background: var(--sunken); color: var(--text); }
+/* while the VM boots: progress over the (empty) panel */
+.vmBoot { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 0 24px; background: var(--sunken); color: var(--text-soft); font: 400 13px/1.4 var(--sans); }
+.vmBootRow { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; text-align: center; }
+.vmBootRow svg { flex: none; width: 16px; height: 16px; }
+.vmBootBar { display: block; width: min(280px, 100%); height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.vmBootFill { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--clay); }
+@media (prefers-reduced-motion: no-preference) {
+	.vmBootFill { transition: width 0.4s var(--ease); }
+}
 .termScreen { box-sizing: border-box; height: 360px; padding: 8px 10px; }
 .term .termScreen { overflow: hidden; cursor: text; }
 /* a multi-node vm exercise's tabs, one per node: a segmented control in the style of the workspace panel's */

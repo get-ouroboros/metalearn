@@ -656,10 +656,10 @@ const terminals = new Map<string, TermState>();
 // a chunk of its own). One VM per open widget, kept here across re-renders of the card and closed when the widget is no
 // longer open or the page is left. The tutor's `setup` and `verify` scripts run in it but are never shown.
 
-/** Where a widget's VM is: booting (`status` is what the panel says; `vm` once it runs and the setup is under way),
- *  failed to boot (`error`, in plain language), up but the tutor's setup failed (the exercise can't be done; the tutor
- *  has been told), or ready for commands. */
-type VmState = { kind: "booting"; status: string; vm?: Vm } | { kind: "failed"; error: string } | { kind: "setup-failed"; vm: Vm } | { kind: "ready"; vm: Vm; terms: VmTerminal[] };
+/** Where a widget's VM is: booting (`status` is what the panel says, `fraction` how far it is (0..1); `vm` once
+ *  it runs and the setup is under way), failed to boot (`error`, in plain language), up but the tutor's setup failed (the
+ *  exercise can't be done; the tutor has been told), or ready for commands. */
+type VmState = { kind: "booting"; status: string; fraction: number; vm?: Vm } | { kind: "failed"; error: string } | { kind: "setup-failed"; vm: Vm } | { kind: "ready"; vm: Vm; terms: VmTerminal[] };
 
 interface VmSession {
 	state: VmState;
@@ -691,7 +691,7 @@ function vmSession(w: Widget, st: TermState): VmSession {
 	const existing = vmSessions.get(key);
 	if (existing) return existing;
 	const restarted = st.log.length > 0 || !!w.setupResult;
-	const session: VmSession = { state: { kind: "booting", status: "Starting the Linux VM…" }, restarted, markRestart: restarted, selected: 0, logged: Promise.resolve(), ready: Promise.resolve(), closed: false };
+	const session: VmSession = { state: { kind: "booting", status: "Starting the Linux VM…", fraction: 0 }, restarted, markRestart: restarted, selected: 0, logged: Promise.resolve(), ready: Promise.resolve(), closed: false };
 	vmSessions.set(key, session);
 	session.ready = bootVmSession(w, st, session);
 	return session;
@@ -704,8 +704,11 @@ async function bootVmSession(w: Widget, st: TermState, v: VmSession): Promise<vo
 		const vm = await bootVm({
 			features: vmPayload(w)?.vmFeatures,
 			nodes: vmPayload(w)?.vmNodes,
-			onProgress: (text) => {
-				if (v.state.kind === "booting") v.state.status = text;
+			onProgress: (text, fraction) => {
+				if (v.state.kind === "booting") {
+					v.state.status = text;
+					v.state.fraction = fraction;
+				}
 				repaint();
 			},
 		});
@@ -713,7 +716,7 @@ async function bootVmSession(w: Widget, st: TermState, v: VmSession): Promise<vo
 			vm.close();
 			return;
 		}
-		v.state = { kind: "booting", status: "Preparing the exercise…", vm };
+		v.state = { kind: "booting", status: "Preparing the exercise…", fraction: 0.97, vm };
 		// What the tutor is told: the features' provisioning output, then the setup script's.
 		let result: VmScriptResult | undefined = vm.provision;
 		const setup = vmPayload(w)?.setup;
@@ -882,13 +885,12 @@ function termLogPane(visible: () => TerminalEntry[], before: (e: TerminalEntry) 
 	return { log, paint };
 }
 
-/** The VM's state above the terminal: boot progress, why it can't run, or what the learner should know once it does. */
+/** The VM's state above the terminal: why it can't run, or what the learner should know once it does. */
 function paintVm(note: HTMLElement, v: VmSession) {
 	const { state } = v;
-	const busy = state.kind === "booting";
 	const text =
 		state.kind === "booting"
-			? state.status
+			? ""
 			: state.kind === "failed"
 				? `${state.error} You can still submit with a note for the tutor.`
 				: state.kind === "setup-failed"
@@ -898,7 +900,7 @@ function paintVm(note: HTMLElement, v: VmSession) {
 						: "";
 	note.hidden = !text;
 	note.setAttribute("role", state.kind === "failed" || state.kind === "setup-failed" ? "alert" : "status");
-	note.replaceChildren(...(busy ? [spinner(), document.createTextNode(` ${text}`)] : [document.createTextNode(text)]));
+	note.textContent = text;
 }
 
 /** The VM's terminal for an open vm exercise: the xterm terminal on the VM's shell, with the notices and the restart
@@ -932,7 +934,22 @@ function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () =>
 	const tabButtons: HTMLButtonElement[] = [];
 	const tabPanels: HTMLElement[] = [];
 	const panel = root.appendChild(el("div", `${s.term} ${s.termVm}`));
-	const hint = el("div", `${s.termHint} ${s.termScreen}`, "The terminal opens when the VM is ready.");
+	// An empty placeholder keeps the panel's size while the VM boots; the overlay on it shows the progress.
+	const hint = el("div", s.termScreen);
+	const overlay = el("div", s.vmBoot);
+	// The status text is the live region (steps are announced); the bar is the progressbar, named and with a text value.
+	const overlayText = el("span");
+	overlayText.setAttribute("role", "status");
+	const overlayFill = el("span", s.vmBootFill);
+	const row = el("span", s.vmBootRow);
+	row.append(spinner(), overlayText);
+	const bar = el("span", s.vmBootBar);
+	bar.setAttribute("role", "progressbar");
+	bar.setAttribute("aria-label", "Starting the Linux VM");
+	bar.setAttribute("aria-valuemin", "0");
+	bar.setAttribute("aria-valuemax", "100");
+	bar.append(overlayFill);
+	overlay.append(row, bar);
 	const exited = root.appendChild(el("div", s.termExited));
 	exited.hidden = true;
 	const exitedText = exited.appendChild(el("span", null, "The shell exited."));
@@ -977,6 +994,7 @@ function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () =>
 
 	const paint = () => {
 		paintVm(vmNote, v);
+		const booting = v.state.kind === "booting" ? v.state : undefined;
 		const terms = v.state.kind === "ready" ? v.state.terms : undefined;
 		const selected = Math.min(v.selected, Math.max(0, names.length - 1));
 		if (multi) {
@@ -1006,6 +1024,15 @@ function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () =>
 				panel.replaceChildren(hint);
 			}
 		}
+		// The overlay stays in place across repaints, so the bar's width animates.
+		if (booting) {
+			const percent = Math.round(Math.max(0, Math.min(1, booting.fraction)) * 100);
+			overlayText.textContent = booting.status;
+			overlayFill.style.width = `${percent}%`;
+			bar.setAttribute("aria-valuenow", String(percent));
+			bar.setAttribute("aria-valuetext", `${percent}%: ${booting.status}`);
+			if (overlay.parentElement !== panel) panel.append(overlay);
+		} else overlay.remove();
 		const shown = terms?.[multi ? selected : 0];
 		exited.hidden = !shown?.exited;
 		exitedText.textContent = multi ? `The shell on ${names[selected]} exited.` : "The shell exited.";
