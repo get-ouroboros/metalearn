@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTerminalRunner, type TerminalRunnerOptions } from "../src/terminal.ts";
@@ -143,24 +143,54 @@ test("a command starting with - is the command, not an option of eval", async ()
 	expect(r.exitCode).toBe(127);
 });
 
-/** Whether a process whose command line contains `marker` is still running. */
-const running = (marker: string) => Bun.spawnSync(["pgrep", "-f", marker]).stdout.toString().trim() !== "";
+/** Whether process `pid` exists (EPERM: it exists but belongs to someone else). Not pgrep: in some sandboxes it can't
+ *  list processes, prints nothing and so would report every process as gone. */
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (e) {
+		return (e as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+/** Polls for up to `ms` until `check` returns a truthy value, and returns its last value. */
+async function poll<T>(check: () => T, ms = 2000): Promise<T> {
+	const deadline = Date.now() + ms;
+	let value = check();
+	while (!value && Date.now() < deadline) {
+		await Bun.sleep(25);
+		value = check();
+	}
+	return value;
+}
+
+/** A grandchild that writes its pid to child.pid in the scratch folder, then becomes a long sleep. */
+const GRANDCHILD = "sh -c 'echo $$ > child.pid; exec sleep 30'";
+
+/** The pid the grandchild wrote, once it has (it may still be starting when the command that spawned it returns). */
+function childPid(scratch: string): number | undefined {
+	const file = join(scratch, "child.pid");
+	if (!existsSync(file)) return undefined;
+	const pid = Number(readFileSync(file, "utf8").trim());
+	return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+}
 
 test("a timeout kills grandchildren too", async () => {
-	const { run } = setup({ timeoutMs: 600 });
-	const marker = `sleep 31.${process.pid}`;
-	const t = await run(`sh -c '${marker}'`);
+	const { run, scratch } = setup({ timeoutMs: 600 });
+	const t = await run(GRANDCHILD);
 	expect(t.timedOut).toBe(true);
-	await Bun.sleep(200);
-	expect(running(marker)).toBe(false);
+	const pid = childPid(scratch);
+	expect(pid).toBeNumber();
+	expect(await poll(() => !alive(pid!))).toBe(true);
 });
 
 test("close kills background grandchildren", async () => {
-	const { run, runner } = setup();
-	const marker = `sleep 32.${process.pid}`;
-	await run(`(sh -c '${marker}' &) ; true`);
-	expect(running(marker)).toBe(true);
+	const { run, runner, scratch } = setup();
+	await run(`(${GRANDCHILD} &) ; true`);
+	const pid = await poll(() => childPid(scratch));
+	expect(pid).toBeNumber();
+	expect(await poll(() => alive(pid!))).toBe(true);
 	runner.close("ws", 1);
-	await Bun.sleep(200);
-	expect(running(marker)).toBe(false);
+	expect(await poll(() => !alive(pid!))).toBe(true);
 });
