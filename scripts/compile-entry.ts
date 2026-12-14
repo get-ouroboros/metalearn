@@ -1,5 +1,5 @@
 // Generates build/entry.ts, the entry point of the single-file executable (`bun run compile`, `bun run
-// compile:linux-x64`). See writeCompileEntry in @get-ouroboros/ouroboros-server. No `servers`: metalearn runs Claude
+// compile:linux-x64`). See writeCompileEntry in @get-ouroboros/metalearn-server/compile. No `servers`: metalearn runs Claude
 // models only, so no subprocess server is embedded and the entry imports src/index.ts alone.
 //
 // Usage: bun scripts/compile-entry.ts [<platform>-<arch>]  (default darwin-arm64)
@@ -8,7 +8,7 @@
 // for another target, install it first with `bun install --os=<platform> --cpu=<arch>`.
 
 import { existsSync } from "node:fs";
-import { writeCompileEntry } from "@get-ouroboros/ouroboros-server/compile-entry";
+import { writeCompileEntry } from "@get-ouroboros/metalearn-server/compile";
 
 const target = process.argv[2] ?? "darwin-arm64";
 const [platform, arch] = target.split("-");
@@ -20,5 +20,5 @@ if (!existsSync(`${root}/node_modules/${cli}`)) {
 	console.error(`${cli} is not installed. Run: bun install --os=${platform} --cpu=${arch}`);
 	process.exit(1);
 }
-const files = await writeCompileEntry({ entry: `${root}/src/index.ts`, webDir: `${root}/packages/web/dist`, outFile: `${root}/build/entry.ts`, platform, arch });
+const files = await writeCompileEntry({ entry: `${root}/src/index.ts`, outFile: `${root}/build/entry.ts`, platform, arch });
 console.log(`build/entry.ts: ${target}, embedded ${files.length} web files`);

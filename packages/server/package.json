@@ -18,6 +18,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./compile": "./src/compile.ts",
     "./testing": "./src/testing.ts"
   },
   "files": [
