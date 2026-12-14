@@ -13,6 +13,7 @@
 
 import { VM_K3S_AGENT_MEMORY_MIB, VM_K3S_CPUS, VM_K3S_MEMORY_MIB, VM_REGISTRY_IMAGES } from "@get-ouroboros/metalearn-protocol";
 import { LAB_INTERFACE } from "./net.ts";
+import { ML_STEP_SH } from "./steps.ts";
 
 /** The host name containerd asks for images: the page routes it to the server's registry proxy (packages/vm/src/web/vm.ts). */
 export const REGISTRY_HOST = "registry-1.docker.io";
@@ -60,12 +61,13 @@ export function k3sCommand(r: K3sRole): string {
 }
 
 /** Run as root once per boot, before the tutor's setup. Prints a one-line summary at the end; on failure it says why and,
- *  when k3s ran, shows the end of /var/log/k3s.log. `role` defaults to a single VM. */
+ *  when k3s ran, shows the end of /var/log/k3s.log. It reports its steps (see steps.ts): the waits, the longest part, move the
+ *  bar from 50 to 90 as the seconds pass. `role` defaults to a single VM. */
 export function k3sProvision(r: K3sRole = { role: "single" }): string {
 	const agent = r.role === "agent";
 	const readyCheck = agent ? `[ -s /var/lib/rancher/k3s/agent/kubelet.kubeconfig ]` : `$KUBECTL get nodes --no-headers 2>/dev/null | grep -qw Ready`;
 	return `set -e
-START=$(date +%s)
+${ML_STEP_SH}START=$(date +%s)
 fail() {
 	echo "k3s: $*" >&2
 	if [ -s /var/log/k3s.log ]; then
@@ -78,6 +80,7 @@ KUBECTL="kubectl --kubeconfig ${K3S_KUBECONFIG}"
 
 # 1. Can this kernel do it? Kubernetes needs several CPUs and the cpuset cgroup controller, which only unkernel's SMP kernel
 # has, and the browser runs that only on a cross-origin isolated page.
+ml_step 2 "Checking that this VM can run Kubernetes…"
 if [ "$(nproc)" -lt 2 ]; then
 	fail "Kubernetes needs the multi-CPU Linux VM, which this page can't run (it isn't cross-origin isolated, so the VM got $(nproc) CPU)."
 fi
@@ -91,12 +94,15 @@ if [ -s /run/ml-k3s.pid ] && kill -0 "$(cat /run/ml-k3s.pid)" 2>/dev/null && ${r
 fi
 
 # 2. iptables first, as its own step: with it, k3s's iptables is the nf_tables one this kernel can use.
+ml_step 8 "Installing iptables…"
 apk add --no-progress iptables
+ml_step 15 "Downloading Kubernetes (k3s)…"
 apk add --no-progress k3s
 command -v kubectl >/dev/null 2>&1 || ln -s /usr/bin/k3s /usr/bin/kubectl
 
 # 3. Images come from docker.io through the page's registry route: plain HTTP to ${REGISTRY_HOST}, nothing else. Pods in this VM
 # can run only ${VM_REGISTRY_IMAGES.map((i) => i.replace(/^library\//, "")).join(", ")}.
+ml_step 40 "Setting up the image registry mirror…"
 mkdir -p /etc/rancher/k3s
 cat > /etc/rancher/k3s/registries.yaml <<'__REGISTRIES__'
 mirrors:
@@ -110,6 +116,7 @@ mkdir -p /var/lib/rancher/k3s /var/log
 mountpoint -q /var/lib/rancher/k3s || mount -t tmpfs -o size=1536m tmpfs /var/lib/rancher/k3s
 
 # 5. Start k3s detached, once.
+ml_step 45 "Starting Kubernetes (k3s)…"
 if ! { [ -s /run/ml-k3s.pid ] && kill -0 "$(cat /run/ml-k3s.pid)" 2>/dev/null; }; then
 	: > /var/log/k3s.log
 	PATH="$PATH:/usr/libexec/cni" setsid k3s ${k3sCommand(r)} </dev/null >/var/log/k3s.log 2>&1 &
@@ -125,12 +132,14 @@ const serverWait = () => `
 i=0
 until $KUBECTL get nodes --no-headers 2>/dev/null | grep -qw Ready && $KUBECTL get serviceaccount default -n default >/dev/null 2>&1; do
 	kill -0 "$(cat /run/ml-k3s.pid)" 2>/dev/null || fail "k3s stopped before the node was ready."
+	ml_step $((50 + i * 40 / ${K3S_READY_TIMEOUT_S})) "Waiting for the Kubernetes node to be Ready ($i s)…"
 	i=$((i + 5))
 	[ "$i" -le ${K3S_READY_TIMEOUT_S} ] || fail "the Kubernetes node was not ready after ${K3S_READY_TIMEOUT_S} s."
 	sleep 5
 done
 
 # 7. kubectl for root and for the learner.
+ml_step 92 "Setting up kubectl…"
 for home in /root /home/user; do
 	mkdir -p "$home/.kube"
 	cp ${K3S_KUBECONFIG} "$home/.kube/config"
@@ -139,6 +148,7 @@ done
 chown -R user:user /home/user/.kube
 
 # CoreDNS gives pods names for services: wait a little for it, but its state is only reported.
+ml_step 95 "Waiting for CoreDNS…"
 j=0
 until $KUBECTL -n kube-system get pods -l k8s-app=kube-dns --no-headers 2>/dev/null | grep -qw Running || [ "$j" -ge 120 ]; do
 	sleep 5
@@ -156,6 +166,7 @@ const agentWait = (serverAddress: string) => `
 i=0
 until [ -s /var/lib/rancher/k3s/agent/kubelet.kubeconfig ]; do
 	kill -0 "$(cat /run/ml-k3s.pid)" 2>/dev/null || fail "k3s agent stopped before it joined the server."
+	ml_step $((50 + i * 45 / ${K3S_JOIN_TIMEOUT_S})) "Joining the Kubernetes cluster ($i s)…"
 	i=$((i + 5))
 	[ "$i" -le ${K3S_JOIN_TIMEOUT_S} ] || fail "the agent had not joined the server at ${serverAddress} after ${K3S_JOIN_TIMEOUT_S} s."
 	sleep 5
@@ -187,12 +198,13 @@ echo "kubectl works for root and user (server ${serverAddress})"
 
 /** Run on a cluster's server after the agents joined: waits until `kubectl get nodes` shows `count` nodes, all Ready. */
 export function k3sWaitNodes(count: number): string {
-	return `KUBECTL="kubectl --kubeconfig ${K3S_KUBECONFIG}"
+	return `${ML_STEP_SH}KUBECTL="kubectl --kubeconfig ${K3S_KUBECONFIG}"
 i=0
 while :; do
 	total=$($KUBECTL get nodes --no-headers 2>/dev/null | grep -c . || true)
 	ready=$($KUBECTL get nodes --no-headers 2>/dev/null | grep -cw Ready || true)
 	[ "$total" -eq ${count} ] && [ "$ready" -eq ${count} ] && break
+	ml_step $((i * 100 / ${K3S_JOIN_TIMEOUT_S})) "Waiting for every node to be Ready ($i s)…"
 	i=$((i + 5))
 	if [ "$i" -gt ${K3S_JOIN_TIMEOUT_S} ]; then
 		echo "k3s: the cluster did not have ${count} Ready nodes after ${K3S_JOIN_TIMEOUT_S} s:" >&2

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { combineNodeResults, nodeEnvScript, prepareVm, randomToken, runOnNodes, type ClusterNode } from "../src/web/cluster.ts";
+import { combineNodeResults, nodeEnvScript, PREPARE_MIRROR, PREPARE_SHELL, prepareVm, randomToken, runOnNodes, type ClusterNode } from "../src/web/cluster.ts";
 import { labNodes, LabSwitch } from "../src/web/net.ts";
 import { MAX_TERMINAL_OUTPUT, type VmScriptResult } from "@get-ouroboros/metalearn-protocol";
 
@@ -152,8 +152,55 @@ test("prepareVm progress: a single node with several features", async () => {
 	const p = recordProgress();
 	await prepareVm([{ node: fake("") }], undefined, ["git", "k3s"], p.report);
 	p.check();
-	expect(p.calls.map((c) => c.fraction)).toEqual([0, 0.2, expect.closeTo(0.6, 10)]);
-	expect(p.calls.map((c) => c.text)).toEqual(["Preparing the Linux VM…", "Installing git…", "Installing Kubernetes (k3s)… this takes a few minutes"]);
+	expect(p.calls.map((c) => c.fraction)).toEqual([0, 0.05, 0.2, expect.closeTo(0.6, 10)]);
+	expect(p.calls.map((c) => c.text)).toEqual(["Setting up the package mirror…", "Installing bash for the terminal…", "Installing git…", "Installing Kubernetes (k3s)… this takes a few minutes"]);
+});
+
+test("prepareVm progress: the mirror and the shell are separate scripts", async () => {
+	const node = fake("");
+	await prepareVm([{ node }], undefined, [], () => {});
+	expect(node.scripts).toEqual([PREPARE_MIRROR, PREPARE_SHELL]);
+	expect(PREPARE_MIRROR).toContain("/etc/apk/repositories");
+	expect(PREPARE_SHELL).toContain("apk add --no-progress bash");
+});
+
+/** A node that reports the steps `steps` (text, fraction) to the `onStep` of each script it runs. */
+function stepping(name: string, steps: [string, number][]): ClusterNode {
+	return {
+		name,
+		runScript: async (script, _timeout, onStep) => {
+			if (script.includes("apk add --no-progress git") || script.includes("k3s server")) for (const [text, f] of steps) onStep?.(text, f);
+			return result(true, `${name} ok\n`);
+		},
+	};
+}
+
+test("prepareVm progress: a step moves the bar inside its feature's share of the range", async () => {
+	const p = recordProgress();
+	await prepareVm([{ node: stepping("", [["Configuring git…", 0.5], ["Almost…", 1]]) }], undefined, ["git", "k3s"], p.report);
+	p.check();
+	expect(p.calls.slice(2, 5)).toEqual([
+		{ node: 0, text: "Installing git…", fraction: 0.2 },
+		{ node: 0, text: "Configuring git…", fraction: expect.closeTo(0.4, 10) },
+		{ node: 0, text: "Almost…", fraction: expect.closeTo(0.6, 10) },
+	]);
+});
+
+test("prepareVm progress: on a cluster the features stop short of the wait for every node, whose steps fill the rest", async () => {
+	const lab = new LabSwitch(labNodes(["control", "worker"]));
+	const nodes = ["control", "worker"].map((name) => ({
+		name,
+		runScript: async (script: string, _t: number, onStep?: (text: string, fraction: number) => void) => {
+			if (script.includes("k3s server")) onStep?.("Almost…", 1);
+			if (script.includes("nodes Ready:")) onStep?.("Waiting for every node to be Ready (5 s)…", 0.5);
+			return result(true, script.startsWith("cat /etc/rancher/k3s/k3s.yaml") ? "server: https://127.0.0.1:6443\n" : `${name} ok\n`);
+		},
+	}));
+	const p = recordProgress();
+	await prepareVm(nodes.map((node) => ({ node })), lab, ["k3s"], p.report);
+	p.check();
+	expect(p.calls.find((c) => c.text === "Almost…")!.fraction).toBeCloseTo(0.95, 10);
+	expect(p.calls.at(-1)).toEqual({ node: 0, text: "Waiting for every node to be Ready (5 s)…", fraction: expect.closeTo(0.975, 10) });
 });
 
 test("prepareVm progress: several nodes with k3s, including the wait for every node", async () => {
@@ -163,5 +210,5 @@ test("prepareVm progress: several nodes with k3s, including the wait for every n
 	await prepareVm(nodes.map((node) => ({ node })), lab, ["k3s"], p.report);
 	p.check();
 	for (const node of [0, 1]) expect(p.calls.some((c) => c.node === node)).toBe(true);
-	expect(p.calls.at(-1)).toEqual({ node: 0, text: "Waiting for every node to be Ready…", fraction: 0.95 });
+	expect(p.calls.find((c) => c.text === "Waiting for every node to be Ready…")).toEqual({ node: 0, text: "Waiting for every node to be Ready…", fraction: 0.95 });
 });

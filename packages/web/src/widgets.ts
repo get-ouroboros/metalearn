@@ -752,6 +752,7 @@ async function bootVmSession(w: Widget, st: TermState, v: VmSession): Promise<vo
 		let result: VmScriptResult | undefined = vm.provision;
 		const setup = vmPayload(w)?.setup;
 		if (setup && (!result || result.ok)) {
+			v.state.status = "Running the exercise's setup…";
 			repaint();
 			const ran = await vm.runScript(setup, VM_SCRIPT_TIMEOUT_MS);
 			result = result ? { ...ran, output: `${result.output}${ran.output}`.slice(0, MAX_TERMINAL_OUTPUT), durationMs: result.durationMs + ran.durationMs } : ran;
@@ -770,6 +771,8 @@ async function bootVmSession(w: Widget, st: TermState, v: VmSession): Promise<vo
 		if (result && !result.ok) {
 			v.state = { kind: "setup-failed", vm };
 		} else {
+			v.state.status = "Opening the terminal…";
+			repaint();
 			// The xterm terminal is part of the VM chunk too.
 			const { openVmTerminal } = await import("@get-ouroboros/metalearn-vm/web/term");
 			// One terminal per node, all kept alive: a tab that isn't shown keeps its shell running.

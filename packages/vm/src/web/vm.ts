@@ -27,6 +27,7 @@ import { attachLabNode, labNodes, LabSwitch } from "./net.ts";
 import { createBootProgress } from "./progress.ts";
 import { apkRouteBase, distroUrl, registryRouteBase } from "../urls.ts";
 import { type CommandResult, VM_HOME } from "./protocol.ts";
+import { runSteppedScript } from "./steps.ts";
 import { spawnShell, type VmShell, type VmShellHooks } from "./shell.ts";
 
 export type VmCommandResult = CommandResult;
@@ -37,8 +38,9 @@ export interface VmNode {
 	readonly name: string;
 	/** Its address on the lab network ("" for a single VM). */
 	readonly address: string;
-	/** Runs `script` as root with `sh -c` on this node, stdout and stderr interleaved; stopped (exitCode null) after `timeoutMs`. */
-	runScript(script: string, timeoutMs: number): Promise<VmScriptResult>;
+	/** Runs `script` as root with `sh -c` on this node, stdout and stderr interleaved; stopped (exitCode null) after `timeoutMs`.
+	 *  With `onStep`, the step markers the script prints (steps.ts) are reported as they arrive and left out of the output. */
+	runScript(script: string, timeoutMs: number, onStep?: (text: string, fraction: number) => void): Promise<VmScriptResult>;
 	/** Opens the learner's terminal on this node: bash on a pty as `user`, in /home/user, with no time limit. Every command it
 	 *  runs is reported to `hooks.onEntry` as it finishes. Several shells may be open (a restart opens a new one). */
 	openShell(size: { cols: number; rows: number }, hooks: VmShellHooks): Promise<VmShell>;
@@ -145,7 +147,7 @@ class BrowserNode implements VmNode {
 		return this.kernel.stats();
 	}
 
-	async runScript(script: string, timeoutMs: number): Promise<VmScriptResult> {
+	async runScript(script: string, timeoutMs: number, onStep?: (text: string, fraction: number) => void): Promise<VmScriptResult> {
 		const started = performance.now();
 		const result = (ok: boolean, output: string, exitCode: number | null): VmScriptResult => ({
 			ok,
@@ -153,13 +155,15 @@ class BrowserNode implements VmNode {
 			exitCode,
 			durationMs: Math.round(performance.now() - started),
 		});
+		if (onStep) return runSteppedScript(this.kernel, script, timeoutMs, onStep);
+		const timeout = AbortSignal.timeout(timeoutMs);
+		const timeoutText = `The script did not finish within ${Math.round(timeoutMs / 1000)} s.`;
 		try {
-			const r = await this.kernel.exec("sh", ["-c", `exec 2>&1\n${script}`], { user: "root", cwd: VM_HOME, signal: AbortSignal.timeout(timeoutMs), maxBuffer: 4 * 1024 * 1024 });
+			const r = await this.kernel.exec("sh", ["-c", `exec 2>&1\n${script}`], { user: "root", cwd: VM_HOME, signal: timeout, maxBuffer: 4 * 1024 * 1024 });
 			return result(r.exitCode === 0, r.stdout, r.exitCode);
 		} catch (e) {
 			const timedOut = e instanceof Error && (e.name === "TimeoutError" || (e as { code?: string }).code === "ABORTED");
-			const message = timedOut ? `The script did not finish within ${Math.round(timeoutMs / 1000)} s.` : e instanceof Error ? e.message : String(e);
-			return result(false, message, null);
+			return result(false, timedOut ? timeoutText : e instanceof Error ? e.message : String(e), null);
 		}
 	}
 

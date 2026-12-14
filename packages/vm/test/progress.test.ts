@@ -2,7 +2,9 @@ import { expect, test } from "bun:test";
 import type { BootProgress } from "unkernel/web";
 import { createBootProgress } from "../src/web/progress.ts";
 
-const download = (what: "kernel" | "initrd", loaded: number, total = 100, done = loaded >= total): BootProgress => ({ stage: "download", what, loaded, total, done }) as BootProgress;
+/** A download that is `percent` done of `total` bytes (20 MB unless said). */
+const download = (what: "kernel" | "initrd", percent: number, total = 20_000_000, done = percent >= 100): BootProgress =>
+	({ stage: "download", what, loaded: total > 0 ? (percent / 100) * total : percent, total, done }) as BootProgress;
 const stage = (s: "compile" | "start"): BootProgress => ({ stage: s }) as BootProgress;
 const compiled = { stage: "compiled", ms: 5, memory64: false } as BootProgress;
 
@@ -24,12 +26,22 @@ test("the unkernel's order: the bar rises during the downloads and never falls",
 	for (const e of events) progress.onKernel(0, e);
 	// compile, announced before the downloads, does not move the bar.
 	expect(reports[1]).toEqual({ text: "Preparing the Linux kernel…", fraction: 0 });
-	expect(reports.find((r) => r.text === "Downloading the Linux kernel (50%)…")!.fraction).toBeCloseTo(0.1, 10);
+	expect(reports.find((r) => r.text === "Downloading the Linux kernel: 10 of 20 MB (50%)…")!.fraction).toBeCloseTo(0.1, 10);
 	for (let i = 1; i < reports.length; i++) expect(reports[i]!.fraction).toBeGreaterThanOrEqual(reports[i - 1]!.fraction);
 	// Both downloads done: the whole download share (0.45); compiled keeps the last text; then start.
 	expect(reports.at(-3)!.fraction).toBeCloseTo(0.45, 10);
-	expect(reports.at(-2)).toEqual({ text: "Downloading the Linux image (60%)…", fraction: 0.5 });
+	expect(reports.at(-2)).toEqual({ text: "Downloading the Linux image: 12 of 20 MB (60%)…", fraction: 0.5 });
 	expect(last()).toEqual({ text: "Starting Linux…", fraction: 0.6 });
+});
+
+test("download sizes: one decimal under 10 MB, whole above", () => {
+	const { progress, last } = track();
+	progress.onKernel(0, download("kernel", 31, 20_000_000));
+	expect(last().text).toBe("Downloading the Linux kernel: 6.2 of 20 MB (31%)…");
+	progress.onKernel(0, download("kernel", 50, 13_000_000));
+	expect(last().text).toBe("Downloading the Linux kernel: 6.5 of 13 MB (50%)…");
+	progress.onKernel(0, download("kernel", 99.9, 10_000_000));
+	expect(last().text).toBe("Downloading the Linux kernel: 10 of 10 MB (100%)…");
 });
 
 test("a download without a size, or one that goes back, does not move the bar", () => {

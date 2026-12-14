@@ -13,11 +13,19 @@ const WEIGHTS = {
 	prepareTo: 0.95,
 };
 
+/** A size in megabytes: one decimal under 10 MB ("6.2"), else whole ("13"). */
+function megabytes(bytes: number): string {
+	const tenths = Math.round(bytes / 100_000);
+	return tenths < 100 ? (tenths / 10).toFixed(1) : String(Math.round(tenths / 10));
+}
+
 /** Plain-language text for a kernel boot event. */
 function describe(p: BootProgress): string | undefined {
 	switch (p.stage) {
 		case "download":
-			return p.total > 0 && !p.done ? `Downloading the Linux ${p.what === "kernel" ? "kernel" : "image"} (${Math.round((p.loaded / p.total) * 100)}%)…` : undefined;
+			return p.total > 0 && !p.done
+				? `Downloading the Linux ${p.what === "kernel" ? "kernel" : "image"}: ${megabytes(p.loaded)} of ${megabytes(p.total)} MB (${Math.round((p.loaded / p.total) * 100)}%)…`
+				: undefined;
 		case "compile":
 			return "Preparing the Linux kernel…";
 		case "start":

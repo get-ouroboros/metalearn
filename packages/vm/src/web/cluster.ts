@@ -10,7 +10,9 @@ import { INSTALL_SHELL } from "./shell.ts";
 /** What the preparation and provisioning of a VM need of one of its nodes (packages/vm/src/web/vm.ts's BrowserNode; the real-VM check's too). */
 export interface ClusterNode {
 	readonly name: string;
-	runScript(script: string, timeoutMs: number): Promise<VmScriptResult>;
+	/** Runs `script` as root. With `onStep`, the script's step markers (see steps.ts) are reported as they arrive and left out of the output;
+	 *  `fraction` is how far the script is (0..1). */
+	runScript(script: string, timeoutMs: number, onStep?: (text: string, fraction: number) => void): Promise<VmScriptResult>;
 }
 
 export interface NodeRun {
@@ -43,17 +45,19 @@ export function nodeEnvScript(node: string, nodes: readonly string[]): string {
 export function randomToken(): string {
 	return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
-/** Plain HTTP for fetchRoutes: https:// repositories become http://, and the community repository joins main. Then the
- *  learner's shell (INSTALL_SHELL). */
-export const PREPARE_APK = `set -e
+/** Plain HTTP for fetchRoutes: https:// repositories become http://, and the community repository joins main. */
+export const PREPARE_MIRROR = `set -e
 f=/etc/apk/repositories
 sed -i 's|^https://|http://|' "$f"
 if ! grep -q '/community$' "$f"; then
   main=$(grep '/main$' "$f" | head -n 1 || true)
   if [ -n "$main" ]; then echo "\${main%/main}/community" >> "$f"; fi
 fi
-${INSTALL_SHELL}`;
+`;
 
+/** The learner's shell (INSTALL_SHELL), once the repositories are usable. */
+export const PREPARE_SHELL = `set -e
+${INSTALL_SHELL}`;
 
 /** Runs `script` as root on every node at the same time, with ML_NODE and ML_NODES set, and reports one result. A single VM
  *  runs it as it is. */
@@ -62,17 +66,19 @@ export async function runOnNodes(nodes: readonly ClusterNode[], names: readonly 
 	return combineNodeResults(await Promise.all(nodes.map(async (node) => ({ name: node.name, result: await node.runScript(nodeEnvScript(node.name, names) + script, timeoutMs) }))));
 }
 
-/** Where in the preparation (0..1) its steps are. The features share the range from `FEATURES_FROM` to 1; k3s waiting for
- *  every node comes near its end. */
+/** Where in the preparation (0..1) its steps are. The features share the range from `FEATURES_FROM` to 1 (to `NODES_READY_AT`
+ *  on a cluster); k3s waiting for every node fills the rest. */
 const PREPARE_AT = 0;
+const SHELL_AT = 0.05;
 const JOIN_AT = 0.15;
 const FEATURES_FROM = 0.2;
 const NODES_READY_AT = 0.95;
 
 /** Installs the exercise's features as root, in order, stopping at the first failure. The output goes to the tutor with
  *  the setup result; a failure names the feature at the start of the output. `k3sScript` is what the "k3s" feature runs on
- *  this node; `noK3s` says why this VM can't run it (checked before any download). */
-async function provisionFeatures(node: ClusterNode, features: readonly VmFeature[], k3sScript: string, onProgress?: (text: string, fraction: number) => void, noK3s?: string): Promise<VmScriptResult> {
+ *  this node; `noK3s` says why this VM can't run it (checked before any download). Each feature has its share of the range
+ *  from `FEATURES_FROM` to `to`; the steps its script reports move the bar inside that share. */
+async function provisionFeatures(node: ClusterNode, features: readonly VmFeature[], k3sScript: string, onProgress?: (text: string, fraction: number) => void, noK3s?: string, to = 1): Promise<VmScriptResult> {
 	const started = performance.now();
 	const deadline = started + VM_PROVISION_TIMEOUT_MS;
 	let output = "";
@@ -83,8 +89,10 @@ async function provisionFeatures(node: ClusterNode, features: readonly VmFeature
 			output = `k3s failed: ${noK3s}\n${output}`;
 			return finish(false, null);
 		}
-		onProgress?.(feature === "k3s" ? "Installing Kubernetes (k3s)… this takes a few minutes" : "Installing git…", FEATURES_FROM + ((1 - FEATURES_FROM) * k) / features.length);
-		const r = await node.runScript(feature === "k3s" ? k3sScript : GIT_PROVISION, Math.max(1000, deadline - performance.now()));
+		const share = (to - FEATURES_FROM) / features.length;
+		const from = FEATURES_FROM + share * k;
+		onProgress?.(feature === "k3s" ? "Installing Kubernetes (k3s)… this takes a few minutes" : "Installing git…", from);
+		const r = await node.runScript(feature === "k3s" ? k3sScript : GIT_PROVISION, Math.max(1000, deadline - performance.now()), (text, f) => onProgress?.(text, from + share * f));
 		output += `[${feature}] ${r.output}${r.output.endsWith("\n") || !r.output ? "" : "\n"}`;
 		if (!r.ok) {
 			output = `${feature} failed: provisioning did not succeed (exit ${r.exitCode ?? "none"}).\n${output}`;
@@ -108,9 +116,13 @@ export async function prepareVm(nodes: readonly PreparedNode[], lab: LabSwitch |
 	const multi = nodes.length > 1;
 	await Promise.all(
 		nodes.map(async ({ node }, i) => {
-			onProgress(i, "Preparing the Linux VM…", PREPARE_AT);
-			const r = await node.runScript(PREPARE_APK, 120_000);
-			if (!r.ok) throw new Error(`The Linux VM${multi ? ` ${node.name}` : ""} started but could not be prepared: ${r.output.trim() || "exit " + r.exitCode}`);
+			const unprepared = (r: VmScriptResult) => new Error(`The Linux VM${multi ? ` ${node.name}` : ""} started but could not be prepared: ${r.output.trim() || "exit " + r.exitCode}`);
+			onProgress(i, "Setting up the package mirror…", PREPARE_AT);
+			const mirror = await node.runScript(PREPARE_MIRROR, 120_000);
+			if (!mirror.ok) throw unprepared(mirror);
+			onProgress(i, "Installing bash for the terminal…", SHELL_AT);
+			const shell = await node.runScript(PREPARE_SHELL, 120_000);
+			if (!shell.ok) throw unprepared(shell);
 			if (lab) {
 				onProgress(i, "Joining the lab network…", JOIN_AT);
 				const joined = await node.runScript(labGuestScript(lab.port(node.name).node, lab.nodes), 180_000);
@@ -125,7 +137,7 @@ export async function prepareVm(nodes: readonly PreparedNode[], lab: LabSwitch |
 	const address = (i: number) => lab.nodes[i]!.address;
 	const token = randomToken();
 	const roleOf = (i: number): K3sRole => (i === 0 ? { role: "server", address: address(0), token } : { role: "agent", address: address(i), serverAddress: address(0), token });
-	const provisionNode = (i: number) => provisionFeatures(nodes[i]!.node, features, k3sProvision(roleOf(i)), (text, f) => onProgress(i, text, f), nodes[i]!.noK3s);
+	const provisionNode = (i: number) => provisionFeatures(nodes[i]!.node, features, k3sProvision(roleOf(i)), (text, f) => onProgress(i, text, f), nodes[i]!.noK3s, k3s ? NODES_READY_AT : 1);
 	const results: VmScriptResult[] = [];
 	if (!k3s) {
 		results.push(...(await Promise.all(nodes.map((_, i) => provisionNode(i)))));
@@ -136,13 +148,13 @@ export async function prepareVm(nodes: readonly PreparedNode[], lab: LabSwitch |
 			const agents = await Promise.all(nodes.slice(1).map((_, i) => provisionNode(i + 1)));
 			agents.forEach((r, i) => (results[i + 1] = r));
 		}
-		if (results.length === nodes.length && results.every((r) => r.ok)) results[0] = await finishCluster(nodes.map((n) => n.node), address(0), results[0], (text) => onProgress(0, text, NODES_READY_AT));
+		if (results.length === nodes.length && results.every((r) => r.ok)) results[0] = await finishCluster(nodes.map((n) => n.node), address(0), results[0], (text, f) => onProgress(0, text, NODES_READY_AT + (1 - NODES_READY_AT) * f));
 	}
 	return combineNodeResults(nodes.map(({ node }, i) => ({ name: node.name, result: results[i] ?? { ok: false, output: `Not started: ${nodes[0]!.node.name} failed.\n`, exitCode: null, durationMs: 0 } })));
 }
 
 /** kubectl on the agents (the server's kubeconfig, pointed at the server's lab address), then wait for all nodes Ready. */
-async function finishCluster(nodes: readonly ClusterNode[], serverAddress: string, server: VmScriptResult, onProgress: (text: string) => void): Promise<VmScriptResult> {
+async function finishCluster(nodes: readonly ClusterNode[], serverAddress: string, server: VmScriptResult, onProgress: (text: string, fraction: number) => void): Promise<VmScriptResult> {
 	const started = performance.now();
 	const [first, ...agents] = nodes;
 	const config = await first!.runScript("cat /etc/rancher/k3s/k3s.yaml", 30_000);
@@ -157,8 +169,8 @@ async function finishCluster(nodes: readonly ClusterNode[], serverAddress: strin
 		}
 	} else output += `[k3s] could not read the server's kubeconfig: ${config.output}\n`;
 	if (ok) {
-		onProgress("Waiting for every node to be Ready…");
-		const waited = await first!.runScript(k3sWaitNodes(nodes.length), 360_000);
+		onProgress("Waiting for every node to be Ready…", 0);
+		const waited = await first!.runScript(k3sWaitNodes(nodes.length), 360_000, onProgress);
 		output += `[k3s] ${waited.output}`;
 		ok = waited.ok;
 	}
