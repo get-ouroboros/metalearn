@@ -264,6 +264,8 @@ fieldset.question > legend + * { clear: both; }
 
 /* terminal exercises: the panel is dark in both themes, like a terminal; the learner's command line sits under the log. */
 .termWrap { margin-top: 14px; }
+/* the VM's note sits between the toolbar and the terminal: space it from the panel below */
+.termWrap > .note { margin: 0 0 8px; }
 .termBar { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 6px; }
 .help { display: inline-flex; align-items: center; gap: 8px; }
 .helpBtn {
