@@ -28,7 +28,7 @@ It runs with your own permissions on your computer, with a minimal environment (
 - The shell keeps its directory and variables between commands.
 - The server logs every command with its output, exit code and directory in `metalearn.db`, and sends the log to the tutor with your submission, so it grades what you did, not only the end state.
 
-`--no-run-code` turns terminal exercises off. The 30 s limit and the missing TTY apply to this host shell only; a [VM exercise](#vm-exercises) has neither.
+`--no-run-code` turns host terminal exercises off, because the tutor prepares and inspects the scratch folder with its own tools. The 30 s limit and the missing TTY apply to this host shell only; a [VM exercise](#vm-exercises) has neither.
 
 ## VM exercises {#vm-exercises}
 
@@ -41,7 +41,7 @@ Unlike the host shell, this is a real terminal: ouroboros's xterm.js terminal vi
 - A page reload boots the VM afresh and runs `setup` again; the log marks it.
 - A plain VM has only Alpine's base system plus bash for the terminal (installed at boot). The tutor can opt in to `git`, configured for the learner, with a helper for building repositories, remotes and merge conflicts in `setup`. The page installs it before `setup`.
 
-VM exercises are on by default. The server serves the Alpine image and a proxy to Alpine's package mirror under `/ext/learn/vm/`, and the page's Content-Security-Policy allows WebAssembly and `blob:` workers. `--no-vm` turns them off, and `--no-run-code` turns them off with the other terminal exercises. The first one downloads the Alpine image to `~/.cache/unkernel`.
+VM exercises are on by default. The server serves the Alpine image and a proxy to Alpine's package mirror under `/ext/learn/vm/`, and the page's Content-Security-Policy allows WebAssembly and `blob:` workers. `--no-vm` turns them off. `--no-run-code` does not: they run entirely in your browser, so the tutor can set them without running anything itself. The first one downloads the Alpine image to `~/.cache/unkernel`.
 
 ## Multi-node labs
 

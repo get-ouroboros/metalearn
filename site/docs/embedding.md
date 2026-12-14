@@ -41,8 +41,8 @@ await ml.stop();
 | `model`, `effort` | Tutor model and effort, as for the [CLI](./cli) |
 | `code` | `"sandbox"`, `"open"` or `"off"`: how the tutor runs code (`--no-sandbox` is `"open"`, `--no-run-code` is `"off"`) |
 | `yolo` | Skip permission prompts. Throws with `permissionPrompts: false` |
-| `terminal` | Allow terminal exercises; default on unless `code` is `"off"` |
-| `vm` | Allow terminal exercises that run in a Linux VM in the learner's browser; default `true`, and always off with `code: "off"` (see [Running code](./running-code)) |
+| `terminal` | Allow host terminal exercises (the learner's shell in the scratch folder); default on, but always off with `code: "off"` (the tutor prepares the scratch folder with its own tools) |
+| `vm` | Allow terminal exercises that run in a Linux VM in the learner's browser; default `true`, independent of `code`: with `code: "off"` the tutor runs no code but can still set them, as they run entirely in the browser (see [Running code](./running-code)) |
 | `webDir` | The built page to serve; default the prebuilt page in `@get-ouroboros/metalearn-web`'s `dist` |
 | `onWarning` | Called with warnings instead of printing them |
 | `env`, `tutor`, `createTutor`, `permissionPrompts`, `userSettings`, `contentSecurityPolicy`, `pageHeaders` | Host hooks; see [Host hooks](#host-hooks) |
