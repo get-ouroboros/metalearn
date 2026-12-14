@@ -245,6 +245,15 @@ test("the tutor prompt with the host shell off: only VM exercises, or none", () 
 	const vmOnly = tutorPrompt({ ...info, hostTerminal: false, vm: true });
 	for (const w of ["# Terminal exercises", "**vm**", "Alpine Linux", "Host terminal exercises are off in this session", 'environment: "vm"']) expect(vmOnly).toContain(w);
 	for (const w of ["**host**", "REAL and NOT sandboxed", "No TTY", "Two environments", "host git exercise"]) expect(vmOnly).not.toContain(w);
+	// the tutor cannot run code (code off) but vm is on: the VM-only section, no Running code, nothing about the scratch folder
+	const noCode = tutorPrompt({ name: "W", dir: "/w", scratch: "/w/scratch", canRun: false, hostTerminal: false, vm: true });
+	expect(noCode).toContain("# Terminal exercises");
+	expect(noCode).not.toContain("# Running code");
+	expect(noCode).toContain("You cannot run code");
+	expect(noCode).toContain("You cannot edit files or run commands");
+	const terminalPart = noCode.slice(noCode.indexOf("# Terminal exercises"), noCode.indexOf("# Mastery and completion"));
+	expect(terminalPart).not.toContain("scratch");
+	expect(terminalPart).not.toContain("your own tools");
 	const none = tutorPrompt({ ...info, hostTerminal: false, vm: false });
 	expect(none).not.toContain("# Terminal exercises");
 	expect(none).toContain("Terminal exercises are off in this session: do not use the terminal format");

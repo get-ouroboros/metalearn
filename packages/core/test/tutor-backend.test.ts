@@ -6,7 +6,7 @@ import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeBackend, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, FEEDBACK_TOOL, SUGGEST_TOOL } from "@get-ouroboros/ouroboros-core";
 import { LearnStore } from "../src/db.ts";
 import { FEEDBACK_NOTE, lobbyLearnerPrompt, lobbySidePrompt, plannerPrompt, SIDE_APPEND } from "../src/prompts.ts";
-import { createTutorBackend, linkHosts, NO_PERMISSION_PROMPTS, SANDBOX_DENY_READ, scratchDir, tutorBackendOptions, tutorOptions } from "../src/tutor-backend.ts";
+import { createTutorBackend, linkHosts, NO_PERMISSION_PROMPTS, resolveExerciseKnobs, SANDBOX_DENY_READ, scratchDir, tutorBackendOptions, tutorOptions } from "../src/tutor-backend.ts";
 import { LEARN_SERVER, learnTool, PLAN_SERVER, PLAN_TOOLS, planTool, SIDE_TOOLS, TUTOR_TOOLS } from "../src/tools.ts";
 
 const dirs: string[] = [];
@@ -106,11 +106,43 @@ test("links added later apply on the next query", () => {
 	expect(tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false).sandbox!.network!.deniedDomains).toEqual(["later.example.net"]);
 });
 
-test("the prompt offers terminal exercises unless code is off", () => {
+const asksTerminal = () => true;
+
+test("resolveExerciseKnobs: code, vm and the host terminal each have their own meaning", () => {
+	expect(resolveExerciseKnobs({})).toEqual({ code: "sandbox", vm: false, hostTerminal: true });
+	expect(resolveExerciseKnobs({ code: "open", vm: false, terminal: false })).toEqual({ code: "open", vm: false, hostTerminal: false });
+	// code off: no host terminal whatever is asked, but vm stays as asked (default off)
+	expect(resolveExerciseKnobs({ code: "off", terminal: true })).toEqual({ code: "off", vm: false, hostTerminal: false });
+	expect(resolveExerciseKnobs({ code: "off", vm: true })).toEqual({ code: "off", vm: true, hostTerminal: false });
+	expect(resolveExerciseKnobs({ code: "off", vm: false })).toEqual({ code: "off", vm: false, hostTerminal: false });
+	// a function is kept, not called, and dropped with code off
+
+	expect(resolveExerciseKnobs({ terminal: asksTerminal }).hostTerminal).toBe(asksTerminal);
+	expect(resolveExerciseKnobs({ code: "off", terminal: asksTerminal }).hostTerminal).toBe(false);
+});
+
+test("code off with vm on: VM exercises only, no Bash, no scratch hooks, no Running code section", () => {
+	const { store, ws, dir } = setup();
+	const o = tutorOptions({ store, workspaceId: ws.id, code: "off", vm: true }, upstream(scratchDir(dir)), false);
+	expect(o.tools).not.toContain("Bash");
+	expect(o.sandbox).toBeUndefined();
+	const p = prompt(o);
+	expect(p).toContain("# Terminal exercises");
+	expect(p).toContain("Host terminal exercises are off in this session");
+	expect(p).not.toContain("# Running code");
+	expect(p).toContain("You cannot edit files or run commands");
+	// a host-terminal function is never asked with code off
+	const asked = tutorOptions({ store, workspaceId: ws.id, code: "off", vm: true, hostTerminal: () => { throw new Error("asked"); } }, upstream(scratchDir(dir)), false);
+	expect(prompt(asked)).not.toContain("**host**");
+	// side chats never get exercise tools, so no vm terminal section either
+	expect(prompt(tutorOptions({ store, workspaceId: ws.id, vm: true }, upstream(scratchDir(dir)), true))).not.toContain("# Terminal exercises");
+});
+
+test("the prompt offers host terminal exercises unless code is off, and VM ones follow vm", () => {
 	const { store, ws, dir } = setup();
 	expect(prompt(tutorOptions({ store, workspaceId: ws.id }, upstream(scratchDir(dir)), false))).toContain("# Terminal exercises");
 	expect(prompt(tutorOptions({ store, workspaceId: ws.id, code: "open" }, upstream(scratchDir(dir)), false))).toContain("# Terminal exercises");
-	const off = prompt(tutorOptions({ store, workspaceId: ws.id, code: "off" }, upstream(scratchDir(dir)), false));
+	const off = prompt(tutorOptions({ store, workspaceId: ws.id, code: "off", vm: false }, upstream(scratchDir(dir)), false));
 	expect(off).not.toContain("# Terminal exercises");
 	expect(off).toContain("Terminal exercises are off");
 });

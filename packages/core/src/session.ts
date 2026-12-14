@@ -48,7 +48,7 @@ export interface SessionDeps {
 	hostTerminal?: (owner: string | undefined) => boolean;
 	/** Whether the tutor runs code (default "sandbox"). */
 	code?: CodeMode;
-	/** Whether terminal exercises may run in the learner's browser VM (default false). */
+	/** Whether terminal exercises may run in the learner's browser VM (default false; independent of `code`). */
 	vm?: boolean;
 	/** Where sessions are saved (<home>/sessions). */
 	sessionsDir: string;

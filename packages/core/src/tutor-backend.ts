@@ -55,9 +55,11 @@ export interface TutorBackendConfig {
 	/** The user the session is for (the plans it saves get this owner); absent in single-user use. */
 	owner?: string;
 	/** Whether the tutor runs code: "sandbox" (default): Bash, Write and Edit, Bash inside the SDK sandbox; "open": the
-	 *  same without the sandbox (--no-sandbox); "off": no Bash, Write or Edit (--no-run-code). */
+	 *  same without the sandbox (--no-sandbox); "off": no Bash, Write or Edit (--no-run-code). Only the tutor's own code
+	 *  running: VM exercises do not depend on it (see `vm`), host terminal exercises do (see `hostTerminal`). */
 	code?: CodeMode;
-	/** Whether terminal exercises may run in the learner's browser VM (environment vm); default false (see HANDOFF.md). */
+	/** Whether terminal exercises may run in the learner's browser VM (environment vm), whatever `code` is: they need
+	 *  nothing from the tutor's own tools. Default false: the server turns it on where it serves the VM (startMetalearn, the CLI). */
 	vm?: boolean;
 	/** Added to the environment of every query, idle ones (model list, plan usage) included: for a host that routes the
 	 *  tutor's API calls elsewhere (ANTHROPIC_BASE_URL). A function is called at each query, so a change applies from the
@@ -77,7 +79,8 @@ export interface TutorBackendConfig {
 	 *  chat gets no plan tools and no draft reading (lobbyLearnerPrompt). */
 	canAuthor?: () => boolean;
 	/** Whether terminal exercises may run on the learner's own computer (environment host), read at each query; default:
-	 *  yes unless `code` is "off". With it off the tutor sets only VM exercises (when `vm` is on), or none. */
+	 *  yes, but never with `code` "off" (the tutor prepares the scratch folder with its own tools; the function is not
+	 *  asked). With it off the tutor sets only VM exercises (when `vm` is on), or none. */
 	hostTerminal?: () => boolean;
 }
 
@@ -85,6 +88,19 @@ export interface TutorBackendConfig {
 export const NO_PERMISSION_PROMPTS = "Tool calls that need approval are not allowed here.";
 
 export type CodeMode = "sandbox" | "open" | "off";
+
+/** The exercise settings, each with its own meaning:
+ *  - `code`: only the tutor's own code running (Bash and friends, the scratch-folder Write/Edit hooks, the sandbox) and
+ *    the "Running code" prompt section. Default "sandbox".
+ *  - `vm`: terminal exercises in the learner's browser VM (environment vm; setup, verify, vm_features and vm_nodes all run
+ *    there). Independent of `code`. Default false, matching learnPage: the server that serves the VM turns it on.
+ *  - `terminal`: host terminal exercises (environment host). They need `code` not "off", because the tutor prepares and
+ *    inspects the scratch folder with its own tools: with code "off" the result is false and a function is never asked.
+ *    Default true. A function is kept as it is, for the caller to ask. */
+export function resolveExerciseKnobs<T extends boolean | ((...args: any[]) => boolean)>(o: { code?: CodeMode; vm?: boolean; terminal?: T }): { code: CodeMode; vm: boolean; hostTerminal: T | boolean } {
+	const code = o.code ?? "sandbox";
+	return { code, vm: !!o.vm, hostTerminal: code === "off" ? false : (o.terminal ?? true) };
+}
 
 /** The bare model id of a forced model: `claude:<id>` or `<id>`; undefined for another kind or an empty one. */
 export function forcedModelId(model: string | undefined): string | undefined {
@@ -339,7 +355,9 @@ export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean):
 
 	// The backend's cwd is the scratch folder (the sandbox makes the cwd writable); the workspace folder is `dir`.
 	const dir = realDir(o.store.dirOf(workspace.id));
-	const code = side ? "off" : (o.code ?? "sandbox");
+	// Side chats get no code and no exercise tools (SIDE_TOOLS has no show_exercise), so no vm either.
+	const knobs = resolveExerciseKnobs({ code: side ? "off" : o.code, vm: side ? false : o.vm, terminal: o.hostTerminal });
+	const { code, vm } = knobs;
 	const scratch = scratchDir(dir);
 	if (code !== "off") {
 		mkdirSync(scratch, { recursive: true });
@@ -356,8 +374,7 @@ export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean):
 	}
 	const tools = side ? SIDE_TOOLS : TUTOR_TOOLS;
 	// One server per query: an MCP server instance serves a single connection at a time.
-	const hostTerminal = code !== "off" && (o.hostTerminal?.() ?? true);
-	const vm = code !== "off" && !!o.vm;
+	const hostTerminal = knobs.hostTerminal === true || (typeof knobs.hostTerminal === "function" && knobs.hostTerminal());
 	options.mcpServers = { ...up.mcpServers, [LEARN_SERVER]: createLearnServer(o.store, workspace.id, { sessionId: o.sessionId, tools, hostTerminal, vm }) };
 	options.tools = side ? [...SIDE_BUILTIN_TOOLS] : [...TUTOR_BUILTIN_TOOLS, ...(code === "off" ? [] : RUN_BUILTIN_TOOLS)];
 	// SDK servers' tools need an allow rule (their own permission policy is ignored) or they would prompt. As flag

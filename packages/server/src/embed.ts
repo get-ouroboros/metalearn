@@ -25,6 +25,7 @@ import {
 	DEFAULTS,
 	encodeOwner,
 	LearnStore,
+	resolveExerciseKnobs,
 	openWorkspace,
 	type CodeMode,
 	type SessionDeps,
@@ -66,7 +67,9 @@ export interface MetalearnOptions {
 	model?: string;
 	/** Default: the CLI's. */
 	effort?: Effort;
-	/** The tutor's code running: "sandbox" (default), "open" (no OS sandbox) or "off". */
+	/** The tutor's own code running: "sandbox" (default), "open" (no OS sandbox) or "off" (no Bash, Write or Edit, no
+	 *  scratch folder, no "Running code" prompt section). It affects nothing else: VM exercises (`vm`) stay available, and
+	 *  only host terminal exercises (`terminal`) need it. */
 	code?: CodeMode;
 	/** Skip the tutor's permission prompts. Throws with `permissionPrompts: false`, which says no call is ever approved. */
 	yolo?: boolean;
@@ -94,12 +97,14 @@ export interface MetalearnOptions {
 	/** Whether host terminal exercises are on: the tutor's `environment: "host"` exercises, the learner's unsandboxed bash
 	 *  in its scratch folder (`learn.run`). A function is asked with the owner at every query and every `learn.run`, so a
 	 *  change applies from the next one; the tutor's prompt, `workspace_status`, `skill_map_save` and `show_exercise`
-	 *  follow it, so while it is off the tutor sets only VM exercises (see `vm`), or none. Default: `code !== "off"`.
-	 *  Always off with `code: "off"` (a function is not asked). */
+	 *  follow it, so while it is off the tutor sets only VM exercises (see `vm`), or none. Default: true. Always off with
+	 *  `code: "off"`, because the tutor prepares and inspects the scratch folder with its own tools (a function is not
+	 *  asked). */
 	terminal?: boolean | ((owner: string | undefined) => boolean);
 	/** Lets the tutor set terminal exercises that run in an Alpine Linux VM in the learner's browser (`environment: "vm"`).
 	 *  The server then serves the VM's image and package mirror under /ext/learn/ and its page policy allows WebAssembly
-	 *  and blob: workers. Default: true; always off with `code: "off"` (the tutor can't set terminal exercises then). */
+	 *  and blob: workers. Default: true, whatever `code` is: the exercises (setup, verify, vm_features, vm_nodes) run
+	 *  entirely in the learner's browser, so they need none of the tutor's own tools. */
 	vm?: boolean;
 	/** The built web UI. Default: @get-ouroboros/metalearn-web's dist. */
 	webDir?: string;
@@ -174,7 +179,8 @@ export interface Metalearn {
 export async function startMetalearn(options: MetalearnOptions = {}): Promise<Metalearn> {
 	const warn = options.onWarning ?? ((m: string) => console.warn(m));
 	if (options.permissionPrompts === false && options.yolo) throw new Error("yolo: can't be combined with permissionPrompts: false; yolo approves every tool call, which that option exists to prevent");
-	const code = options.code ?? "sandbox";
+	// vm is independent of code and on by default here, where its routes and headers are served; host terminals need code.
+	const { code, vm, hostTerminal: hostTerminalOption } = resolveExerciseKnobs({ code: options.code, vm: options.vm ?? true, terminal: options.terminal });
 	let spec = DEFAULTS.tutor.model;
 	if (options.model !== undefined) {
 		const { kind, model } = parseModelSpec(options.model.trim());
@@ -188,10 +194,8 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 
 	const store = new LearnStore(home);
 	const stores = new SessionStores((e) => warn(`could not save the session: ${e.message}`));
-	const vm = code !== "off" && (options.vm ?? true);
 	// The runner exists whenever host terminals could be on; a function decides per owner (and per call) whether they are,
 	// and false (or code "off") tells the tutor they are off.
-	const hostTerminalOption = code === "off" ? false : (options.terminal ?? true);
 	const terminal = hostTerminalOption !== false ? createTerminalRunner() : undefined;
 	const hostTerminal = typeof hostTerminalOption === "function" ? hostTerminalOption : hostTerminalOption ? undefined : () => false;
 	const authenticate = options.authenticate;

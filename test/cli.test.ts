@@ -22,10 +22,11 @@ const vm = (...argv: string[]) => {
 	return c.vm;
 };
 
-test("--no-vm turns VM exercises off; --no-run-code does too", () => {
+test("--no-vm turns VM exercises off; --no-run-code alone leaves them on", () => {
 	expect(vm()).toBe(true);
 	expect(vm("--no-vm")).toBe(false);
-	expect(vm("--no-run-code")).toBe(false);
+	expect(vm("--no-run-code")).toBe(true);
+	expect(vm("--no-run-code", "--no-vm")).toBe(false);
 	expect(HELP).toContain("--no-vm");
 	expect(relaunchArgs(["--no-vm", "--open"])).toEqual(["--no-vm"]);
 });
