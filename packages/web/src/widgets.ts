@@ -332,6 +332,8 @@ function orderInputs(q: QuestionSpec, values: Answers, onChange: () => void): HT
 	// Dragging, one card at a time per list: the card follows the pointer, the cards it passes shift out of the way, and
 	// the drop reorders. A mouse drags the whole card; touch and pen only the handle, so a swipe on a card still scrolls.
 	let drag: { id: number; i: number; startY: number; listTop: number; from: number; target: number; rects: Span[]; shift: number } | null = null;
+	/** Set by a drop that moved the card: the click that follows the pointerup is swallowed (not a link activation). */
+	let dropped = false;
 	const finish = (commit: boolean) => {
 		if (!drag) return;
 		const { id, i, from, target } = drag;
@@ -343,7 +345,11 @@ function orderInputs(q: QuestionSpec, values: Answers, onChange: () => void): HT
 		}
 		// Controls disabled mid-drag ("I don't know", offline, sending) drop the move.
 		if (!commit || cards[i]!.handle.disabled) return;
-		if (target !== from) moveTo(i, target);
+		if (target !== from) {
+			dropped = true;
+			setTimeout(() => (dropped = false));
+			moveTo(i, target);
+		}
 		// pointerdown's preventDefault kept focus off the handle; put it there so the arrow keys work next.
 		cards[i]!.handle.focus({ preventScroll: true });
 	};
@@ -381,6 +387,15 @@ function orderInputs(q: QuestionSpec, values: Answers, onChange: () => void): HT
 			cards[o]!.card.style.transform = by ? `translateY(${by}px)` : "";
 		});
 	});
+	// A link or image in an item's text is natively draggable (user-select: none doesn't stop that); a native drag would
+	// take over the pointer and cancel ours with pointercancel, snapping the card back.
+	list.addEventListener("dragstart", (e) => e.preventDefault());
+	list.addEventListener("click", (e) => {
+		if (!dropped) return;
+		dropped = false;
+		e.preventDefault();
+		e.stopPropagation();
+	}, true);
 	list.addEventListener("pointerup", (e) => { if (drag?.id === e.pointerId) finish(true); });
 	list.addEventListener("pointercancel", (e) => { if (drag?.id === e.pointerId) finish(false); });
 	list.addEventListener("lostpointercapture", (e) => { if (drag?.id === e.pointerId) finish(false); });

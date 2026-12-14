@@ -101,7 +101,7 @@ fieldset.question > legend + * { clear: both; }
 .orderList { display: flex; flex-direction: column; gap: 6px; }
 .orderCard {
 	position: relative; display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px 6px 4px; border: 1px solid var(--line); border-radius: 10px;
-	background: var(--bg); user-select: none; -webkit-user-select: none;
+	background: var(--bg); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 @media (pointer: fine) {
 	.orderCard:has(.handle:not(:disabled)):not(.dragging) { cursor: grab; }
