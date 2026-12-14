@@ -10,3 +10,7 @@ metalearn is built on the upstream ouroboros packages (`@get-ouroboros/ouroboros
 - List only changes that belong in ouroboros. Bugs and features of metalearn itself don't go here.
 
 `../sec-ouroboros/HANDOFF.md` is an example of the format.
+
+### When running in the ouroboros harness
+
+If you're running in the ouroboros harness and have its `suggest_new_session` tool, suggest a new session for the request instead of writing it to `HANDOFF.md`. Set `folder` to the upstream checkout the change belongs in (`../ouroboros`) and give it a self-contained prompt, since the new session doesn't see your conversation: what metalearn needs, the workaround it uses in the meantime and where it lives in this repository, and the upstream change you propose. Suggest one session per request. Keep the workaround until a release with the fix is out, then remove it. If the tool isn't available, or the upstream folder isn't one of the folders the harness has open, write the request to `HANDOFF.md` as described above.
