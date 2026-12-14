@@ -2,7 +2,7 @@
 
 A Socratic learning harness with a local web UI, built on the [ouroboros](https://github.com/get-ouroboros/ouroboros) packages and the Claude Agent SDK (Claude models only).
 
-You create a **learning workspace**, upload references (files, pasted notes, links) and take a **placement quiz**. Then a **Tutor** agent teaches you: it asks questions that make you predict, explain and apply, instead of lecturing. It puts **exams**, **questions** and **exercises** in the chat as interactive widgets and tracks a skill map, raising a level only on evidence. The teaching method is adapted from Jane Street's [socratic-tutor](https://github.com/janestreet/agent_skills/tree/master/socratic-tutor) skill (MIT; see [third_party/socratic-tutor](third_party/socratic-tutor)).
+You create a **learning workspace**, upload references (files, pasted notes, links) and take a **placement quiz**. Then a **Tutor** agent teaches you: it asks questions that make you predict, explain and apply, instead of lecturing. It puts **exams**, **questions** and **exercises** in the chat as interactive widgets and tracks a skill map, raising a level only on evidence. The teaching method is adapted from Jane Street's [socratic-tutor](https://github.com/janestreet/agent_skills/tree/master/socratic-tutor) skill (MIT; see [third_party/socratic-tutor](packages/core/third_party/socratic-tutor)).
 
 ## Install
 
@@ -31,14 +31,16 @@ The full documentation is on the website, <https://get-ouroboros.github.io/metal
 ```sh
 GITHUB_TOKEN=$(gh auth token) bun install   # the token needs read:packages
 bun test            # unit tests (no network, no model calls)
-bun run typecheck   # server and page
+bun run typecheck   # the app and every package
 bun run lint
 bun run start       # build the page and start the server
 bun run site:dev    # the website (site/), with hot reload
 ```
 
+The code is a Bun workspace: the `metalearn` command at the root and six packages under `packages/` (protocol, core, vm, client, web and server; see [Architecture](https://get-ouroboros.github.io/metalearn/docs/architecture)).
+
 See [Development](https://get-ouroboros.github.io/metalearn/docs/development) for releases and more.
 
 ## License
 
-[Apache License 2.0](LICENSE). The teaching method in `src/prompts.ts` is adapted from Jane Street's socratic-tutor skill, under the MIT license in [third_party/socratic-tutor/LICENSE.md](third_party/socratic-tutor/LICENSE.md).
+[Apache License 2.0](LICENSE). The teaching method in `packages/core/src/prompts.ts` is adapted from Jane Street's socratic-tutor skill, under the MIT license in [third_party/socratic-tutor/LICENSE.md](packages/core/third_party/socratic-tutor/LICENSE.md).

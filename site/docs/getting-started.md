@@ -64,4 +64,4 @@ Then:
 bun run start
 ```
 
-This builds the page (`web/dist`) and starts the server on `127.0.0.1`. After one `bun run build`, `bun src/index.ts` starts it without rebuilding. The flags are in [CLI options](./cli).
+This builds the page (`packages/web/dist`) and starts the server on `127.0.0.1`. After one `bun run build`, `bun src/index.ts` starts it without rebuilding. The flags are in [CLI options](./cli).

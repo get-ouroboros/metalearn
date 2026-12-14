@@ -1,6 +1,6 @@
 # Embedding in another app
 
-`@get-ouroboros/metalearn` is published to GitHub Packages, so a Bun app can run metalearn's server inside its own process, or reuse its page parts in a page built on `@get-ouroboros/ouroboros-web`. The package ships TypeScript sources, so it needs Bun 1.4 or later.
+metalearn's packages are published to GitHub Packages, so a Bun app can run metalearn's server inside its own process, or reuse its page parts in a page built on `@get-ouroboros/ouroboros-web`. The packages ship TypeScript sources, so they need Bun 1.4 or later. See [Architecture](./architecture#packages) for what each one holds.
 
 ## Install
 
@@ -14,13 +14,15 @@ Add the GitHub Packages registry for the `@get-ouroboros` scope to your `bunfig.
 Then install with a token that has `read:packages` (GitHub Packages asks for one even for public packages):
 
 ```sh
-GITHUB_TOKEN=$(gh auth token) bun add @get-ouroboros/metalearn
+GITHUB_TOKEN=$(gh auth token) bun add @get-ouroboros/metalearn-server
 ```
+
+`metalearn-server` brings the rest of what it needs. Add the others as dependencies where you import from them: `@get-ouroboros/metalearn-core` for the store, sessions and tutor backend, `@get-ouroboros/metalearn-protocol` for the types, and `@get-ouroboros/metalearn-web` for the page parts and the built page.
 
 ## Run the server
 
 ```ts
-import { startMetalearn } from "@get-ouroboros/metalearn";
+import { startMetalearn } from "@get-ouroboros/metalearn-server";
 
 const ml = await startMetalearn({ home: "/data/metalearn" });
 console.log(ml.url); // http://<label>.localhost:<port>/?token=...
@@ -41,14 +43,14 @@ await ml.stop();
 | `yolo` | Skip permission prompts. Throws with `permissionPrompts: false` |
 | `terminal` | Allow terminal exercises; default on unless `code` is `"off"` |
 | `vm` | Allow terminal exercises that run in a Linux VM in the learner's browser; default `true`, and always off with `code: "off"` (see [Running code](./running-code)) |
-| `webDir` | The built page to serve; default the package's prebuilt `web/dist` |
+| `webDir` | The built page to serve; default the prebuilt page in `@get-ouroboros/metalearn-web`'s `dist` |
 | `onWarning` | Called with warnings instead of printing them |
 | `env`, `tutor`, `createTutor`, `permissionPrompts`, `userSettings`, `contentSecurityPolicy`, `pageHeaders` | Host hooks; see [Host hooks](#host-hooks) |
 | `authenticate`, `userDir`, `canAuthor` | Serve many users from one process; see [Many users in one process](#many-users-in-one-process) |
 
 It returns `{ url, host, port, token, store, sessions, open, publish, stop() }`. `store` is the SQLite store and `sessions` the session manager. `open(workspaceId, userId?)` and `publish(msg, userId?)` are for [many users](#many-users-in-one-process).
 
-The building blocks are importable by module: `@get-ouroboros/metalearn/db`, `/session`, `/page`, `/tools`, `/tutor-backend`, `/types` and `/terminal`. The main entry also re-exports `createTutorBackend` and `tutorBackendOptions`.
+The server package exports `startMetalearn`, `learnPage` and the types `Metalearn`, `MetalearnOptions`, `LearnPage`, `LearnPageOptions` and `ApiUsage`. The building blocks are in `@get-ouroboros/metalearn-core` (`LearnStore`, `createSessionManager`, `buildSession`, `createTutorBackend`, `createTerminalRunner` and the rest) and their types in `@get-ouroboros/metalearn-protocol`.
 
 ## Host hooks
 
@@ -58,14 +60,14 @@ For an app that meters or governs the tutor. `owner` is the user a session belon
 | --- | --- |
 | `env` | Extra environment for every query of the tutor and its side chats, idle ones (the model list) included, e.g. `{ ANTHROPIC_BASE_URL: "http://127.0.0.1:9000" }`. It is merged over `process.env`, which the Agent SDK would otherwise replace. A function `(owner) => env` is asked at each query. |
 | `tutor` | `(owner) => ({ model, effort })`, read at every real query. What it returns wins over the session's own model and effort, including a chat saved earlier with another model, and the page shows it for new and resumed sessions. `model` is `claude:<id>` or a bare id. A change applies from the next turn; a chat that is already open keeps showing the old pick until it is reopened. |
-| `createTutor` | Makes the tutor's backends (and its side chats') from the options metalearn built. `createTutorBackend` and `tutorBackendOptions`, from `@get-ouroboros/metalearn/tutor-backend`, let you wrap its `configure` or change the backend. |
+| `createTutor` | Makes the tutor's backends (and its side chats') from the options metalearn built. `createTutorBackend` and `tutorBackendOptions`, from `@get-ouroboros/metalearn-core`, let you wrap its `configure` or change the backend. |
 | `permissionPrompts` | Default `true`. With `false`, no tool permission prompt ever reaches the page: a tool call of the tutor, its side chats or the lobby Planner that would need approval is denied, and the agent is told "Tool calls that need approval are not allowed here.". `yolo: true` with it throws, and a saved session's own `/yolo` is not restored. A `/yolo` typed in the page is upstream's: block its `setYolo` message in your gateway. |
 | `userSettings` | Default `true`. With `false` the tutor loads no Claude Code user settings or skills (`settingSources: []`), idle queries included. |
 | `contentSecurityPolicy`, `pageHeaders` | Upstream's `startServer` options, applied after metalearn's own: your function gets the directives (or headers) as left by the VM's changes, or as they are without the VM, and returns the ones to send. Use them, for example, to add your gateway's WebSocket origin to `connect-src`. |
 
 ```ts
 import { ClaudeBackend } from "@get-ouroboros/ouroboros-core";
-import { tutorBackendOptions } from "@get-ouroboros/metalearn/tutor-backend";
+import { tutorBackendOptions } from "@get-ouroboros/metalearn-core";
 
 await startMetalearn({
 	home: "/data/metalearn",
@@ -103,15 +105,35 @@ For a page built on `@get-ouroboros/ouroboros-web`, import upstream's page entry
 
 ```ts
 import "@get-ouroboros/ouroboros-web/page";
-import { initMetalearn } from "@get-ouroboros/metalearn/web";
+import { initMetalearn } from "@get-ouroboros/metalearn-web";
 
 initMetalearn();
 ```
 
-For metalearn's teal accent, also import `@get-ouroboros/metalearn/web/brand.css` after upstream's main module.
+For metalearn's teal accent, also import `@get-ouroboros/metalearn-web/brand.css` after upstream's main module.
 
 On the server side, pass `learnPage`'s `onConnect` and `onMessage` to upstream's `startServer`, so the page's `learn.*` messages reach the store, then call `page.publishTo((msg, principal) => server.publish(msg, principal))` so store changes reach the page. Pass `multiUser: true` to `learnPage` when you use `authenticate`.
 
+To serve the built page from your own files (for example, to embed it in a compiled executable), take it from `@get-ouroboros/metalearn-web/dist`, e.g. `node_modules/@get-ouroboros/metalearn-web/dist`.
+
+## Migrating from `@get-ouroboros/metalearn`
+
+metalearn used to be one package, `@get-ouroboros/metalearn`. It is now split into the packages below, all released at the same version. Add the ones you import from as dependencies, and remove `@get-ouroboros/metalearn`.
+
+| Before | Now |
+| --- | --- |
+| `.`: `startMetalearn`, `Metalearn`, `MetalearnOptions` and `ApiUsage` | `@get-ouroboros/metalearn-server` |
+| `.`: `APP_NAME`, `DEFAULTS`, `LearnStore`, the session API (`backendFactory`, `buildSession`, `createSessionManager`, `openWorkspace`, `resumeSession`, `SessionStores` and so on), `createTerminalRunner`, `createTutorBackend` and `tutorBackendOptions` | `@get-ouroboros/metalearn-core` |
+| `.`: the types it re-exported | `@get-ouroboros/metalearn-protocol` |
+| `./db`, `./session`, `./tools`, `./tutor-backend`, `./terminal` | `@get-ouroboros/metalearn-core` (one entry; import by name) |
+| `./types` | `@get-ouroboros/metalearn-protocol` |
+| `./page` | `@get-ouroboros/metalearn-server` (`learnPage`) |
+| `./web` | `@get-ouroboros/metalearn-web` |
+| `./web/brand.css` | `@get-ouroboros/metalearn-web/brand.css` |
+| `./web/dist/*` | `@get-ouroboros/metalearn-web/dist/*` |
+
+`metalearn-server` no longer re-exports the names from core and protocol: import them from their own packages.
+
 ## Releases
 
-A `v*` tag publishes the package at the tag's version, alongside the executables; see [Development & releases](./development#releases).
+A `v*` tag publishes the packages at the tag's version, alongside the executables; see [Development & releases](./development#releases).
