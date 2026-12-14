@@ -1,0 +1,4 @@
+{
+  "extends": "@get-ouroboros/ouroboros-web/tsconfig.json",
+  "include": ["src/web", "src/urls.ts", "dev/vm-dev.ts", "../../node_modules/@get-ouroboros/ouroboros-terminal/src/web/env.d.ts"]
+}

@@ -1,0 +1,33 @@
+{
+  "name": "@get-ouroboros/metalearn-client",
+  "version": "0.1.0",
+  "description": "metalearn's DOM-free page logic: the learn.* state store and the pure helpers its widgets share",
+  "license": "Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/get-ouroboros/metalearn.git",
+    "directory": "packages/client"
+  },
+  "homepage": "https://get-ouroboros.github.io/metalearn/",
+  "bugs": {
+    "url": "https://github.com/get-ouroboros/metalearn/issues"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "engines": {
+    "bun": ">=1.4"
+  },
+  "dependencies": {
+    "@get-ouroboros/metalearn-protocol": "workspace:*",
+    "@get-ouroboros/ouroboros-client": "^7.0.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.0.0"
+  }
+}

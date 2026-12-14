@@ -1,0 +1,30 @@
+{
+  "name": "@get-ouroboros/metalearn-protocol",
+  "version": "0.1.0",
+  "description": "The contract shared by metalearn's server and page: wire types, limits and answer encodings",
+  "license": "Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/get-ouroboros/metalearn.git",
+    "directory": "packages/protocol"
+  },
+  "homepage": "https://get-ouroboros.github.io/metalearn/",
+  "bugs": {
+    "url": "https://github.com/get-ouroboros/metalearn/issues"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "engines": {
+    "bun": ">=1.4"
+  },
+  "dependencies": {}
+}

@@ -1,0 +1,760 @@
+// The contract shared by the server (src/) and the page (web/): the learning data model, the widgets the tutor shows
+// in the chat, the messages the page and server exchange beside upstream's own, and the store API the tutor's tools and
+// the page bridge use. Type declarations and constants only (no Bun, node or DOM imports), so web/ can import it.
+
+/** The tutor's working folder inside a workspace folder, where it writes and runs code and the learner's terminal
+ *  exercises run. */
+export const SCRATCH_DIR = "scratch";
+
+/** The executable's name: page title, storage keys, ~/.metalearn. */
+export const APP_NAME = "metalearn";
+
+/** The id of metalearn's only role, shown as "Tutor". */
+export const TUTOR = "tutor";
+
+// --- levels and phases ---
+
+/** Skill levels, from the socratic-tutor method. */
+export const LEVELS = [0, 1, 2, 3, 4, 5] as const;
+export type Level = (typeof LEVELS)[number];
+export const LEVEL_LABELS: Record<Level, string> = {
+	0: "unaware",
+	1: "heard of it",
+	2: "can follow along",
+	3: "can do with help",
+	4: "can do independently",
+	5: "can teach it / handle edge cases",
+};
+/** The target levels a workspace can have: independent (4) or full mastery (5). */
+export type TargetLevel = 4 | 5;
+/** Default target level (5 when the learner asks for full mastery). */
+export const DEFAULT_TARGET: Level = 4;
+
+/**
+ * Where a workspace is in the course:
+ * - setup: created; the learner adds references and starts the placement quiz when ready.
+ * - placement: the tutor builds the skill map from the references and runs the placement exam; no teaching yet.
+ * - learning: the Socratic teaching loop over the subskills, with spaced review.
+ * - final: every subskill reached the target; the final mixed exam is out.
+ * - complete: the final exam was passed.
+ */
+export const PHASES = ["setup", "placement", "learning", "final", "complete"] as const;
+export type Phase = (typeof PHASES)[number];
+
+// --- workspaces and references ---
+
+/** A learning workspace. Its folder is <home>/workspaces/<id>/ (the sessions' cwd), references in references/. */
+export interface WorkspaceSummary {
+	/** The folder name: a slug of the name, unique across all owners ("linear-algebra", "linear-algebra-2"). */
+	id: string;
+	/** Who owns it (an opaque user id) when metalearn serves several users; absent in single-user use. */
+	owner?: string;
+	name: string;
+	/** What the learner wants to learn and why, in their words (may be empty). */
+	goal: string;
+	target: Level;
+	phase: Phase;
+	/** Technical preparation: the tutor decided (with skill_map_save) that the topic is hands-on with a shell (Linux, git,
+	 *  Docker, cloud CLIs, toolchains...). Only then may it show terminal exercises. false until the tutor decides. */
+	technical: boolean;
+	/** Overall progress 0..1: mean of min(level, target) / target over the subskills; 0 without a skill map. */
+	progress: number;
+	referenceCount: number;
+	createdAt: string;
+	updatedAt: string;
+}
+
+export const REFERENCE_KINDS = ["file", "note", "link"] as const;
+export type ReferenceKind = (typeof REFERENCE_KINDS)[number];
+
+export interface Reference {
+	id: number;
+	kind: ReferenceKind;
+	/** Display name: the file name, the note's title, or the link's title (else its URL). */
+	name: string;
+	/** file and note: path relative to the workspace folder ("references/notes-1.md"); link: undefined. */
+	path?: string;
+	/** link only. */
+	url?: string;
+	size?: number;
+	mimeType?: string;
+	addedAt: string;
+}
+
+/** One reference of a WorkspaceContent. */
+export type WorkspaceContentReference =
+	| { kind: "file"; name: string; /** The file type, when known. */ mimeType?: string; data: Uint8Array }
+	| { kind: "note"; title: string; /** The note's text exactly as stored (not trimmed). */ text: string }
+	| { kind: "link"; url: string; title?: string };
+
+/** A workspace's content without its learning state: what LearnStore.exportWorkspace returns and importWorkspace takes. */
+export interface WorkspaceContent {
+	name: string;
+	goal: string;
+	target: Level;
+	/** Absent for a workspace that has no skill map yet. Subskills carry no levels or progress. */
+	skillMap?: { topic: string; technical: boolean; subskills: PlannedSubskill[] };
+	/** In the order they were added. */
+	references: WorkspaceContentReference[];
+}
+
+/** Largest reference file the page may upload (decoded). */
+export const MAX_REFERENCE_BYTES = 25 * 1024 * 1024;
+/** Most references per workspace. */
+export const MAX_REFERENCES = 100;
+/** Largest pasted note. */
+export const MAX_NOTE_CHARS = 200_000;
+
+// --- skill map ---
+
+export interface Subskill {
+	/** A short slug, unique in the map ("eigenvalues"). Kept across map revisions so levels survive. */
+	id: string;
+	name: string;
+	description: string;
+	/** For a two-level tree on a broad topic: the branch it belongs to (display only). */
+	branch?: string;
+	level: Level;
+	/** When the level last changed, and why (the tutor's reason). */
+	levelChangedAt?: string;
+	levelReason?: string;
+}
+
+export interface SkillMap {
+	topic: string;
+	subskills: Subskill[];
+	/** The subskill being worked on, if any. */
+	focus?: string;
+	updatedAt: string;
+}
+
+/** Subskills per map. */
+export const MIN_SUBSKILLS = 2;
+export const MAX_SUBSKILLS = 12;
+
+// --- evidence ---
+
+/**
+ * What kind of check an attempt was, which decides what it can prove:
+ * - placement: a placement-exam answer (sets the starting level only).
+ * - probe: a prompted question right after teaching or a hint.
+ * - recall: unprompted recall, not right after the learner was told the answer.
+ * - review: an unannounced spaced-review re-test of an earlier subskill (also unprompted).
+ * - edge_case: an edge case or adversarial question.
+ * - teach_back: the learner explains the idea well enough to teach it.
+ * - devils_advocate: defending a correct answer under pushback.
+ * - final: a final-exam answer (unprompted).
+ */
+export const CHECKS = ["placement", "probe", "recall", "review", "edge_case", "teach_back", "devils_advocate", "final"] as const;
+export type Check = (typeof CHECKS)[number];
+/** Checks that count as unprompted recall when raising a level. */
+export const UNPROMPTED_CHECKS: readonly Check[] = ["recall", "review", "final"];
+
+export const VERDICTS = ["correct", "partial", "incorrect"] as const;
+/** partial counts as not correct for levels. */
+export type Verdict = (typeof VERDICTS)[number];
+
+export interface Attempt {
+	id: number;
+	subskillId: string;
+	check: Check;
+	verdict: Verdict;
+	/** The widget (and exam question) it came from; absent for a check made in plain chat (record_attempt). */
+	widgetId?: number;
+	questionId?: string;
+	/** The tutor's note: what the learner showed or missed. */
+	note?: string;
+	createdAt: string;
+}
+
+export interface Misconception {
+	id: number;
+	subskillId?: string;
+	text: string;
+	resolved: boolean;
+	createdAt: string;
+}
+
+// --- widgets: what the tutor shows in the chat ---
+
+export const WIDGET_KINDS = ["exam", "question", "exercise"] as const;
+export type WidgetKind = (typeof WIDGET_KINDS)[number];
+
+/**
+ * How the learner answers a question:
+ * - multiple_choice / multi_select: pick one / several of `choices`.
+ * - match: put each of `items` into one of `choices` (the categories), e.g. classify four threat sources.
+ * - order: arrange `items` into a sequence, e.g. the steps of a process.
+ * - short_answer / long_answer / code: free text.
+ */
+export const ANSWER_FORMATS = ["multiple_choice", "multi_select", "match", "order", "short_answer", "long_answer", "code"] as const;
+export type AnswerFormat = (typeof ANSWER_FORMATS)[number];
+
+/** Formats that take `choices`. */
+export const CHOICE_FORMATS: readonly AnswerFormat[] = ["multiple_choice", "multi_select", "match"];
+/** Formats that take `items`. */
+export const ITEM_FORMATS: readonly AnswerFormat[] = ["match", "order"];
+/** Choices per choice question (and categories per match question). */
+export const MIN_CHOICES = 2;
+export const MAX_CHOICES = 8;
+/** Items per match or order question. */
+export const MIN_ITEMS = 2;
+export const MAX_ITEMS = 10;
+/** Formats that may take `suggestions`, and how many. */
+export const SUGGESTION_FORMATS: readonly AnswerFormat[] = ["short_answer", "long_answer"];
+export const MIN_SUGGESTIONS = 2;
+export const MAX_SUGGESTIONS = 5;
+/** Formats that may take `parts` (exam and question widgets), and how many. */
+export const PART_FORMATS: readonly AnswerFormat[] = ["short_answer", "long_answer"];
+export const MIN_PARTS = 2;
+export const MAX_PARTS = 6;
+
+/** One question, as the page shows it (the answer key never reaches the page). Markdown in prompt, choices and items. */
+export interface QuestionSpec {
+	/** Unique within its widget ("q1"). */
+	id: string;
+	prompt: string;
+	format: AnswerFormat;
+	/** multiple_choice / multi_select: 2..8 choices. match: the 2..8 categories every item is put into. */
+	choices?: string[];
+	/** match: the 2..10 things to classify. order: the 2..10 things to arrange, in the (scrambled) order shown. */
+	items?: string[];
+	/** code: the language, for the editor label and highlighting. */
+	language?: string;
+	/** code / long_answer: text the answer box starts with. */
+	starter?: string;
+	/** short_answer / long_answer in a probe question widget that asks the learner to make something of their own (a
+	 *  memory hook, a mnemonic, an analogy, an example): 2..5 ready-made answers the page offers behind a "Suggest
+	 *  options" button, for a learner who cannot come up with one. Picking one fills the answer box, still editable. */
+	suggestions?: string[];
+	/** short_answer / long_answer (exam or question widget), for a question that needs several separate answers ("compute the dot
+	 *  product; is the angle under 90°?"): the 2..6 sub-questions, markdown, each with its own answer box. `prompt` is
+	 *  then the shared statement (the setup), and the page labels the parts (a), (b), ... The answer is encodeParts' JSON
+	 *  array, one text per part (see Answers). */
+	parts?: string[];
+	/** The subskills it tests (exam questions may test several; an integrative question at least two). */
+	subskillIds: string[];
+	/** 1 easy .. 5 hard. */
+	difficulty?: number;
+}
+
+export const EXAM_PURPOSES = ["placement", "checkpoint", "final"] as const;
+export type ExamPurpose = (typeof EXAM_PURPOSES)[number];
+
+export interface ExamPayload {
+	kind: "exam";
+	purpose: ExamPurpose;
+	title: string;
+	instructions?: string;
+	questions: QuestionSpec[];
+	/** Closed book: see `isClosedBook`. A final exam is closed book whatever this says. */
+	closedBook?: boolean;
+}
+
+export interface QuestionPayload {
+	kind: "question";
+	check: Check;
+	question: QuestionSpec;
+	/** Markdown shown above the question/task: what the tutor wants the learner to read first (an explanation, worked example, table or memory hook). */
+	intro?: string;
+	/** Closed book: see `isClosedBook`. */
+	closedBook?: boolean;
+}
+
+/** What an exercise's submission is: code (editor), text, math (text with LaTeX-ish notation), or terminal (the learner
+ *  runs shell commands in the workspace's scratch folder; every command is logged and goes to the tutor). terminal is
+ *  for technical-preparation workspaces only (WorkspaceSummary.technical). */
+export const EXERCISE_FORMATS = ["code", "text", "math", "terminal"] as const;
+export type ExerciseFormat = (typeof EXERCISE_FORMATS)[number];
+
+export interface ExercisePayload {
+	kind: "exercise";
+	check: Check;
+	title: string;
+	/** Markdown shown above the question/task: what the tutor wants the learner to read first (an explanation, worked example, table or memory hook). */
+	intro?: string;
+	/** The task, markdown. */
+	task: string;
+	/** What the submission is: see EXERCISE_FORMATS. For terminal, the answer ("answer") is the learner's optional note
+	 *  to the tutor; the work itself is the widget's terminal log. */
+	format: ExerciseFormat;
+	language?: string;
+	starter?: string;
+	/** Shown as a collapsed hint, only if the tutor gave one. */
+	hint?: string;
+	subskillIds: string[];
+	/** Closed book: see `isClosedBook`. */
+	closedBook?: boolean;
+	/** Terminal exercises only: where the learner's commands run (see TERMINAL_ENVIRONMENTS). Absent: "host". */
+	environment?: TerminalEnvironment;
+	/** "vm" terminal exercises only: a POSIX sh script (busybox ash on Alpine) the page runs as root in a fresh VM before
+	 *  the learner's terminal opens, to prepare the task (files, users, packages through `apk add`). At most
+	 *  MAX_VM_SCRIPT_CHARS. It runs again whenever the VM boots afresh (a page reload). */
+	setup?: string;
+	/** "vm" terminal exercises only: a POSIX sh script the page runs as root in the VM when the learner submits; its
+	 *  output and exit code go to the tutor with the submission, so it can grade the end state. At most MAX_VM_SCRIPT_CHARS. */
+	verify?: string;
+	/** "vm" terminal exercises only: extra software the page provisions in the VM before `setup` runs (see VM_FEATURES).
+	 *  Each is opt-in: a plain VM has only Alpine's base system. */
+	vmFeatures?: VmFeature[];
+	/** "vm" terminal exercises only: a multi-node arrangement, VM_MIN_NODES to VM_MAX_NODES node names (VM_NODE_NAME, unique),
+	 *  each its own VM on the page's lab network (VM_LAB_SUBNET; node i, from 0, is vmNodeAddress(i) and answers to its name).
+	 *  The learner gets a terminal tab per node. `setup` and `verify` run on every node, as root, with ML_NODE set to the
+	 *  node's name and ML_NODES to all names (space-separated). The features are provisioned on every node; with "k3s" the
+	 *  first node runs the k3s server and the others join it as agents. Absent: a single VM. */
+	vmNodes?: string[];
+}
+
+/** Where a terminal exercise's commands run: "host", a real, unsandboxed bash in the workspace's scratch folder on the
+ *  server's machine; or "vm", an Alpine Linux VM (unkernel, Linux on WebAssembly) in the learner's browser, prepared
+ *  by the tutor's `setup` script, as the user `user` (passwordless sudo) in /home/user. */
+export const TERMINAL_ENVIRONMENTS = ["host", "vm"] as const;
+export type TerminalEnvironment = (typeof TERMINAL_ENVIRONMENTS)[number];
+
+/** Where a terminal exercise's commands run (absent environment: "host"). */
+export const terminalEnvironment = (payload: ExercisePayload): TerminalEnvironment => payload.environment ?? "host";
+
+/** Opt-in software for a "vm" terminal exercise, provisioned by the page before the tutor's `setup`:
+ *  - "git": git for offline work (the VM's network reaches only the Alpine mirror): `apk add git`, an identity and
+ *    settings for `user` and root (init.defaultBranch main, advice off; root, which has no terminal, also gets core.pager cat and core.editor true), /srv/git
+ *    owned by `user` for local bare "remote" repositories, and the `ml-git` helper for setup scripts (see
+ *    VM_GIT_HELPER_USAGE).
+ *  - "k3s": a single-node Kubernetes cluster (k3s from Alpine's community repository, after `apk add iptables`, so
+ *    iptables uses nf_tables). The VM boots unkernel's SMP kernel with VM_K3S_CPUS CPUs and VM_K3S_MEMORY_MIB of
+ *    memory, which a browser runs only on a cross-origin isolated page; elsewhere provisioning fails and says so. Pods
+ *    pull images through the server's allowlisted registry route (VM_REGISTRY_PATH, VM_REGISTRY_IMAGES). `kubectl` works
+ *    for root and for `user`. */
+export const VM_FEATURES = ["git", "k3s"] as const;
+export type VmFeature = (typeof VM_FEATURES)[number];
+/** The fewest and most nodes of a multi-node "vm" exercise (ExercisePayload.vmNodes). Each node is a VM in the learner's
+ *  browser, so more cost memory and CPU there. */
+export const VM_MIN_NODES = 2;
+export const VM_MAX_NODES = 3;
+/** A node's name: a host name label, lower case. */
+export const VM_NODE_NAME = /^[a-z][a-z0-9-]{0,14}$/;
+/** The lab network the page puts a multi-node exercise's VMs on (routed between them by the page, nothing else). */
+export const VM_LAB_SUBNET = "10.88.0.0/24";
+/** Node `i`'s (from 0) address on the lab network: 10.88.0.11, 10.88.0.12, ... */
+export const vmNodeAddress = (i: number) => `10.88.0.${11 + i}`;
+/** Guest memory of a k3s agent node of a multi-node exercise (the first node, the server, has VM_K3S_MEMORY_MIB). */
+export const VM_K3S_AGENT_MEMORY_MIB = 2048;
+/** Guest memory of the VM (without the "k3s" feature). */
+export const VM_MEMORY_MIB = 512;
+/** Guest memory of a VM with the "k3s" feature (smaller sizes are tried when the browser can't allocate it). */
+export const VM_K3S_MEMORY_MIB = 3072;
+/** CPUs of a VM with the "k3s" feature: more than one selects unkernel's SMP kernel, the one with cpusets, memory
+ *  cgroups, keys and br_netfilter that the kubelet and containerd need. */
+export const VM_K3S_CPUS = 2;
+/** Provisioning the features of a VM running longer is stopped (k3s downloads about 110 MB of packages, then starts). */
+export const VM_PROVISION_TIMEOUT_MS = 10 * 60_000;
+/** Same-origin URL path of the container registry route the "k3s" feature's containerd pulls images through: the page
+ *  routes the guest's plain-HTTP registry requests here with the registry path (`/v2/...`) appended, like
+ *  VM_APK_PATH (apkRouteBase), and the server proxies them to Docker Hub for VM_REGISTRY_IMAGES only (packages/vm/src/server.ts). */
+export const VM_REGISTRY_PATH = "/ext/learn/vm/registry";
+/** The Docker Hub repositories the registry route serves (any tag or digest), and so the only images pods in the "k3s"
+ *  VM can run: k3s's own (pause, CoreDNS) and a few small ones for exercises. Official images are `library/<name>`
+ *  (`nginx` in a pod spec). The tutor prompt quotes the list. */
+export const VM_REGISTRY_IMAGES = [
+	"rancher/mirrored-pause",
+	"rancher/mirrored-coredns-coredns",
+	"library/busybox",
+	"library/alpine",
+	"library/nginx",
+	"library/httpd",
+	"library/redis",
+] as const;
+/** What the "git" feature's `ml-git` helper does (installed at /usr/local/bin/ml-git; run as root in setup, it acts as
+ *  `user`, so what it makes belongs to the learner). The tutor prompt quotes it. */
+export const VM_GIT_HELPER_USAGE = `ml-git repo DIR [COMMITS]      make a repository at DIR with COMMITS (default 3) small commits on main
+ml-git remote NAME [DIR]       make a bare repository /srv/git/NAME.git; with DIR, push DIR's branches to it and set it as DIR's origin
+ml-git commit DIR MESSAGE [FILE [TEXT]]  write TEXT (default: a line naming the commit) to FILE (default notes.txt) in DIR and commit it, as the learner
+ml-git as NAME EMAIL -- CMD... run CMD (a git command, in the current directory) with another author, e.g. a "colleague" pushing to a remote`;
+
+/** Longest `setup` or `verify` script of a "vm" terminal exercise. */
+/** A terminal exercise whose commands run in the browser's VM. */
+export const isVmExercise = (payload: WidgetPayload): payload is ExercisePayload => payload.kind === "exercise" && payload.format === "terminal" && payload.environment === "vm";
+
+export const MAX_VM_SCRIPT_CHARS = 20_000;
+/** A VM `setup` or `verify` script running longer is stopped (setup may install packages). */
+export const VM_SCRIPT_TIMEOUT_MS = 180_000;
+/** Same-origin URL path the page boots the VM's Alpine image from (read with range requests); served by metalearn's
+ *  server (packages/vm/src/server.ts). */
+export const VM_DISTRO_PATH = "/ext/learn/vm/alpine.erofs";
+/** Same-origin URL path of the Alpine package mirror the VM's `apk` reaches: the page routes the guest's plain-HTTP
+ *  requests to dl-cdn.alpinelinux.org here with the package path appended (`/t/<token>` may precede this path, see
+ *  apkRouteBase), and the server proxies them (packages/vm/src/server.ts). */
+export const VM_APK_PATH = "/ext/learn/vm/apk";
+
+/** What a "vm" terminal exercise's `setup` or `verify` script did, as the page reported it. */
+export interface VmScriptResult {
+	ok: boolean;
+	/** stdout and stderr interleaved, cut to MAX_TERMINAL_OUTPUT characters. */
+	output: string;
+	/** null when it did not finish (timed out, or the VM could not boot: then `output` says why). */
+	exitCode: number | null;
+	durationMs: number;
+}
+
+export type WidgetPayload = ExamPayload | QuestionPayload | ExercisePayload;
+
+/** Whether a widget is the placement exam. */
+export const isPlacementExam = (w: Pick<Widget, "payload">) => w.payload.kind === "exam" && w.payload.purpose === "placement";
+
+/**
+ * Whether a widget is a closed-book test: while it is open, the learner cannot look back. The page hides the earlier
+ * conversation (in every chat of the workspace) and the Workspace panel's activity and level-change reasons, and /btw
+ * side questions are refused, until the learner submits it. The tutor asks for it with `closed_book`; a final exam
+ * always is one.
+ */
+/** Whether a widget is a terminal exercise (the learner runs commands; the server logs them). */
+export const isTerminalExercise = (payload: WidgetPayload) => payload.kind === "exercise" && payload.format === "terminal";
+
+export const isClosedBook = (payload: WidgetPayload) => payload.closedBook === true || (payload.kind === "exam" && payload.purpose === "final");
+
+/** The open closed-book widget among a workspace's widgets, if any (a workspace has at most one open widget). */
+export const openClosedBook = <W extends Pick<Widget, "status" | "payload">>(widgets: readonly W[]): W | undefined =>
+	widgets.find((w) => w.status === "open" && isClosedBook(w.payload));
+
+/** open: answerable. submitted: answered, waiting for the tutor. graded: the tutor recorded its verdicts.
+ *  superseded: a newer widget replaced it before it was answered (no longer answerable). */
+export const WIDGET_STATUSES = ["open", "submitted", "graded", "superseded"] as const;
+export type WidgetStatus = (typeof WIDGET_STATUSES)[number];
+
+/** The learner's answers: per question id (a question or exercise widget uses its question id, "answer" for an exercise).
+ *  multiple_choice: the choice index as a string; multi_select: indexes joined with ",";
+ *  match: one entry per item, in item order, joined with ",": the item's choice index, or "" for an item left unplaced
+ *  ("2,0,,3"); no item placed at all is "";
+ *  order: the item indexes in the learner's sequence, joined with ",", each at most once ("2,0,3,1"); a prefix when not
+ *  every item is placed yet ("2,0"); none placed is "";
+ *  a question with `parts`: a JSON array of strings, one per part in order ("" for a part left blank), as encodeParts
+ *  makes it; nothing written at all is "";
+ *  others: the text. Any format may also be DONT_KNOW (for a question with parts: the whole question). */
+export type Answers = Record<string, string>;
+
+/** The answer a learner submits with the widget's "I don't know" option, for any question format. */
+export const DONT_KNOW = "__dont_know__";
+
+export interface Grade {
+	/** The question id (an exam's), or the question's / "answer" for a single-question widget. */
+	questionId: string;
+	verdict: Verdict;
+	/** Shown to the learner under their answer. On a wrong answer, a nudge or a narrower question, not the answer. */
+	feedback: string;
+}
+
+export interface Widget {
+	id: number;
+	workspaceId: string;
+	/** The ouroboros session it was shown in, and the tool call that showed it (the page places it there). */
+	sessionId?: string;
+	toolUseId?: string;
+	payload: WidgetPayload;
+	status: WidgetStatus;
+	answers?: Answers;
+	submittedAt?: string;
+	grades?: Grade[];
+	/** The tutor's overall comment on an exam. */
+	summary?: string;
+	gradedAt?: string;
+	createdAt: string;
+	/** A terminal exercise's command log, oldest first (absent for other widgets). */
+	terminal?: TerminalEntry[];
+	/** A "vm" terminal exercise's first reported setup run (absent until the page reports one). */
+	setupResult?: VmScriptResult;
+	/** A submitted "vm" terminal exercise's verify run, as the page reported it with the submission. */
+	verifyResult?: VmScriptResult;
+}
+
+// --- terminal exercises ---
+
+/** One command the learner ran in a terminal exercise, as the server logged it. */
+export interface TerminalEntry {
+	/** 1, 2, ... within the widget. */
+	seq: number;
+	command: string;
+	/** stdout and stderr interleaved, cut to MAX_TERMINAL_OUTPUT characters. */
+	output: string;
+	/** The exit status; null when the command did not finish (timed out, or the shell exited). */
+	exitCode: number | null;
+	/** The shell's working directory after the command, relative to the scratch folder ("." for scratch itself); an
+	 *  absolute path when it left the scratch folder. */
+	cwd: string;
+	/** Host only: the command hit TERMINAL_TIMEOUT_MS and the shell was killed; the next command starts a fresh shell in scratch. (A vm terminal has no time limit.) */
+	timedOut?: boolean;
+	/** The shell exited (an `exit`, or killed); the next command starts a fresh shell in scratch. */
+	shellExited?: boolean;
+	/** The output was longer than MAX_TERMINAL_OUTPUT and was cut. */
+	truncated?: boolean;
+	/** "vm" only: the VM had booted afresh (a page reload) before this command, so the setup ran again and the learner's
+	 *  earlier changes in the VM were gone. */
+	vmRestarted?: boolean;
+	/** "vm" multi-node exercises only (ExercisePayload.vmNodes): the node whose terminal tab ran the command. */
+	node?: string;
+	durationMs: number;
+	ranAt: string;
+}
+
+/** Longest command the page may send. */
+export const MAX_COMMAND_CHARS = 4000;
+/** Most output kept per command. */
+export const MAX_TERMINAL_OUTPUT = 20_000;
+/** Most commands per terminal exercise. */
+export const MAX_TERMINAL_ENTRIES = 200;
+/** A host command running longer is killed, with its shell. (The vm's terminal is interactive and has no limit.) */
+export const TERMINAL_TIMEOUT_MS = 30_000;
+
+/** The marker every widget tool's result text contains, so the page can find a widget from the tool row's output when
+ *  the tool call carried no tool_use id. */
+export const widgetMarker = (id: number) => `[metalearn-widget:${id}]`;
+export const WIDGET_MARKER_RE = /\[metalearn-widget:(\d+)\]/;
+
+// --- course plans: the lobby's plan mode ---
+
+/**
+ * A course is planned in a lobby chat before it exists. The Planner (the lobby session's agent) drafts the plan with
+ * `plan_save` and revises it as the learner asks; the page shows the latest revision as a card in that chat. The learner
+ * creates the course from it (learn.createFromPlan): the workspace gets the plan's name, goal and target, the subskills
+ * become its skill map, and the chat's draft files become its references. One plan per lobby session.
+ */
+export interface PlannedSubskill {
+	/** A short slug, unique in the plan ("eigenvalues"); kept as the skill map's subskill id. */
+	id: string;
+	name: string;
+	description: string;
+	/** For a broad topic: the branch it belongs to (display only). */
+	branch?: string;
+}
+
+export interface CoursePlan {
+	/** The lobby session it is drafted in. */
+	sessionId: string;
+	/** Who drafts it (an opaque user id); the workspace made from it gets the same owner. Absent in single-user use. */
+	owner?: string;
+	/** The workspace name it will get. */
+	name: string;
+	/** What the learner wants to learn and why, in their words as far as possible. */
+	goal: string;
+	target: TargetLevel;
+	/** The skill map's topic. */
+	topic: string;
+	/** Technical preparation (see WorkspaceSummary.technical). */
+	technical: boolean;
+	/** In teaching order. MIN_SUBSKILLS..MAX_SUBSKILLS. */
+	subskills: PlannedSubskill[];
+	/** Markdown: the Planner's short note on approach, scope, order or what is left out. */
+	notes?: string;
+	/** 1 for the first save, one more for each later save. */
+	revision: number;
+	/** Set once the course was created from this plan: its workspace. A created plan can't change any more. */
+	workspaceId?: string;
+	updatedAt: string;
+}
+
+/** Most characters in a plan's notes. */
+export const MAX_PLAN_NOTES_CHARS = 4000;
+
+/** A file attached to a lobby chat while planning: <home>/drafts/<sessionId>/<name>. It becomes a reference of the
+ *  course created from the chat's plan. At most MAX_REFERENCES per chat, each at most MAX_REFERENCE_BYTES. */
+export interface DraftFile {
+	name: string;
+	/** Absolute path (the Planner reads it with Read). */
+	path: string;
+	size: number;
+	addedAt: string;
+}
+
+/** What the page shows of a lobby chat's planning: the plan (once saved) and the attached files. */
+export interface PlanSnapshot {
+	sessionId: string;
+	plan?: CoursePlan;
+	files: DraftFile[];
+}
+
+/** The marker plan_save's result text contains (with the revision saved). The page no longer reads it (the plan card is placed by its tool renderer); it stays so the text the Planner sees does not change. */
+export const planMarker = (revision: number) => `[metalearn-plan:${revision}]`;
+export const PLAN_MARKER_RE = /\[metalearn-plan:(\d+)\]/;
+
+// --- the snapshot the page renders ---
+
+export interface WorkspaceSnapshot {
+	workspace: WorkspaceSummary;
+	/** Absolute path of the workspace folder: the page matches it against the session's cwd. */
+	dir: string;
+	references: Reference[];
+	skillMap?: SkillMap;
+	/** Every widget of the workspace, oldest first (answer keys left out). */
+	widgets: Widget[];
+	/** The latest 50 attempts, newest first. */
+	attempts: Attempt[];
+	misconceptions: Misconception[];
+}
+
+// --- page <-> server messages (beside upstream's; each client request carries upstream's string `id`) ---
+
+/** Client -> server. */
+export type LearnClientMessage =
+	| { type: "learn.list"; id?: string }
+	| { type: "learn.get"; id?: string; workspaceId: string }
+	/** The plan snapshot of lobby session `sessionId`; replies learn.plan. */
+	| { type: "learn.getPlan"; id?: string; sessionId: string }
+	/** Attaches a file to lobby session `sessionId` for its Planner (data: base64 without a data: prefix); refused once
+	 *  the course was created. */
+	| { type: "learn.addDraftFile"; id?: string; sessionId: string; name: string; data: string }
+	| { type: "learn.removeDraftFile"; id?: string; sessionId: string; name: string }
+	/** Creates the course from lobby session `sessionId`'s plan (workspace, skill map, references from the draft files)
+	 *  and opens its session; replies learn.opened. The page then starts the placement (learn.startPlacement). */
+	| { type: "learn.createFromPlan"; id?: string; sessionId: string }
+	| { type: "learn.update"; id?: string; workspaceId: string; name?: string; goal?: string; target?: Level }
+	/** Opens the workspace's session (its live one, else the latest saved one, else a new one); replies learn.opened. */
+	| { type: "learn.open"; id?: string; workspaceId: string }
+	/** data: base64 without a data: prefix. */
+	| { type: "learn.addFile"; id?: string; workspaceId: string; name: string; mimeType?: string; data: string }
+	| { type: "learn.addNote"; id?: string; workspaceId: string; title: string; text: string }
+	| { type: "learn.addLink"; id?: string; workspaceId: string; url: string; title?: string }
+	| { type: "learn.removeReference"; id?: string; workspaceId: string; referenceId: number }
+	/** Sets the phase to placement and sends the tutor the placement request (setup phase only). Also resends the request as a retry while the workspace is in placement with no placement exam shown yet and the session is idle. */
+	| { type: "learn.startPlacement"; id?: string; workspaceId: string; sessionId: string }
+	/** The learner's answers to an open widget: stored, then sent to the tutor as their message. */
+	| { type: "learn.submit"; id?: string; workspaceId: string; widgetId: number; sessionId: string; answers: Answers; verify?: VmScriptResult }
+	/** Runs one command in an open terminal exercise's shell; replies learn.ran (or upstream's `rejected`). */
+	| { type: "learn.run"; id?: string; workspaceId: string; widgetId: number; command: string }
+	/** A command the learner ran in an open "vm" terminal exercise's VM (in the page): logged like learn.run's; replies learn.ran. */
+	| { type: "learn.log"; id?: string; workspaceId: string; widgetId: number; entry: Omit<TerminalEntry, "seq" | "ranAt"> }
+	/** How an open "vm" terminal exercise's setup went in the page. The first report is kept (Widget.setupResult); a
+	 *  failed first run is sent to the tutor so it can show a fixed exercise. Replies learn.ok. */
+	| { type: "learn.vmSetup"; id?: string; workspaceId: string; widgetId: number; result: VmScriptResult; /** Required when `result.ok` is false: the session the tutor is told in. */ sessionId?: string };
+
+/** Server -> client. */
+export type LearnServerMessage =
+	/** Every workspace, most recently updated first; sent on connect and after any change. */
+	| { type: "learn.workspaces"; id?: string; workspaces: WorkspaceSummary[]; root: string; /** False when the host does not let this user author courses (LearnPageOptions.canAuthor): the page hides the plan card's attachments and create button. Absent: true. */ canAuthor?: boolean }
+	/** One workspace in full; sent on learn.get (as the reply) and to every client after a change to it. */
+	| { type: "learn.workspace"; id?: string; snapshot: WorkspaceSnapshot }
+	/** Reply to learn.createFromPlan / learn.open: the session to switch to. */
+	| { type: "learn.opened"; id?: string; workspaceId: string; sessionId: string }
+	/** A lobby chat's planning; sent on connect to a lobby session's client, as the reply to learn.getPlan, and to every
+	 *  client after any change to that chat's plan or files (the page keeps the one for the session it shows). */
+	| { type: "learn.plan"; id?: string; snapshot: PlanSnapshot }
+	/** Reply to learn.run: the logged entry (the workspace snapshot that follows carries it too). */
+	| { type: "learn.ran"; id?: string; widgetId: number; entry: TerminalEntry }
+	/** Reply to the other requests. */
+	| { type: "learn.ok"; id?: string };
+
+// --- the store API (packages/core/src/db.ts implements it; the tools, the page bridge and the sessions use it) ---
+
+/** Thrown for a refused write; the message lists every problem in plain sentences (tools return it to the model,
+ *  the page bridge to the page as upstream's `rejected`). */
+export interface ValidationErrorLike extends Error {
+	problems: string[];
+}
+
+/** What a subskill has shown toward its next level (see db.ts), and what a raise still lacks. */
+export interface LevelEvidenceReport {
+	/** Correct, non-placement attempts since the level last changed. */
+	correct: number;
+	/** Of those, unprompted (recall, review, final). */
+	unprompted: number;
+	edgeCase: number;
+	teachBack: number;
+	/** What is missing before the level may be raised by one step, as sentence fragments; [] when it suffices. */
+	missing: string[];
+}
+
+export interface LearnStoreApi {
+	readonly home: string;
+	/** <home>/workspaces: the SessionManager root. */
+	readonly workspacesRoot: string;
+	close(): void;
+
+	/** The folder holding an owner's workspaces (and serving as their lobby); created on demand. No owner: `workspacesRoot`. */
+	rootOf(owner?: string): string;
+	/** `{}` when `dir` is `workspacesRoot`, `{ owner }` when it is an owner's root, undefined for any other folder. */
+	lobbyOwner(dir: string): { owner?: string } | undefined;
+	/** One owner's workspaces; without an owner, all of them. */
+	listWorkspaces(owner?: string): WorkspaceSummary[];
+	workspace(id: string): WorkspaceSummary | undefined;
+	/** The workspace whose folder is `dir` (a session's cwd), if any. */
+	workspaceByDir(dir: string): WorkspaceSummary | undefined;
+	dirOf(id: string): string;
+	/** <dirOf(id)>/scratch: where the tutor runs code and terminal exercises run. */
+	scratchDir(id: string): string;
+	createWorkspace(input: { name: string; goal?: string; target?: Level; owner?: string }): WorkspaceSummary;
+	updateWorkspace(id: string, patch: { name?: string; goal?: string; target?: Level }): WorkspaceSummary;
+	/** Change the target level (4 or 5) in the placement or learning phase; refused otherwise. */
+	setTarget(id: string, target: TargetLevel): WorkspaceSummary;
+	snapshot(id: string): WorkspaceSnapshot;
+	/** The ouroboros session last used for the workspace, to resume. */
+	lastSession(id: string): string | undefined;
+	setLastSession(id: string, sessionId: string): void;
+
+	listReferences(id: string): Reference[];
+	addFile(id: string, input: { name: string; mimeType?: string; data: Uint8Array }): Reference;
+	addNote(id: string, input: { title: string; text: string }): Reference;
+	addLink(id: string, input: { url: string; title?: string }): Reference;
+	removeReference(id: string, referenceId: number): void;
+
+	/** A workspace's content (settings, skill map without progress, references in order) to copy it; see LearnStore. */
+	exportWorkspace(id: string): WorkspaceContent;
+	/** Builds a new workspace for `owner` from exported content, all or nothing (phase setup, no plan). */
+	importWorkspace(content: WorkspaceContent, owner?: string): WorkspaceSummary;
+
+	setPhase(id: string, phase: Phase, by: "learner" | "tutor"): void;
+
+	skillMap(id: string): SkillMap | undefined;
+	/** Replaces the map; subskills whose id is kept keep their level and history. */
+	/** `technical`, when given, sets WorkspaceSummary.technical. */
+	saveSkillMap(id: string, input: { topic: string; technical?: boolean; subskills: { id: string; name: string; description: string; branch?: string }[] }): SkillMap;
+	setFocus(id: string, subskillId: string | undefined): void;
+	/** The evidence the subskill has toward its next level; undefined when it is not in the map. */
+	evidenceFor(id: string, subskillId: string): LevelEvidenceReport | undefined;
+	/** Enforces the evidence rules (see db.ts); throws a ValidationErrorLike naming what is missing. */
+	setLevel(id: string, subskillId: string, level: Level, reason: string): Subskill;
+
+	/** Supersedes the workspace's open widgets, then stores this one as open. answerKey is kept from the page. */
+	showWidget(id: string, input: { payload: WidgetPayload; answerKey?: Record<string, string>; sessionId?: string; toolUseId?: string }): Widget;
+	widget(id: string, widgetId: number): Widget | undefined;
+	/** The answer key the tutor gave, for its own grading. */
+	answerKey(id: string, widgetId: number): Record<string, string> | undefined;
+	listWidgets(id: string, opts?: { status?: WidgetStatus }): Widget[];
+	/** `verify`: a "vm" terminal exercise's verify run, as the page reported it with the submission (kept as Widget.verifyResult). */
+	submitWidget(id: string, widgetId: number, answers: Answers, verify?: VmScriptResult): Widget;
+	/** Stores how an open "vm" terminal exercise's setup went in the page: only the first report is kept. Returns whether
+	 *  this one was the first (and is now Widget.setupResult). Refused for any other widget or one not open. */
+	setVmSetup(id: string, widgetId: number, result: VmScriptResult): boolean;
+	/** Records the grades (and one attempt per graded question per subskill it tests), marks the widget graded. */
+	gradeWidget(id: string, widgetId: number, input: { grades: Grade[]; summary?: string }): Widget;
+
+	/** Logs a command of an open terminal exercise (refused for any other widget, or past MAX_TERMINAL_ENTRIES);
+	 *  assigns seq and ranAt. */
+	addTerminalEntry(id: string, widgetId: number, entry: Omit<TerminalEntry, "seq" | "ranAt">): TerminalEntry;
+	/** A widget's command log, oldest first ([] for none). */
+	terminalLog(id: string, widgetId: number): TerminalEntry[];
+
+	recordAttempt(id: string, input: { subskillId: string; check: Check; verdict: Verdict; note?: string }): Attempt;
+	attempts(id: string, opts?: { subskillId?: string; limit?: number }): Attempt[];
+	addMisconception(id: string, input: { subskillId?: string; text: string }): Misconception;
+	resolveMisconception(id: string, misconceptionId: number): void;
+
+	/** Called after every write, with the workspace id (undefined for a change to the workspace list only). */
+	subscribe(fn: (workspaceId: string | undefined, owner?: string) => void): () => void;
+
+	// course plans (lobby sessions; a session id must match /^[A-Za-z0-9_-]{1,100}$/, else these throw)
+	plan(sessionId: string): CoursePlan | undefined;
+	/** Saves a revision (validated like a skill map: MIN..MAX_SUBSKILLS, unique slug ids; target 4 or 5); refused once
+	 *  created. */
+	savePlan(sessionId: string, input: { name: string; goal: string; target: TargetLevel; topic: string; technical: boolean; subskills: PlannedSubskill[]; notes?: string }, owner?: string): CoursePlan;
+	/** <home>/drafts/<sessionId>. */
+	draftDir(sessionId: string): string;
+	listDraftFiles(sessionId: string): DraftFile[];
+	/** Refused once the plan was created, past MAX_REFERENCES files, or over MAX_REFERENCE_BYTES. A name already taken
+	 *  gets a numbered one ("notes-2.md"). */
+	addDraftFile(sessionId: string, input: { name: string; data: Uint8Array }, owner?: string): DraftFile;
+	removeDraftFile(sessionId: string, name: string, owner?: string): void;
+	planSnapshot(sessionId: string): PlanSnapshot;
+	/** Creates the workspace from the plan (name, goal, target; the subskills as its skill map with `technical`; the
+	 *  draft files as file references, then the draft folder is removed) and records its id on the plan. Phase stays
+	 *  setup. Refused without a plan or when it was already created. */
+	createFromPlan(sessionId: string): WorkspaceSummary;
+	/** Called after every change to a lobby session's plan or draft files, with its session id. */
+	subscribePlans(fn: (sessionId: string, owner?: string) => void): () => void;
+}

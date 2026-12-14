@@ -1,0 +1,510 @@
+// The learning workspaces on the page, through upstream's server extension points: every client gets the workspace
+// list (and the snapshot of the workspace its session is in) when it connects (onConnect) and again, through the
+// server's publish, whenever the store changes (publishTo); the page's requests arrive as `learn.*` messages
+// (onMessage), checked field by field, and are answered through ctx.reply.
+
+import type { Session } from "@get-ouroboros/ouroboros-core";
+import type { CustomMessage, MessageContext, ServerExtension } from "@get-ouroboros/ouroboros-server";
+import { PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, formatSubmission, setupFailedNotice, type TerminalRunner } from "@get-ouroboros/metalearn-core";
+import { vmHandler } from "@get-ouroboros/metalearn-vm/server";
+import {
+	type LearnClientMessage,
+	type LearnServerMessage,
+	type LearnStoreApi,
+	type PlanSnapshot,
+	isPlacementExam,
+	isTerminalExercise,
+	isVmExercise,
+	LEVELS,
+	type Level,
+	MAX_COMMAND_CHARS,
+	MAX_TERMINAL_OUTPUT,
+	MAX_NOTE_CHARS,
+	MAX_REFERENCE_BYTES,
+	MAX_TERMINAL_ENTRIES,
+	TerminalEntry,
+	TUTOR,
+	type VmScriptResult,
+	type WorkspaceSnapshot,
+} from "@get-ouroboros/metalearn-protocol";
+
+export const MAX_NAME_CHARS = 120;
+export const MAX_GOAL_CHARS = 4000;
+export const MAX_TITLE_CHARS = 200;
+export const MAX_URL_CHARS = 2000;
+export const MAX_FILENAME_CHARS = 255;
+/** Most answers one submission may carry (an exam has at most 15 questions). */
+export const MAX_ANSWERS = 50;
+export const MAX_ANSWER_CHARS = 50_000;
+
+/** What the page bridge needs besides the store. */
+export interface LearnPageOptions {
+	/** The live sessions (SessionManager): looked up by id for startPlacement and submit. With a principal, `all` returns
+	 *  only that user's. */
+	sessions: { all(principal?: string): { id: string; owner?: string; session: Pick<Session, "cwd" | "after" | "busy"> }[] };
+	/** Opens the workspace's session (session.ts, openWorkspace); throws a sentence when it can't, or when the workspace
+	 *  is not the principal's. */
+	openWorkspace: (workspaceId: string, principal?: string) => { sessionId: string };
+	/** True when users sign in (startServer's `authenticate`): a change to data without an owner is then published to
+	 *  nobody, so legacy unowned workspaces never reach a signed-in user. Default: single-user, changes go to everyone. */
+	multiUser?: boolean;
+	/** Where a failed background turn is reported. Default: console.error. */
+	onError?: (e: Error) => void;
+	/** The learner's shells for terminal exercises; undefined turns them off (--no-run-code). */
+	terminal?: TerminalRunner;
+	/** Whether `principal` (undefined in single-user use) may run host terminal exercises, asked at every `learn.run`;
+	 *  default: yes (when `terminal` is given). */
+	hostTerminal?: (principal: string | undefined) => boolean;
+	/** Accepts the commands, setup and verify results of "vm" terminal exercises, whose VM runs in the learner's browser
+	 *  (`learn.log`, `learn.vmSetup`), and serves the VM's image and package mirror under /ext/learn/ (the host also
+	 *  needs `vmPageCsp` as startServer's contentSecurityPolicy). Default false. */
+	vm?: boolean;
+	/** Whether `principal` (undefined in single-user use) may author courses; default: everyone may. For one who may not,
+	 *  `learn.createFromPlan`, `learn.addDraftFile` and `learn.removeDraftFile` are refused, and the page is told
+	 *  (`canAuthor: false` in learn.workspaces) to hide the plan card's controls. */
+	canAuthor?: (principal: string | undefined) => boolean;
+}
+
+export interface LearnPage {
+	/** For startServer's onConnect: sends the client the workspace list and its session's workspace, if any. */
+	onConnect: (send: (msg: unknown) => void, ctx: { sessionId: string; session: Pick<Session, "cwd">; principal?: string }) => void;
+	/** For startServer's onMessage: handles the `learn.*` messages (throwing a readable sentence when one is refused,
+	 *  which upstream sends back as `rejected`, echoing the request id); false for any other type. */
+	onMessage: (msg: CustomMessage, ctx: Pick<MessageContext, "reply" | "principal">) => boolean;
+	/** For startServer's `extensions`: serves `/ext/learn/...` (the VM's image and package mirror) when `vm` is on; else
+	 *  every request there is 404. */
+	extension: ServerExtension;
+	/** Publishes the workspace list, and the snapshot of a changed workspace, through `publish` (startServer's) after every
+	 *  change to the store: to the owner's clients only when the data has an owner, else to every client (to nobody with
+	 *  `multiUser`). Plan changes go to the plan's owner. Returns a function that stops it. */
+	publishTo: (publish: (msg: LearnServerMessage, principal?: string) => void) => () => void;
+}
+
+// --- field checks: each throws a sentence naming what is wrong ---
+
+type Msg = Record<string, unknown>;
+
+function text(msg: Msg, field: string, opts: { max: number; required?: boolean; label?: string } ): string | undefined {
+	const v = msg[field];
+	const label = opts.label ?? field;
+	if (v === undefined) {
+		if (opts.required) throw new Error(`The ${label} is missing.`);
+		return undefined;
+	}
+	if (typeof v !== "string") throw new Error(`The ${label} must be text.`);
+	if (opts.required && !v.trim()) throw new Error(`The ${label} can't be empty.`);
+	if (v.length > opts.max) throw new Error(`The ${label} can be at most ${opts.max} characters.`);
+	return v;
+}
+
+function workspaceId(msg: Msg): string {
+	const v = msg.workspaceId;
+	if (typeof v !== "string" || !v || v.length > 200) throw new Error("A workspace id (workspaceId) is required.");
+	return v;
+}
+
+function whole(msg: Msg, field: string, label: string): number {
+	const v = msg[field];
+	if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) throw new Error(`The ${label} (${field}) must be a whole number above 0.`);
+	return v;
+}
+
+function target(msg: Msg): Level | undefined {
+	const v = msg.target;
+	if (v === undefined) return undefined;
+	if (typeof v !== "number" || !(LEVELS as readonly number[]).includes(v)) throw new Error(`The target level must be a whole number from ${LEVELS[0]} to ${LEVELS.at(-1)}.`);
+	return v as Level;
+}
+
+function sessionId(msg: Msg): string {
+	const v = msg.sessionId;
+	if (typeof v !== "string" || !v) throw new Error("A session id (sessionId) is required.");
+	return v;
+}
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/** The bytes of a base64 string (no data: prefix), refusing an oversize or malformed one before decoding. */
+export function decodeBase64(data: unknown): Uint8Array {
+	if (typeof data !== "string") throw new Error("The file data must be base64 text.");
+	// The encoded size is known before decoding anything: 4 characters per 3 bytes.
+	if (data.length > Math.ceil(MAX_REFERENCE_BYTES / 3) * 4) throw new Error(`The file is larger than ${MAX_REFERENCE_BYTES / 1024 / 1024} MB.`);
+	if (data.length % 4 !== 0 || !BASE64.test(data)) throw new Error("The file data is not valid base64.");
+	const bytes = Buffer.from(data, "base64");
+	if (bytes.byteLength > MAX_REFERENCE_BYTES) throw new Error(`The file is larger than ${MAX_REFERENCE_BYTES / 1024 / 1024} MB.`);
+	return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+/** The `name` field as a file name: no slashes. */
+function fileName(msg: Msg): string {
+	const name = text(msg, "name", { max: MAX_FILENAME_CHARS, required: true, label: "file name" })!;
+	if (/[\\/\0]/.test(name) || name === "." || name === "..") throw new Error("The file name can't contain slashes.");
+	return name;
+}
+
+function answers(msg: Msg): Record<string, string> {
+	const v = msg.answers;
+	if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error("The answers must be an object of question id to answer text.");
+	const entries = Object.entries(v);
+	if (entries.length > MAX_ANSWERS) throw new Error(`A submission can have at most ${MAX_ANSWERS} answers.`);
+	for (const [id, a] of entries) {
+		if (typeof a !== "string") throw new Error(`The answer to ${id} must be text.`);
+		if (a.length > MAX_ANSWER_CHARS) throw new Error(`The answer to ${id} can be at most ${MAX_ANSWER_CHARS} characters.`);
+	}
+	return Object.fromEntries(entries) as Record<string, string>;
+}
+
+const MAX_CWD_CHARS = 4096;
+
+/** The `output` field: text, possibly empty and of any length (the caller cuts it). */
+function outputText(o: Msg, label: string): string {
+	if (typeof o.output !== "string") throw new Error(`The ${label} must be text.`);
+	return o.output;
+}
+
+function record(v: unknown, label: string): Msg {
+	if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error(`The ${label} must be an object.`);
+	return v as Msg;
+}
+
+function flag(o: Msg, field: string, label: string): true | undefined {
+	const v = o[field];
+	if (v === undefined || v === false) return undefined;
+	if (v !== true) throw new Error(`The ${label} ${field} must be true or false.`);
+	return true;
+}
+
+/** A command the page ran in a vm exercise's VM, checked field by field; output over MAX_TERMINAL_OUTPUT is cut. */
+function logEntry(v: unknown): Omit<TerminalEntry, "seq" | "ranAt"> {
+	const o = record(v, "entry");
+	const command = text(o, "command", { max: MAX_COMMAND_CHARS, required: true, label: "entry command" })!;
+	const output = outputText(o, "entry output");
+	const exitCode = o.exitCode;
+	if (exitCode !== null && !(typeof exitCode === "number" && Number.isSafeInteger(exitCode))) throw new Error("The entry exitCode must be a whole number or null.");
+	const cwd = text(o, "cwd", { max: MAX_CWD_CHARS, required: true, label: "entry directory" })!;
+	const durationMs = o.durationMs;
+	if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) throw new Error("The entry durationMs must be a number of at least 0.");
+	const cut = output.length > MAX_TERMINAL_OUTPUT;
+	const timedOut = flag(o, "timedOut", "entry");
+	const shellExited = flag(o, "shellExited", "entry");
+	const truncated = flag(o, "truncated", "entry");
+	const vmRestarted = flag(o, "vmRestarted", "entry");
+	const node = o.node === undefined ? undefined : text(o, "node", { max: 15, required: true, label: "entry node" })!;
+	return {
+		command,
+		output: cut ? output.slice(0, MAX_TERMINAL_OUTPUT) : output,
+		exitCode,
+		cwd,
+		...(timedOut && { timedOut }),
+		...(shellExited && { shellExited }),
+		...(truncated || cut ? { truncated: true } : {}),
+		...(vmRestarted && { vmRestarted }),
+		...(node !== undefined && { node }),
+		durationMs,
+	};
+}
+
+/** What a vm exercise's setup or verify run reported, checked field by field. */
+function scriptResult(v: unknown, label: string): VmScriptResult {
+	const o = record(v, label);
+	if (typeof o.ok !== "boolean") throw new Error(`The ${label} ok must be true or false.`);
+	const output = outputText(o, `${label} output`);
+	const exitCode = o.exitCode;
+	if (exitCode !== null && !(typeof exitCode === "number" && Number.isSafeInteger(exitCode))) throw new Error(`The ${label} exitCode must be a whole number or null.`);
+	const durationMs = o.durationMs;
+	if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) throw new Error(`The ${label} durationMs must be a number of at least 0.`);
+	return { ok: o.ok, output: output.length > MAX_TERMINAL_OUTPUT ? output.slice(0, MAX_TERMINAL_OUTPUT) : output, exitCode, durationMs };
+}
+
+function httpUrl(raw: string): string {
+	let url: URL;
+	try {
+		url = new URL(raw.trim());
+	} catch {
+		throw new Error("The link is not a valid URL.");
+	}
+	if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("A link must start with http:// or https://.");
+	return url.href;
+}
+
+const planMessage = (snapshot: PlanSnapshot): LearnServerMessage => ({ type: "learn.plan", snapshot });
+const snapshotMessage = (snapshot: WorkspaceSnapshot): LearnServerMessage => ({ type: "learn.workspace", snapshot });
+
+export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPage {
+	const onError = opts.onError ?? ((e: Error) => console.error(`metalearn: ${e.message}`));
+	// The page compares a session's cwd with `root` to tell the lobby, so it is the principal's own root.
+	const mayAuthor = (principal?: string) => opts.canAuthor?.(principal) ?? true;
+	const workspacesMessage = (principal?: string): LearnServerMessage => ({ type: "learn.workspaces", workspaces: store.listWorkspaces(principal), root: store.rootOf(principal), ...(!mayAuthor(principal) && { canAuthor: false }) });
+	/** Refuses a request to author a course, for a principal who may not. */
+	const authoring = (principal?: string) => {
+		if (!mayAuthor(principal)) throw new Error("You can't create courses here; courses are given to you and appear in your workspace list.");
+	};
+
+	/** A workspace the principal owns; another user's is reported exactly like an unknown id. */
+	const owned = (id: string, principal?: string) => {
+		const ws = store.workspace(id);
+		if (!ws || (principal !== undefined && ws.owner !== principal)) throw new Error(`There is no workspace "${id}".`);
+		return ws;
+	};
+	const existing = (id: string, principal?: string) => owned(id, principal).id;
+
+	/** The live session `id`, which must be in workspace `wid`'s folder: the learner is talking to that workspace's tutor. */
+	const sessionOf = (wid: string, id: string, principal?: string) => {
+		const entry = opts.sessions.all(principal).find((e) => e.id === id);
+		if (!entry) throw new Error("That session is not open any more; reopen the workspace.");
+		if (store.workspaceByDir(entry.session.cwd)?.id !== wid) throw new Error("That session belongs to another workspace; reopen this workspace.");
+		return entry.session;
+	};
+
+	/** Unowned data is legacy single-user data once users sign in: no signed-in user may see it. */
+	const hidden = (owner: string | undefined) => owner === undefined && opts.multiUser;
+
+	/** Whether `cwd` is the lobby of `principal` (the workspaces root without one). */
+	const isLobby = (cwd: string, principal?: string) => {
+		const lobby = store.lobbyOwner(cwd);
+		return lobby !== undefined && lobby.owner === principal;
+	};
+
+	/** The `sessionId` of a message: a live session in the lobby (the workspaces root), where courses are planned. */
+	const lobbySession = (msg: Msg, principal?: string): string => {
+		const id = sessionId(msg);
+		const entry = opts.sessions.all(principal).find((e) => e.id === id);
+		if (!entry) throw new Error("That session is not open any more; start a new chat.");
+		if (!isLobby(entry.session.cwd, principal)) throw new Error("Courses are planned in the lobby chat; this session belongs to a workspace.");
+		return id;
+	};
+
+	/** An open vm terminal exercise of the workspace, for the messages the page sends about its VM. */
+	const openVmExercise = (id: string, widgetId: number) => {
+		if (!opts.vm) throw new Error("VM terminal exercises are not available in this session.");
+		const widget = store.widget(id, widgetId);
+		if (!widget) throw new Error(`There is no widget #${widgetId} in this workspace.`);
+		if (!isVmExercise(widget.payload)) throw new Error(`Widget #${widgetId} is not a vm terminal exercise.`);
+		if (widget.status !== "open") throw new Error(`Widget #${widgetId} is ${widget.status}, not open for commands.`);
+		return widget;
+	};
+
+	// A terminal exercise's shell lives only while the widget is open: once it is submitted, graded from plain chat or
+	// superseded by a newer widget, its shell (and anything still running in it) is killed.
+	const terminal = opts.terminal;
+	if (terminal)
+		store.subscribe((id) => {
+			if (id === undefined) return;
+			for (const widgetId of terminal.live(id)) if (store.widget(id, widgetId)?.status !== "open") terminal.close(id, widgetId);
+		});
+
+	const vmRoutes = opts.vm ? vmHandler() : undefined;
+	return {
+		extension: () => ({ name: "learn", onRequest: vmRoutes }),
+		onConnect: (send, ctx) => {
+			send(workspacesMessage(ctx.principal));
+			const ws = store.workspaceByDir(ctx.session.cwd);
+			if (ws && (ctx.principal === undefined || ws.owner === ctx.principal)) send(snapshotMessage(store.snapshot(ws.id)));
+			else if (isLobby(ctx.session.cwd, ctx.principal)) send(planMessage(store.planSnapshot(ctx.sessionId)));
+		},
+		onMessage: (raw, ctx) => {
+			if (!raw.type.startsWith("learn.")) return false;
+			const msg = raw as LearnClientMessage & Msg;
+			switch (msg.type) {
+				case "learn.list":
+					ctx.reply(workspacesMessage(ctx.principal));
+					return true;
+				case "learn.get": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					ctx.reply(snapshotMessage(store.snapshot(id)));
+					return true;
+				}
+				case "learn.getPlan": {
+					const id = lobbySession(msg, ctx.principal);
+					ctx.reply(planMessage(store.planSnapshot(id)));
+					return true;
+				}
+				case "learn.addDraftFile": {
+					authoring(ctx.principal);
+					const id = lobbySession(msg, ctx.principal);
+					const name = fileName(msg);
+					const data = decodeBase64(msg.data);
+					if (!data.byteLength) throw new Error("The file is empty.");
+					store.addDraftFile(id, { name, data }, ctx.principal);
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.removeDraftFile": {
+					authoring(ctx.principal);
+					const id = lobbySession(msg, ctx.principal);
+					store.removeDraftFile(id, fileName(msg), ctx.principal);
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.createFromPlan": {
+					authoring(ctx.principal);
+					const id = lobbySession(msg, ctx.principal);
+					const ws = store.createFromPlan(id);
+					ctx.reply({ type: "learn.opened", workspaceId: ws.id, sessionId: opts.openWorkspace(ws.id, ctx.principal).sessionId } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.update": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					const name = text(msg, "name", { max: MAX_NAME_CHARS, required: msg.name !== undefined })?.trim();
+					const goal = text(msg, "goal", { max: MAX_GOAL_CHARS })?.trim();
+					const level = target(msg);
+					if (name === undefined && goal === undefined && level === undefined) throw new Error("Give a name, goal or target to change.");
+					store.updateWorkspace(id, { ...(name !== undefined && { name }), ...(goal !== undefined && { goal }), ...(level !== undefined && { target: level }) });
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.open": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					ctx.reply({ type: "learn.opened", workspaceId: id, sessionId: opts.openWorkspace(id, ctx.principal).sessionId } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.addFile": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					const name = fileName(msg);
+					const mimeType = text(msg, "mimeType", { max: 200, label: "file type" });
+					const data = decodeBase64(msg.data);
+					if (!data.byteLength) throw new Error("The file is empty.");
+					store.addFile(id, { name, ...(mimeType && { mimeType }), data });
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.addNote": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					const title = text(msg, "title", { max: MAX_TITLE_CHARS, required: true, label: "note title" })!.trim();
+					const body = text(msg, "text", { max: MAX_NOTE_CHARS, required: true, label: "note" })!;
+					store.addNote(id, { title, text: body });
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.addLink": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					const url = httpUrl(text(msg, "url", { max: MAX_URL_CHARS, required: true, label: "link" })!);
+					const title = text(msg, "title", { max: MAX_TITLE_CHARS, label: "link title" })?.trim();
+					store.addLink(id, { url, ...(title && { title }) });
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.removeReference": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					const referenceId = whole(msg, "referenceId", "reference id");
+					if (!store.listReferences(id).some((r) => r.id === referenceId)) throw new Error(`There is no reference #${referenceId} in this workspace.`);
+					store.removeReference(id, referenceId);
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.startPlacement": {
+					const ws = owned(workspaceId(msg), ctx.principal);
+					const id = ws.id;
+					const session = sessionOf(id, sessionId(msg), ctx.principal);
+					// A course created from a plan arrives with its skill map (agreed while planning): the tutor keeps it. In a
+					// retry, a map means the same (the planned one, or what the failed turn saved).
+					const request = store.skillMap(id) ? PLANNED_PLACEMENT_REQUEST : PLACEMENT_REQUEST;
+					if (ws.phase === "setup") {
+						store.setPhase(id, "placement", "learner");
+					} else {
+						// A retry: the first turn failed before the placement exam was shown. A skill map it saved may be overwritten.
+						if (ws.phase !== "placement" || store.listWidgets(id).some(isPlacementExam)) throw new Error(`The placement can only start from setup; this workspace is in the ${ws.phase} phase.`);
+						// Any chat of the workspace may be running the first placement turn, not only the one asking.
+						if (opts.sessions.all(ctx.principal).some((e) => e.session.busy && store.workspaceByDir(e.session.cwd)?.id === id)) throw new Error("The tutor is still working on the placement; wait for it to finish or stop it.");
+					}
+					// The turn is the tutor's to run; nothing here waits on it. Errors show in the session's own chat too.
+					session.after(TUTOR, request, undefined, undefined, { hidden: true }).catch(onError);
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.submit": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					const widgetId = whole(msg, "widgetId", "widget id");
+					const session = sessionOf(id, sessionId(msg), ctx.principal);
+					const given = answers(msg);
+					const before = store.widget(id, widgetId);
+					if (!before) throw new Error(`There is no widget #${widgetId} in this workspace.`);
+					if (before.status !== "open") throw new Error(`Widget #${widgetId} is ${before.status}, not open for answers.`);
+					if (msg.verify !== undefined && !isVmExercise(before.payload)) throw new Error(`Widget #${widgetId} is not a vm terminal exercise, so it takes no verify result.`);
+					const verify = msg.verify === undefined ? undefined : scriptResult(msg.verify, "verify result");
+					const widget = store.submitWidget(id, widgetId, given, verify);
+					session.after(TUTOR, formatSubmission(widget, widget.answers ?? given), undefined, undefined, { hidden: true }).catch(onError);
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.run": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					const widgetId = whole(msg, "widgetId", "widget id");
+					const command = text(msg, "command", { max: MAX_COMMAND_CHARS, required: true })!;
+					if (!terminal) throw new Error("Terminal exercises are off in this session (--no-run-code).");
+					if (opts.hostTerminal && !opts.hostTerminal(ctx.principal)) throw new Error("Host terminal exercises are off here.");
+					const widget = store.widget(id, widgetId);
+					if (!widget) throw new Error(`There is no widget #${widgetId} in this workspace.`);
+					if (!isTerminalExercise(widget.payload)) throw new Error(`Widget #${widgetId} is not a terminal exercise.`);
+					if (isVmExercise(widget.payload)) throw new Error(`Widget #${widgetId} runs its commands in the VM in your browser, not on the server.`);
+					if (widget.status !== "open") throw new Error(`Widget #${widgetId} is ${widget.status}, not open for commands.`);
+					// Checked before running, so no command runs that the log would then refuse.
+					if ((widget.terminal?.length ?? 0) >= MAX_TERMINAL_ENTRIES) throw new Error(`This terminal exercise already has ${MAX_TERMINAL_ENTRIES} commands, the most it logs; submit it.`);
+					terminal
+						.run(id, widgetId, store.scratchDir(id), command)
+						.then((result) => {
+							const entry = store.addTerminalEntry(id, widgetId, result);
+							ctx.reply({ type: "learn.ran", widgetId, entry } satisfies LearnServerMessage);
+						})
+						.catch((e) => ctx.reply({ type: "rejected", message: (e as Error).message } as never));
+					return true;
+				}
+				case "learn.log": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					const widgetId = whole(msg, "widgetId", "widget id");
+					const widget = openVmExercise(id, widgetId);
+					if ((widget.terminal?.length ?? 0) >= MAX_TERMINAL_ENTRIES) throw new Error(`This terminal exercise already has ${MAX_TERMINAL_ENTRIES} commands, the most it logs; submit it.`);
+					const logged = logEntry(msg.entry);
+					const nodes = (isVmExercise(widget.payload) ? widget.payload.vmNodes : undefined);
+					if (nodes && (logged.node === undefined || !nodes.includes(logged.node))) throw new Error(`The entry node must be one of this exercise's nodes: ${nodes.join(", ")}.`);
+					if (!nodes && logged.node !== undefined) throw new Error("This exercise has a single VM, so an entry takes no node.");
+					const entry = store.addTerminalEntry(id, widgetId, logged);
+					ctx.reply({ type: "learn.ran", widgetId, entry } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.vmSetup": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					const widgetId = whole(msg, "widgetId", "widget id");
+					const widget = openVmExercise(id, widgetId);
+					const result = scriptResult(msg.result, "setup result");
+					// A failed first setup means the learner cannot do the exercise: the tutor shows a fixed one. The message must
+					// name a live session of this workspace (checked first, so nothing is stored when it doesn't).
+					const session = result.ok ? undefined : sessionOf(id, sessionId(msg), ctx.principal);
+					const first = store.setVmSetup(id, widgetId, result);
+					if (first && session) session.after(TUTOR, setupFailedNotice(widget, result), undefined, undefined, { hidden: true }).catch(onError);
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				default:
+					return false;
+			}
+		},
+		publishTo: (publish) => {
+			// Owned data goes to its owner's clients only. Unowned data goes to everyone, unless users sign in: then it is
+			// legacy single-user data that no signed-in user may see.
+			const stopWorkspaces = store.subscribe((id, owner) => {
+				if (hidden(owner)) return;
+				const to = (msg: LearnServerMessage) => publish(msg, owner);
+				to(workspacesMessage(owner));
+				if (id === undefined) return;
+				try {
+					to(snapshotMessage(store.snapshot(id)));
+				} catch {
+					// the workspace is gone; the list above already says so
+				}
+			});
+			const stopPlans = store.subscribePlans((sid, owner) => {
+				if (hidden(owner)) return;
+				try {
+					publish(planMessage(store.planSnapshot(sid)), owner);
+				} catch {
+					// not a plannable session id
+				}
+			});
+			return () => {
+				stopWorkspaces();
+				stopPlans();
+			};
+		},
+	};
+}

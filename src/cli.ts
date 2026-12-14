@@ -3,7 +3,7 @@
 import { parseArgs } from "node:util";
 import { parseModelSpec } from "@get-ouroboros/ouroboros-core";
 import { type Effort, EFFORTS } from "@get-ouroboros/ouroboros-protocol";
-import { DEFAULT_PORT, DEFAULTS } from "./defaults.ts";
+import { DEFAULT_PORT, DEFAULTS } from "@get-ouroboros/metalearn-core";
 
 export { DEFAULT_PORT };
 

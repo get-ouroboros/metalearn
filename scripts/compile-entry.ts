@@ -20,5 +20,5 @@ if (!existsSync(`${root}/node_modules/${cli}`)) {
 	console.error(`${cli} is not installed. Run: bun install --os=${platform} --cpu=${arch}`);
 	process.exit(1);
 }
-const files = await writeCompileEntry({ entry: `${root}/src/index.ts`, webDir: `${root}/web/dist`, outFile: `${root}/build/entry.ts`, platform, arch });
+const files = await writeCompileEntry({ entry: `${root}/src/index.ts`, webDir: `${root}/packages/web/dist`, outFile: `${root}/build/entry.ts`, platform, arch });
 console.log(`build/entry.ts: ${target}, embedded ${files.length} web files`);

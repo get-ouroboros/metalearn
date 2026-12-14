@@ -1,10 +1,10 @@
 // Checks the "git" VM feature for real: boots Alpine under Bun (unkernel/node, a direct network: it needs the Alpine
-// mirror), runs web/vm-git.ts's provisioning as root, a sample tutor setup that uses every `ml-git` subcommand, then
+// mirror), runs packages/vm/src/web/git.ts's provisioning as root, a sample tutor setup that uses every `ml-git` subcommand, then
 // the learner's git commands as `user`. Not part of `bun test` (it downloads the image and packages).
 //   bun scripts/vm-git-check.ts
 
 import { createKernel, directBackend, fetchDistro } from "unkernel/node";
-import { GIT_PROVISION } from "../web/vm-git.ts";
+import { GIT_PROVISION } from "@get-ouroboros/metalearn-vm/web/git";
 
 const vm = await createKernel({ distro: await fetchDistro("alpine"), net: directBackend(), memoryMiB: 512 });
 let failures = 0;
@@ -28,7 +28,7 @@ try {
 	await expectOut("learner settings: identity and branch, but a real pager and editor", "user", "git config --global --get user.name; git config --global --get core.pager; git config --global --get core.editor; git config --global --get init.defaultBranch", "Learner\nmain\n[exit 0]");
 	await expectOut("root settings: no pager, no editor", "root", "git config --global --get core.pager; git config --global --get core.editor", "cat\ntrue\n[exit 0]");
 
-	// The tutor prompt's recipes (src/prompts.ts), run as root exactly as the tutor writes them; each starts clean.
+	// The tutor prompt's recipes (packages/core/src/prompts.ts), run as root exactly as the tutor writes them; each starts clean.
 	const R1 = "ml-git repo /home/user/proj 6";
 	const R2 = `ml-git repo /home/user/proj 3 && ml-git remote origin /home/user/proj && ml-git as Alex alex@example.com -- git clone /srv/git/origin.git /tmp/alex && cd /tmp/alex && ml-git as Alex alex@example.com -- git commit --allow-empty -m "Alex's change" && ml-git as Alex alex@example.com -- git push origin main`;
 	const R3 = [
@@ -38,11 +38,11 @@ try {
 		"su user -c 'git -C /home/user/proj switch main'",
 		'ml-git commit /home/user/proj "Main edit" notes.txt "main version"',
 	].join(" && ");
-	const prompts = await Bun.file(new URL("../src/prompts.ts", import.meta.url)).text();
+	const prompts = await Bun.file(new URL("../packages/core/src/prompts.ts", import.meta.url)).text();
 	for (const [name, r] of [["R1", R1], ["R2", R2], ...R3.split(" && ").map((step, i) => [`R3.${i + 1}`, step] as const)] as const) {
 		const ok = prompts.includes(r);
 		if (!ok) failures++;
-		console.log(`${ok ? "PASS" : "FAIL"} recipe ${name} is quoted in src/prompts.ts`);
+		console.log(`${ok ? "PASS" : "FAIL"} recipe ${name} is quoted in packages/core/src/prompts.ts`);
 	}
 	const reset = "rm -rf /home/user/proj /srv/git/origin.git /tmp/alex; ";
 

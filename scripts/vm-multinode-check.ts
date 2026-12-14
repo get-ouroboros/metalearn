@@ -1,20 +1,20 @@
 // Checks multi-node "vm" exercises for real: boots Alpine VMs under Bun the way the page does (kernel workers with the page's
-// network spec: fetchRoutes to the Alpine mirror and Docker Hub, answered by a local server running src/vm-host.ts's
-// vmHandler), joins them to the lab network of web/vm-net.ts over their vsock devices, and runs the page's own preparation and
-// provisioning (web/vm-cluster.ts prepareVm) on them. First two plain nodes: ping by name both ways, a TCP transfer, the
+// network spec: fetchRoutes to the Alpine mirror and Docker Hub, answered by a local server running packages/vm/src/server.ts's
+// vmHandler), joins them to the lab network of packages/vm/src/web/net.ts over their vsock devices, and runs the page's own preparation and
+// provisioning (packages/vm/src/web/cluster.ts prepareVm) on them. First two plain nodes: ping by name both ways, a TCP transfer, the
 // combined result of a script run on every node. Then a k3s cluster (the server and one agent): both nodes Ready, a deployment
 // with a pod on each node, and a pod reaching the pod on the other node over flannel's VXLAN. Not part of `bun test` (it
 // downloads the image, about 110 MB of packages and the images, and takes many minutes).
 //   bun scripts/vm-multinode-check.ts [--net-only | --k3s-only] [--memory MIB]   (--memory: guest memory of the plain nodes)
 
 import { createKernel, fetchDistro, type WorkerKernel } from "unkernel/node";
-import { vmHandler } from "../src/vm-host.ts";
-import { MAX_TERMINAL_OUTPUT, type VmScriptResult } from "../src/types.ts";
-import { apkRouteBase, registryRouteBase } from "../src/vm-urls.ts";
-import { prepareVm, runOnNodes, type PreparedNode } from "../web/vm-cluster.ts";
-import { K3S_AGENT_KERNEL_OPTIONS, K3S_KERNEL_OPTIONS, REGISTRY_HOST } from "../web/vm-k3s.ts";
-import { attachLabNode, labNodes, LabSwitch } from "../web/vm-net.ts";
-import { VM_HOME } from "../web/vm-protocol.ts";
+import { vmHandler } from "@get-ouroboros/metalearn-vm/server";
+import { MAX_TERMINAL_OUTPUT, type VmScriptResult } from "@get-ouroboros/metalearn-protocol";
+import { apkRouteBase, registryRouteBase } from "@get-ouroboros/metalearn-vm/urls";
+import { prepareVm, runOnNodes, type PreparedNode } from "@get-ouroboros/metalearn-vm/web/cluster";
+import { K3S_AGENT_KERNEL_OPTIONS, K3S_KERNEL_OPTIONS, REGISTRY_HOST } from "@get-ouroboros/metalearn-vm/web/k3s";
+import { attachLabNode, labNodes, LabSwitch } from "@get-ouroboros/metalearn-vm/web/net";
+import { VM_HOME } from "@get-ouroboros/metalearn-vm/web/protocol";
 
 const args = process.argv.slice(2);
 const netOnly = args.includes("--net-only");
@@ -53,7 +53,7 @@ class Node {
 	}
 }
 
-/** Boots the nodes as web/vm.ts's bootVm does. `kernelOptions(i)`: memory and CPUs of node i. */
+/** Boots the nodes as packages/vm/src/web/vm.ts's bootVm does. `kernelOptions(i)`: memory and CPUs of node i. */
 async function boot(names: string[], k3s: boolean, kernelOptions: (i: number) => Record<string, unknown>) {
 	const lab = new LabSwitch(labNodes(names));
 	const nodes = await Promise.all(

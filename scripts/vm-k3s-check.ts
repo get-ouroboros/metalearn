@@ -1,16 +1,16 @@
 // Checks the "k3s" VM feature for real: boots Alpine under Bun on unkernel's SMP kernel (2 CPUs, 3 GiB), gives the guest the
-// page's network (fetchRoutes for the Alpine mirror and Docker Hub, answered by a local server running src/vm-host.ts's
-// vmHandler: the same routes web/vm.ts sets up in the browser), runs web/vm-k3s.ts's provisioning as root, then uses
+// page's network (fetchRoutes for the Alpine mirror and Docker Hub, answered by a local server running packages/vm/src/server.ts's
+// vmHandler: the same routes packages/vm/src/web/vm.ts sets up in the browser), runs packages/vm/src/web/k3s.ts's provisioning as root, then uses
 // kubectl as `user`: the node, a pod from an allowlisted image, a ClusterIP service reached by its DNS name from another
 // pod, a NodePort reached from the VM, an image outside the allowlist, and a second provisioning run. Not part of `bun test`
 // (it downloads the image, about 110 MB of packages and the images, and takes several minutes).
 //   bun scripts/vm-k3s-check.ts
 
 import { createKernel, fetchDistro, fetchRoutes } from "unkernel/node";
-import { vmHandler } from "../src/vm-host.ts";
-import { VM_K3S_CPUS, VM_K3S_MEMORY_MIB } from "../src/types.ts";
-import { apkRouteBase, registryRouteBase } from "../src/vm-urls.ts";
-import { K3S_PROVISION, REGISTRY_HOST } from "../web/vm-k3s.ts";
+import { vmHandler } from "@get-ouroboros/metalearn-vm/server";
+import { VM_K3S_CPUS, VM_K3S_MEMORY_MIB } from "@get-ouroboros/metalearn-protocol";
+import { apkRouteBase, registryRouteBase } from "@get-ouroboros/metalearn-vm/urls";
+import { K3S_PROVISION, REGISTRY_HOST } from "@get-ouroboros/metalearn-vm/web/k3s";
 
 const handler = vmHandler();
 const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) { return (await handler(req, new URL(req.url))) ?? new Response("not found", { status: 404 }); } });
@@ -32,7 +32,7 @@ async function expectOut(label: string, user: "root" | "user", script: string, w
 
 try {
 	console.log(`CPUs ${vm.stats().cpus}${vm.stats().cpuLimit ? ` (limit: ${JSON.stringify(vm.stats().cpuLimit)})` : ""}`);
-	// What the page does before provisioning (PREPARE_APK in web/vm.ts).
+	// What the page does before provisioning (PREPARE_APK in packages/vm/src/web/vm.ts).
 	await sh("root", "sed -i 's|^https://|http://|' /etc/apk/repositories; main=$(grep '/main$' /etc/apk/repositories | head -n 1); echo \"${main%/main}/community\" >> /etc/apk/repositories");
 	const t0 = Date.now();
 	const first = await sh("root", K3S_PROVISION, 600_000);

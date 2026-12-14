@@ -1,6 +1,6 @@
 // The startup banner: the Ouroboros (upstream's src/banner.ts, via sec-ouroboros) rebranded for
 // metalearn, the same snake eating its own tail recolored to metalearn's teal accent
-// (web/brand.css: #1f6f6b light, #5fc4ba dark) with a contrasting gold eye. The Phone URL's QR code is the server package's.
+// (packages/web/src/brand.css: #1f6f6b light, #5fc4ba dark) with a contrasting gold eye. The Phone URL's QR code is the server package's.
 //
 // Color depth is detected like the original: NO_COLOR, FORCE_COLOR=0..3, TERM=dumb,
 // COLORTERM=truecolor|24bit, known truecolor terminals, then *256color TERMs, then 16 colors.

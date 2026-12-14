@@ -1,15 +1,15 @@
 // Checks the learner's terminal of "vm" exercises for real: boots Alpine under Bun (unkernel/node, a direct network: it
-// needs the Alpine mirror), installs bash and the rc file the way web/vm.ts does (INSTALL_SHELL), starts the shell on a
-// pty with web/vm-shell.ts's own code and types commands into it as a learner would, including full-screen programs, an
+// needs the Alpine mirror), installs bash and the rc file the way packages/vm/src/web/vm.ts does (INSTALL_SHELL), starts the shell on a
+// pty with packages/vm/src/web/shell.ts's own code and types commands into it as a learner would, including full-screen programs, an
 // interactive prompt, Ctrl-C and `exit`. It asserts on the entries the page would log. Not part of `bun test` (it
 // downloads the image and a package).
 //   bun scripts/vm-shell-check.ts
 
 import { createKernel, directBackend, fetchDistro } from "unkernel/node";
-import { MAX_TERMINAL_OUTPUT } from "../src/types.ts";
-import { GIT_PROVISION } from "../web/vm-git.ts";
-import { FULLSCREEN_NOTE, type CommandResult } from "../web/vm-protocol.ts";
-import { INSTALL_SHELL, spawnShell, type VmShell } from "../web/vm-shell.ts";
+import { MAX_TERMINAL_OUTPUT } from "@get-ouroboros/metalearn-protocol";
+import { GIT_PROVISION } from "@get-ouroboros/metalearn-vm/web/git";
+import { FULLSCREEN_NOTE, type CommandResult } from "@get-ouroboros/metalearn-vm/web/protocol";
+import { INSTALL_SHELL, spawnShell, type VmShell } from "@get-ouroboros/metalearn-vm/web/shell";
 
 const vm = await createKernel({ distro: await fetchDistro("alpine"), net: directBackend(), memoryMiB: 512 });
 let failures = 0;

@@ -1,0 +1,50 @@
+{
+  "name": "@get-ouroboros/metalearn-web",
+  "version": "0.1.0",
+  "description": "metalearn's browser UI: the Workspaces and Workspace panels and the chat widgets on the ouroboros page, source and built dist",
+  "license": "Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/get-ouroboros/metalearn.git",
+    "directory": "packages/web"
+  },
+  "homepage": "https://get-ouroboros.github.io/metalearn/",
+  "bugs": {
+    "url": "https://github.com/get-ouroboros/metalearn/issues"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "exports": {
+    ".": "./src/embed.ts",
+    "./page": "./src/main.ts",
+    "./brand.css": "./src/brand.css",
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.html",
+    "favicon.svg",
+    "src",
+    "dist"
+  ],
+  "engines": {
+    "bun": ">=1.4"
+  },
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@get-ouroboros/metalearn-client": "workspace:*",
+    "@get-ouroboros/metalearn-protocol": "workspace:*",
+    "@get-ouroboros/metalearn-vm": "workspace:*",
+    "@get-ouroboros/ouroboros-client": "^7.0.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.0.0",
+    "@get-ouroboros/ouroboros-web": "^7.0.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.2"
+  }
+}

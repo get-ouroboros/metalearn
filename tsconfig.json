@@ -14,6 +14,18 @@
   "include": [
     "src",
     "test",
-    "scripts"
+    "scripts",
+    "packages/protocol/src",
+    "packages/protocol/test",
+    "packages/core/src",
+    "packages/core/test",
+    "packages/client/src",
+    "packages/client/test",
+    "packages/server/src",
+    "packages/server/test",
+    "packages/vm/src/*.ts",
+    "packages/vm/test",
+    "packages/vm/dev/vite.config.ts",
+    "packages/web/vite.config.ts"
   ]
 }

@@ -1,6 +1,7 @@
 {
-  "name": "@get-ouroboros/metalearn",
+  "name": "metalearn",
   "version": "0.1.0",
+  "private": true,
   "description": "Socratic learning harness built on the ouroboros packages: learning workspaces with uploaded references, a placement quiz, then tutoring with exam, question and exercise widgets in the chat",
   "homepage": "https://get-ouroboros.github.io/metalearn/",
   "bugs": {
@@ -8,13 +9,16 @@
   },
   "repository": "github:get-ouroboros/metalearn",
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
-    "build": "vite build web",
-    "vm:dev": "bun --bun vite --config scripts/vm-dev.config.ts",
+    "build": "bun run --cwd packages/web build",
+    "vm:dev": "bun --bun vite --config packages/vm/dev/vite.config.ts",
     "prestart": "bun run build",
     "start": "bun src/index.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p web",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p packages/web && tsc --noEmit -p packages/vm",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
     "compile": "bun run build && bun scripts/compile-entry.ts && bun build --compile --minify --target=bun-darwin-arm64 build/entry.ts --outfile dist/metalearn",
@@ -22,22 +26,19 @@
     "version:set": "bun scripts/set-version.ts",
     "site:dev": "bun run --cwd site dev",
     "site:build": "bun run --cwd site build",
-    "publish:package": "bun scripts/publish-package.ts"
+    "publish:packages": "bun scripts/publish-packages.ts"
   },
   "license": "Apache-2.0",
   "bin": {
     "metalearn": "src/index.ts"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.346",
-    "@get-ouroboros/ouroboros-client": "^7.0.0",
+    "@get-ouroboros/metalearn-core": "workspace:*",
+    "@get-ouroboros/metalearn-server": "workspace:*",
+    "@get-ouroboros/metalearn-vm": "workspace:*",
     "@get-ouroboros/ouroboros-core": "^7.0.0",
     "@get-ouroboros/ouroboros-protocol": "^7.0.0",
-    "@get-ouroboros/ouroboros-server": "^7.0.0",
-    "@get-ouroboros/ouroboros-terminal": "^7.0.0",
-    "@get-ouroboros/ouroboros-web": "^7.0.0",
-    "unkernel": "0.3.0-261211-8c60aa6",
-    "zod": "^4.6.7"
+    "@get-ouroboros/ouroboros-server": "^7.0.0"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
@@ -45,35 +46,7 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.2"
   },
-  "publishConfig": {
-    "registry": "https://npm.pkg.github.com"
-  },
   "engines": {
     "bun": ">=1.4"
-  },
-  "files": [
-    "src",
-    "web/*.ts",
-    "!web/vite.config.ts",
-    "!web/vm-dev.ts",
-    "web/*.css",
-    "web/dist",
-    "third_party",
-    "LICENSE",
-    "README.md"
-  ],
-  "exports": {
-    ".": "./src/embed.ts",
-    "./db": "./src/db.ts",
-    "./session": "./src/session.ts",
-    "./page": "./src/page.ts",
-    "./tools": "./src/tools.ts",
-    "./tutor-backend": "./src/tutor-backend.ts",
-    "./types": "./src/types.ts",
-    "./terminal": "./src/terminal.ts",
-    "./web": "./web/embed.ts",
-    "./web/brand.css": "./web/brand.css",
-    "./web/dist/*": "./web/dist/*",
-    "./package.json": "./package.json"
   }
 }

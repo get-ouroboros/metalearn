@@ -1,0 +1,438 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startMetalearn, type Metalearn } from "../src/embed.ts";
+import { FakeTutor } from "../../core/test/fake-tutor.ts";
+
+const dirs: string[] = [];
+const running: Metalearn[] = [];
+afterEach(async () => {
+	for (const m of running.splice(0)) await m.stop();
+	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+async function start(options: Partial<Parameters<typeof startMetalearn>[0]> = {}) {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	// A page of its own, so the test doesn't need the built packages/web/dist (CI tests before it builds).
+	const webDir = join(base, "web");
+	mkdirSync(webDir);
+	writeFileSync(join(webDir, "index.html"), "<!doctype html><title>metalearn</title>");
+	const warnings: string[] = [];
+	const m = await startMetalearn({ home: join(base, "home"), webDir, onWarning: (w) => warnings.push(w), createTutor: (o) => new FakeTutor(o), ...options });
+	running.push(m);
+	return { m, warnings, base };
+}
+
+test("serves the page on a free port with the token, opens a lobby session, and stops idempotently", async () => {
+	const { m, warnings, base } = await start();
+	expect(m.port).toBeGreaterThan(0);
+	expect(m.url).toContain(`token=${m.token}`);
+	expect(m.sessions.all()).toHaveLength(1);
+	expect(m.store.workspacesRoot.startsWith(join(base, "home"))).toBe(true);
+	// The host name is a <label>.localhost one; connect to the loopback address with it as the Host header.
+	const url = new URL(m.url);
+	const headers = { host: url.host };
+	expect((await fetch(`http://127.0.0.1:${m.port}/`, { headers })).status).toBe(200);
+	// /read-image checks the token before anything else: a good one gets past it (404, no such image).
+	const image = (token: string) => fetch(`http://127.0.0.1:${m.port}/read-image?token=${token}&session=x&path=/nope`, { headers });
+	expect((await image("wrong")).status).toBe(401);
+	expect((await image(m.token)).status).not.toBe(401);
+	await m.stop();
+	await m.stop();
+	expect(warnings).toEqual([]);
+	await expect(fetch(`http://127.0.0.1:${m.port}/?token=${m.token}`)).rejects.toThrow();
+});
+
+/** The page's response headers. */
+const headers = async (m: Metalearn) => (await fetch(`http://127.0.0.1:${m.port}/`, { headers: { host: new URL(m.url).host } })).headers;
+
+/** The page's Content-Security-Policy header. */
+const csp = async (m: Metalearn) => (await fetch(`http://127.0.0.1:${m.port}/`, { headers: { host: new URL(m.url).host } })).headers.get("content-security-policy") ?? "";
+
+test("the VM mode follows code running: its page policy is on by default, and off with code off even when vm is asked for", async () => {
+	expect(await csp((await start()).m)).toContain("'wasm-unsafe-eval'");
+	expect(await csp((await start({ vm: false })).m)).not.toContain("'wasm-unsafe-eval'");
+	expect(await csp((await start({ code: "off", vm: true })).m)).not.toContain("'wasm-unsafe-eval'");
+});
+
+test("the page is cross-origin isolated only with the VM mode on", async () => {
+	const on = await headers((await start()).m);
+	expect(on.get("cross-origin-opener-policy")).toBe("same-origin");
+	expect(on.get("cross-origin-embedder-policy")).toBe("credentialless");
+	for (const opts of [{ vm: false }, { code: "off" as const, vm: true }]) {
+		const off = await headers((await start(opts)).m);
+		expect(off.get("cross-origin-opener-policy")).toBeNull();
+		expect(off.get("cross-origin-embedder-policy")).toBeNull();
+	}
+});
+
+test("a second launch on the same home reopens the newest workspace's session", async () => {
+	const { m, base } = await start();
+	const ws = m.store.createWorkspace({ name: "Algebra" });
+	await m.stop();
+	const again = await startMetalearn({ home: join(base, "home"), onWarning: () => {}, createTutor: (o) => new FakeTutor(o) });
+	running.push(again);
+	expect(again.sessions.all().some((e) => e.session.cwd === again.store.dirOf(ws.id))).toBe(true);
+});
+
+test("rejects a model that isn't Claude's", async () => {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	await expect(startMetalearn({ home: join(base, "home"), model: "gemini-3-pro", createTutor: (o) => new FakeTutor(o) })).rejects.toThrow(/not a Claude model/);
+});
+
+test("a failed start releases the store, so the next start on the same home works", async () => {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	const home = join(base, "home");
+	await expect(startMetalearn({ home, host: "0.0.0.0", onWarning: () => {}, createTutor: (o) => new FakeTutor(o) })).rejects.toThrow();
+	const m = await startMetalearn({ home, onWarning: () => {}, createTutor: (o) => new FakeTutor(o) });
+	running.push(m);
+	expect(m.store.listWorkspaces()).toEqual([]);
+});
+
+test("env and tutor options reach the tutor's backend options", async () => {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	const seen: FakeTutor[] = [];
+	const m = await startMetalearn({
+		home: join(base, "home"),
+		onWarning: () => {},
+		createTutor: (o) => (seen.push(new FakeTutor(o)), seen.at(-1)!),
+		env: { ANTHROPIC_BASE_URL: "http://meter" },
+		tutor: () => ({ model: "claude:forced", effort: "low" }),
+	});
+	running.push(m);
+	const o = seen[0]!.opts;
+	expect(o.env).toEqual({ ANTHROPIC_BASE_URL: "http://meter" });
+	expect(o.forced!()).toEqual({ model: "claude:forced", effort: "low" });
+	expect(m.sessions.all()[0]!.session.snapshot().roles.tutor).toMatchObject({ spec: "claude:forced", effort: "low" });
+});
+
+test("onUsage gets each response's usage with the session's owner", async () => {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	const made: FakeTutor[] = [];
+	const got: unknown[] = [];
+	const m = await startMetalearn({ home: join(base, "home"), onWarning: () => {}, createTutor: (o) => (made.push(new FakeTutor(o)), made.at(-1)!), onUsage: (owner, u) => void got.push([owner, u]) });
+	running.push(m);
+	const usage = { model: "claude-opus-5-5", input: 1, output: 2, cacheWrite: 3, cacheRead: 4 };
+	made[0]!.opts.onApiUsage!(usage);
+	expect(got).toEqual([[undefined, usage]]);
+});
+
+test("createTutorBackend and tutorBackendOptions are exported by core", async () => {
+	const api = await import("@get-ouroboros/metalearn-core");
+	expect(typeof api.createTutorBackend).toBe("function");
+	expect(typeof api.tutorBackendOptions).toBe("function");
+});
+
+// --- several users ---
+
+const seen: FakeTutor[] = [];
+async function startMulti() {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	const m = await startMetalearn({
+		home: join(base, "home"),
+		onWarning: () => {},
+		createTutor: (o) => (seen.push(new FakeTutor(o)), seen.at(-1)!),
+		// the host's own sign-in: here a header names the user
+		authenticate: (req) => req.headers.get("x-user") ?? undefined,
+	});
+	running.push(m);
+	return { m, base };
+}
+
+/** A page's websocket as the user `user`: every message it gets, and a wait for one. */
+async function connect(m: Metalearn, user: string, session?: string) {
+	const ws = new WebSocket(`ws://127.0.0.1:${m.port}/ws${session ? `?session=${session}` : ""}`, { headers: { "x-user": user, origin: `http://127.0.0.1:${m.port}` } } as never);
+	const got: any[] = [];
+	ws.onmessage = (e) => void got.push(JSON.parse(String(e.data)));
+	await new Promise<void>((res, rej) => {
+		ws.onopen = () => res();
+		ws.onerror = () => rej(new Error("websocket failed"));
+	});
+	const waitFor = async (pred: (m: any) => boolean) => {
+		for (let i = 0; i < 200; i++) {
+			const found = got.find(pred);
+			if (found) return found;
+			await Bun.sleep(10);
+		}
+		throw new Error(`no message: ${JSON.stringify(got.map((g) => g.type))}`);
+	};
+	return { ws, got, waitFor, close: () => ws.close() };
+}
+
+test("with authenticate nothing is open at start, and each user gets their own lobby and workspaces", async () => {
+	const { m } = await startMulti();
+	expect(m.sessions.all()).toHaveLength(0);
+	const course = m.store.createWorkspace({ name: "Bob's course", owner: "bob" });
+	const a = await connect(m, "alice");
+	const b = await connect(m, "bob");
+	try {
+		const listA = await a.waitFor((x) => x.type === "learn.workspaces");
+		const listB = await b.waitFor((x) => x.type === "learn.workspaces");
+		// alice has none: a new chat in her lobby
+		expect(listA.workspaces).toEqual([]);
+		expect(listA.root).toBe(m.store.rootOf("alice"));
+		const sa = m.sessions.all("alice");
+		expect(sa).toHaveLength(1);
+		expect(sa[0]!.session.cwd).toBe(m.store.rootOf("alice"));
+		// bob's newest workspace is opened for him
+		expect(listB.workspaces.map((w: any) => w.id)).toEqual([course.id]);
+		const sb = m.sessions.all("bob");
+		expect(sb.map((e) => e.session.cwd)).toEqual([m.store.dirOf(course.id)]);
+		await b.waitFor((x) => x.type === "learn.workspace" && x.snapshot.workspace.id === course.id);
+		// a change to bob's workspace reaches bob only
+		a.got.length = 0;
+		b.got.length = 0;
+		m.store.addNote(course.id, { title: "t", text: "x" });
+		await b.waitFor((x) => x.type === "learn.workspace");
+		expect(a.got.filter((x) => x.type.startsWith("learn."))).toEqual([]);
+		// host helpers: open for a principal, refuse another's workspace, publish to one user
+		expect(m.open(course.id, "bob").sessionId).toBe(sb[0]!.id);
+		expect(() => m.open(course.id, "alice")).toThrow("There is no workspace");
+		m.publish({ type: "hello" }, "alice");
+		await a.waitFor((x) => x.type === "hello");
+		expect(b.got.some((x) => x.type === "hello")).toBe(false);
+	} finally {
+		a.close();
+		b.close();
+	}
+	// unauthenticated requests are refused
+	const denied = await fetch(`http://127.0.0.1:${m.port}/ws`, { headers: { origin: `http://127.0.0.1:${m.port}` } });
+	expect(denied.status).toBe(401);
+});
+
+test("settings and feedback are kept per user under userDir (default <home>/users/<encoded id>)", async () => {
+	const { m, base } = await startMulti();
+	const a = await connect(m, "alice");
+	const odd = await connect(m, "bob@example.com");
+	try {
+		await a.waitFor((x) => x.type === "settings");
+		a.ws.send(JSON.stringify({ type: "setSettings", settings: { checkUpdates: false } }));
+		await Bun.sleep(200);
+		const alice = join(base, "home", "users", "alice");
+		const bob = join(base, "home", "users", `~${Buffer.from("bob@example.com").toString("hex")}`);
+		expect(existsSync(join(alice, "settings.json"))).toBe(true);
+		expect(existsSync(join(bob, "settings.json"))).toBe(false);
+		// an id that is not a plain folder name gets its hex-encoded folder
+		await odd.waitFor((x) => x.type === "settings");
+		odd.ws.send(JSON.stringify({ type: "setSettings", settings: { checkUpdates: false } }));
+		await Bun.sleep(200);
+		expect(existsSync(join(bob, "settings.json"))).toBe(true);
+		expect(existsSync(join(base, "home", "settings.json"))).toBe(false);
+		// the tutor's feedback of a user's session goes to that user's file, and the page's store lists it back
+		await seen.find((t) => t.opts.sessionId === m.sessions.all("alice")[0]!.id)!.opts.onFeedback!({ title: "t", details: "d", category: "bug" } as never);
+		await a.waitFor((x) => x.type === "feedback" && x.entries.length === 1);
+		expect(existsSync(join(alice, "feedback.jsonl"))).toBe(true);
+		expect(existsSync(join(base, "home", "feedback.jsonl"))).toBe(false);
+	} finally {
+		a.close();
+		odd.close();
+	}
+});
+
+test("userDir chooses where a user's files go", async () => {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	const m = await startMetalearn({ home: join(base, "home"), onWarning: () => {}, createTutor: (o) => new FakeTutor(o), authenticate: (req) => req.headers.get("x-user") ?? undefined, userDir: (p) => join(base, "elsewhere", p) });
+	running.push(m);
+	const a = await connect(m, "alice");
+	try {
+		await a.waitFor((x) => x.type === "settings");
+		a.ws.send(JSON.stringify({ type: "setSettings", settings: { checkUpdates: false } }));
+		await Bun.sleep(200);
+		expect(existsSync(join(base, "elsewhere", "alice", "settings.json"))).toBe(true);
+		expect(existsSync(join(base, "home", "users"))).toBe(false);
+	} finally {
+		a.close();
+	}
+});
+
+// --- options for a host with many users ---
+
+const addWs = (d: any) => ({ ...d, "connect-src": [...(d["connect-src"] ?? ["'self'"]), "wss://gateway.example"] });
+
+test("contentSecurityPolicy and pageHeaders: the host's functions run after the VM's, or alone without it", async () => {
+	const seenCsp: string[] = [];
+	const withVm = await start({
+		contentSecurityPolicy: (d) => (seenCsp.push(String(d["worker-src"])), addWs(d)),
+		pageHeaders: (x) => ({ ...x, "x-host": x["Cross-Origin-Opener-Policy"] ?? "none" }),
+	});
+	const c = await csp(withVm.m);
+	expect(c).toContain("wss://gateway.example");
+	expect(c).toContain("'wasm-unsafe-eval'");
+	expect(seenCsp[0]).toContain("blob:");
+	const h = await headers(withVm.m);
+	expect(h.get("x-host")).toBe("same-origin");
+	expect(h.get("cross-origin-embedder-policy")).toBe("credentialless");
+	const noVm = await start({ vm: false, contentSecurityPolicy: addWs, pageHeaders: (x) => ({ ...x, "x-host": "yes" }) });
+	expect(await csp(noVm.m)).toContain("wss://gateway.example");
+	expect(await csp(noVm.m)).not.toContain("'wasm-unsafe-eval'");
+	const nh = await headers(noVm.m);
+	expect(nh.get("x-host")).toBe("yes");
+	expect(nh.get("cross-origin-opener-policy")).toBeNull();
+});
+
+test("terminal: a function is asked per query; host off leaves only VM exercises, both off none", async () => {
+	const made: FakeTutor[] = [];
+	let on = true;
+	const asked: (string | undefined)[] = [];
+	const { m } = await start({ terminal: (o) => (asked.push(o), on), createTutor: (o) => (made.push(new FakeTutor(o)), made.at(-1)!) });
+	expect(m.sessions.all()).toHaveLength(1);
+	const o = made[0]!.opts;
+	expect(o.hostTerminal!()).toBe(true);
+	on = false;
+	expect(o.hostTerminal!()).toBe(false);
+	expect(asked).toEqual([undefined, undefined]);
+	const n = made.length;
+	await start({ createTutor: (x) => (made.push(new FakeTutor(x)), made.at(-1)!) });
+	expect(made[n]!.opts.hostTerminal).toBeUndefined();
+	// code "off": a function is never asked
+	const asked2: unknown[] = [];
+	const k = made.length;
+	await start({ code: "off", terminal: (x) => (asked2.push(x), true), createTutor: (x) => (made.push(new FakeTutor(x)), made.at(-1)!) });
+	expect(made[k]!.opts.code).toBe("off");
+	expect(made[k]!.opts.hostTerminal?.() ?? false).toBe(false);
+	expect(asked2).toEqual([]);
+	// terminal: false turns host terminal exercises off for the tutor too
+	const f = made.length;
+	await start({ terminal: false, createTutor: (x) => (made.push(new FakeTutor(x)), made.at(-1)!) });
+	expect(made[f]!.opts.hostTerminal!()).toBe(false);
+});
+
+test("permissionPrompts, userSettings and canAuthor reach the tutor's backend options", async () => {
+	const made: FakeTutor[] = [];
+	const { m } = await start({ permissionPrompts: false, userSettings: false, canAuthor: (o) => o === "x", createTutor: (o) => (made.push(new FakeTutor(o)), made.at(-1)!) });
+	expect(m.sessions.all()).toHaveLength(1);
+	const o = made[0]!.opts;
+	expect(o.permissionPrompts).toBe(false);
+	expect(o.userSettings).toBe(false);
+	expect(o.canAuthor!()).toBe(false);
+	const defaults = made.length;
+	await start({ createTutor: (x) => (made.push(new FakeTutor(x)), made.at(-1)!) });
+	expect(made[defaults]!.opts.permissionPrompts).toBeUndefined();
+});
+
+test("permissionPrompts: false rejects yolo", async () => {
+	await expect(start({ permissionPrompts: false, yolo: true })).rejects.toThrow(/permissionPrompts/);
+	await start({ permissionPrompts: true, yolo: true });
+});
+
+test("with tutor fixed for a user, the server refuses their model and effort changes and follows a change of the fix", async () => {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	let memberFix: { model?: string; effort?: "low" } | undefined = { model: "claude:fixed", effort: "low" };
+	const m = await startMetalearn({
+		home: join(base, "home"),
+		onWarning: () => {},
+		createTutor: (o) => new FakeTutor(o),
+		authenticate: (req) => req.headers.get("x-user") ?? undefined,
+		tutor: (owner) => (owner === "member" ? memberFix : undefined),
+	});
+	running.push(m);
+	const member = await connect(m, "member");
+	const admin = await connect(m, "admin");
+	try {
+		await member.waitFor((x) => x.type === "learn.workspaces");
+		await admin.waitFor((x) => x.type === "learn.workspaces");
+		const tutorOf = (user: string) => m.sessions.all(user)[0]!.session.snapshot().roles.tutor!;
+		member.ws.send(JSON.stringify({ type: "setModel", role: "tutor", spec: "claude:other", id: "m1" }));
+		member.ws.send(JSON.stringify({ type: "setEffort", role: "tutor", effort: "high", id: "e1" }));
+		expect((await member.waitFor((x) => x.type === "rejected" && x.id === "m1")).message).toMatch(/set by your administrator/);
+		expect((await member.waitFor((x) => x.type === "rejected" && x.id === "e1")).message).toMatch(/set by your administrator/);
+		member.ws.send(JSON.stringify({ type: "chat", role: "tutor", text: "hi", spec: "claude:other", effort: "high", id: "c1" }));
+		// a chat that carries another model or effort is refused, one that carries what is fixed (or nothing) goes through
+		expect((await member.waitFor((x) => x.type === "rejected" && x.id === "c1")).message).toMatch(/set by your administrator/);
+		member.ws.send(JSON.stringify({ type: "chat", role: "tutor", text: "hi", spec: "claude:fixed", effort: "low", id: "c2" }));
+		await member.waitFor((x) => x.type === "event" || x.type === "events" || x.type === "state");
+		await Bun.sleep(100);
+		expect(member.got.some((x) => x.type === "rejected" && x.id === "c2")).toBe(false);
+		expect(tutorOf("member")).toMatchObject({ spec: "claude:fixed", effort: "low" });
+		// a user with nothing fixed can still change them
+		admin.ws.send(JSON.stringify({ type: "setEffort", role: "tutor", effort: "high", id: "e2" }));
+		for (let i = 0; i < 100 && tutorOf("admin").effort !== "high"; i++) await Bun.sleep(10);
+		expect(tutorOf("admin").effort).toBe("high");
+		expect(admin.got.some((x) => x.type === "rejected")).toBe(false);
+		// the host lifts the member's fix while their session lives: their next message sees it lifted
+		memberFix = undefined;
+		member.ws.send(JSON.stringify({ type: "setEffort", role: "tutor", effort: "high", id: "e3" }));
+		for (let i = 0; i < 100 && tutorOf("member").effort !== "high"; i++) await Bun.sleep(10);
+		expect(tutorOf("member").effort).toBe("high");
+		expect(tutorOf("member").fixed).toBeUndefined();
+		expect(member.got.some((x) => x.type === "rejected" && x.id === "e3")).toBe(false);
+		// fixed again while the session lives: a page that connects now (a reload) gets the new fix in a state message
+		memberFix = { effort: "low" };
+		const sid = m.sessions.all("member")[0]!.id;
+		const again = await connect(m, "member", sid);
+		try {
+			const st = await again.waitFor((x) => x.type === "state" && x.state.roles.tutor?.fixed?.effort === true);
+			expect(st.state.roles.tutor.fixed).toMatchObject({ effort: true });
+		} finally {
+			again.close();
+		}
+	} finally {
+		member.close();
+		admin.close();
+	}
+});
+
+test("hosted: the server refuses host-wide messages and sends no settings; authorizeMessage runs after the tutor's fix", async () => {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	let memberFix: { effort?: "low" } | undefined = { effort: "low" };
+	const seenByHost: { type: string; principal?: string }[] = [];
+	const m = await startMetalearn({
+		home: join(base, "home"),
+		onWarning: () => {},
+		createTutor: (o) => new FakeTutor(o),
+		authenticate: (req) => req.headers.get("x-user") ?? undefined,
+		tutor: (owner) => (owner === "member" ? memberFix : undefined),
+		hosted: true,
+		authorizeMessage: (msg, ctx) => {
+			seenByHost.push({ type: msg.type, principal: ctx.principal });
+			if (msg.type === "rename") return false;
+			if (msg.type === "setEffort" && msg.effort === "max") return { ...msg, effort: "medium" };
+			return undefined;
+		},
+	});
+	running.push(m);
+	const member = await connect(m, "member");
+	try {
+		await member.waitFor((x) => x.type === "learn.workspaces");
+		for (const [type, id, extra] of [
+			["setSettings", "s1", { settings: { checkUpdates: false } }],
+			["listDirs", "d1", {}],
+			["restart", "r1", {}],
+			["setYolo", "y1", { yolo: true }],
+			["newSession", "n1", { cwd: "/" }],
+		] as const) {
+			member.ws.send(JSON.stringify({ type, id, ...extra }));
+			expect((await member.waitFor((x) => x.type === "rejected" && x.id === id)).message).toMatch(/not available on this server/);
+		}
+		expect(member.got.some((x) => x.type === "settings")).toBe(false);
+		expect(existsSync(join(base, "home", "users", "member", "settings.json"))).toBe(false);
+		// the host's policy sees every message with its principal, host-wide ones included
+		expect(seenByHost.map((s) => s.type)).toEqual(expect.arrayContaining(["setSettings", "listDirs", "restart"]));
+		expect(seenByHost.every((s) => s.principal === "member")).toBe(true);
+		// its refusal is the server's
+		member.ws.send(JSON.stringify({ type: "rename", title: "x", id: "x1" }));
+		expect((await member.waitFor((x) => x.type === "rejected" && x.id === "x1")).message).toBe("Not allowed.");
+		// metalearn's part still runs first: the fix is re-read before the host's verdict, and the Session refuses
+		const tutorOf = () => m.sessions.all("member")[0]!.session.snapshot().roles.tutor!;
+		member.ws.send(JSON.stringify({ type: "setEffort", role: "tutor", effort: "high", id: "e1" }));
+		expect((await member.waitFor((x) => x.type === "rejected" && x.id === "e1")).message).toMatch(/set by your administrator/);
+		memberFix = undefined;
+		// the host's rewrite goes through, with the fix lifted by metalearn's part of the same message
+		member.ws.send(JSON.stringify({ type: "setEffort", role: "tutor", effort: "max", id: "e2" }));
+		for (let i = 0; i < 100 && tutorOf().effort !== "medium"; i++) await Bun.sleep(10);
+		expect(tutorOf().effort).toBe("medium");
+		expect(member.got.some((x) => x.type === "rejected" && x.id === "e2")).toBe(false);
+	} finally {
+		member.close();
+	}
+});

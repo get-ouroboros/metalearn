@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Entry point: parse flags, open the learning store, create the first session and serve the page (web/dist) on
+// Entry point: parse flags, open the learning store, create the first session and serve the page (packages/web/dist) on
 // 127.0.0.1, printed under upstream's random <name>.localhost host.
 
 import { mkdirSync } from "node:fs";
@@ -28,15 +28,12 @@ import { compiled } from "@get-ouroboros/ouroboros-core/compiled";
 import pkg from "../package.json" with { type: "json" };
 import { banner, fitSize, formatHelp, formatRemote, formatRunning, printError, printStatus, printWarning } from "./banner.ts";
 import { type CliCommand, type CliConfig, CliError, HELP, parseCli, relaunchArgs } from "./cli.ts";
-import { APP_NAME } from "./defaults.ts";
-import { LearnStore } from "./db.ts";
-import { learnPage } from "./page.ts";
-import { vmPageCsp, vmPageHeaders } from "./vm-host.ts";
-import { createTerminalRunner } from "./terminal.ts";
-import { createSessionManager, openWorkspace, resumeSession, SessionStores, type SessionDeps } from "./session.ts";
+import { APP_NAME, createSessionManager, createTerminalRunner, LearnStore, openWorkspace, resumeSession, SessionStores, type SessionDeps } from "@get-ouroboros/metalearn-core";
+import { learnPage } from "@get-ouroboros/metalearn-server";
+import { vmPageCsp, vmPageHeaders } from "@get-ouroboros/metalearn-vm/server";
 
 /** The built page (`bun run build`). Without it the server answers that the web UI is not built. */
-const webDir = join(import.meta.dir, "..", "web", "dist");
+const webDir = join(import.meta.dir, "..", "packages", "web", "dist");
 
 function fail(msg: string): never {
 	printError(msg);

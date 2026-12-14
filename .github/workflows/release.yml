@@ -113,7 +113,7 @@ jobs:
             metalearn-*.tar.gz
             metalearn-*.tar.gz.sha256
 
-  # The npm package (@get-ouroboros/metalearn) on GitHub Packages, at the tag's version. Job-level permissions replace
+  # The npm packages (@get-ouroboros/metalearn-*) on GitHub Packages, at the tag's version. Job-level permissions replace
   # the workflow's, so contents is listed too.
   publish-package:
     needs: build
@@ -141,6 +141,6 @@ jobs:
         run: echo '//npm.pkg.github.com/:_authToken=${NPM_CONFIG_TOKEN}' > ~/.npmrc
 
       - name: Publish
-        run: bun run publish:package
+        run: bun run publish:packages
         env:
           NPM_CONFIG_TOKEN: ${{ secrets.GITHUB_TOKEN }}
