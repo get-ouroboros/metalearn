@@ -17,6 +17,7 @@
     "vm:dev": "bun --bun vite --config packages/vm/dev/vite.config.ts",
     "prestart": "bun run build",
     "start": "bun src/index.ts",
+    "install-dev": "bun scripts/install-dev.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit && tsc --noEmit -p packages/web && tsc --noEmit -p packages/vm",
     "lint": "oxlint",
