@@ -206,6 +206,17 @@ export function matchWidget(widgets: readonly Widget[], toolUseId: string, outpu
 	return widgets.find((w) => w.id === id);
 }
 
+/**
+ * The widget shown as the pane's foot: the chat's (`sessionId`) latest widget that is not superseded, when no tool call
+ * showed it (a dev demo) and no card of a tool call shows it already (`shown`: the ids of the widgets those cards
+ * match). A later widget of the chat (the tutor's next one) ends it, so a done demo does not stay below the chat.
+ */
+export function footWidget(widgets: readonly Widget[], sessionId: string | undefined, shown: ReadonlySet<number>): Widget | undefined {
+	if (!sessionId) return undefined;
+	const last = widgets.findLast((w) => w.sessionId === sessionId && w.status !== "superseded");
+	return last && !last.toolUseId && !shown.has(last.id) ? last : undefined;
+}
+
 /** "Independent (4/5)". */
 export const targetLabel = (target: TargetLevel) => (target === 5 ? "Full mastery (5/5)" : "Independent (4/5)");
 

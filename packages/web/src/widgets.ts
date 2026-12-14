@@ -9,6 +9,9 @@
 // re-syncs the cards kept in `entries`; a card whose call is gone (the pane was cleared or rewound, another session
 // was opened) drops out of `entries` on the next sync.
 //
+// A widget no tool call showed (the dev `/demo` command makes one) has no card in the transcript: the latest such
+// widget of the viewed chat is shown as the tutor pane's foot (setPaneFoot, `updateFoot`), as an Entry like the others.
+//
 // The closed-book test hides the transcript before its card with upstream's setPaneCutoff (see `applyClosedBook`).
 //
 // Everything the model wrote (prompts, choices, feedback) is markdown rendered by upstream's renderRich, which builds
@@ -17,8 +20,9 @@
 import { confirmDialog, el, flash, icon, renderRich, spinner, ui } from "@get-ouroboros/ouroboros-web/ui";
 import type { Role } from "@get-ouroboros/ouroboros-protocol";
 import { onConnection, storageKey } from "@get-ouroboros/ouroboros-client";
-import { panes, setPaneCutoff, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/extend";
-import { type Answers, DONT_KNOW, isClosedBook, MAX_TERMINAL_OUTPUT, openClosedBook, SUGGESTION_FORMATS, TERMINAL_TIMEOUT_MS, terminalEnvironment, VM_SCRIPT_TIMEOUT_MS, vmNodeAddress, type ExamPurpose, type ExercisePayload, type Grade, type QuestionSpec, type TerminalEntry, type VmScriptResult, type Widget, type WidgetKind } from "@get-ouroboros/metalearn-protocol";
+import { panes, primaryPane, setPaneCutoff, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/extend";
+import { hideFoot, showFoot } from "./foot.ts";
+import { type Answers, DONT_KNOW, isClosedBook, MAX_TERMINAL_OUTPUT, openClosedBook, SUGGESTION_FORMATS, TERMINAL_TIMEOUT_MS, terminalEnvironment, widgetMarker, VM_SCRIPT_TIMEOUT_MS, vmNodeAddress, type ExamPurpose, type ExercisePayload, type Grade, type QuestionSpec, type TerminalEntry, type VmScriptResult, type Widget, type WidgetKind } from "@get-ouroboros/metalearn-protocol";
 import {
 	answerKey,
 	answerProgress,
@@ -45,6 +49,7 @@ import {
 	historyStep,
 	isSubmitChord,
 	isTerminalWidget,
+	footWidget,
 	matchWidget,
 	mergeEntries,
 	parseDraft,
@@ -92,6 +97,8 @@ interface Entry {
 	sending: boolean;
 	/** The answers were accepted; the card shows them as submitted until the snapshot says so itself. */
 	sentAnswers?: Answers;
+	/** The pane's foot card of a widget no tool call showed (a dev demo): not in the transcript, kept by `updateFoot`. */
+	foot?: boolean;
 }
 const entries = new Map<string, Entry>();
 let counter = 0;
@@ -1759,7 +1766,7 @@ function closedPlaceholder(kind: Widget["payload"]["kind"], here: boolean): HTML
  * Cleared when no test is open.
  */
 function applyClosedBook(open: Widget | undefined, snapshot: ReturnType<typeof currentSnapshot>) {
-	const hit = open ? [...entries.values()].find((e) => widgetOf(e, snapshot).widget?.id === open.id) : undefined;
+	const hit = open ? [...entries.values()].find((e) => !e.foot && widgetOf(e, snapshot).widget?.id === open.id) : undefined;
 	const roles = Object.values(panes).flatMap((pane) => (pane?.log ? [pane.role] : []));
 	const want = closedBookCutoffs(open && { kind: open.payload.kind, sessionId: open.sessionId }, hit, roles, currentSessionId());
 	for (const role of cutoffs.keys()) {
@@ -1793,15 +1800,50 @@ function widgetOf(entry: Entry, snapshot: ReturnType<typeof currentSnapshot>): {
 	return { widget, missing: !widget && !!snapshot && entry.output !== undefined };
 }
 
+const FOOT_KEY = "foot";
+/** The foot card; the foot slot is shared with the plan card (foot.ts), so each clears only its own element. */
+let footEntry: Entry | undefined;
+
+function clearFoot() {
+	if (footEntry) {
+		hideFoot(footEntry.role, footEntry.root);
+		footEntry.root.remove();
+	}
+	footEntry = undefined;
+	entries.delete(FOOT_KEY);
+}
+
+/** Keeps the pane's foot card for the viewed chat's tool-less widget (see `footWidget`), or removes it. */
+function updateFoot(snapshot: ReturnType<typeof currentSnapshot>) {
+	const pane = primaryPane();
+	const shown = new Set<number>();
+	for (const e of entries.values()) {
+		const id = e.foot ? undefined : widgetOf(e, snapshot).widget?.id;
+		if (id !== undefined) shown.add(id);
+	}
+	const w = snapshot && pane ? footWidget(snapshot.widgets, currentSessionId(), shown) : undefined;
+	if (!w || !pane) {
+		if (footEntry) clearFoot();
+		return;
+	}
+	const toolId = `demo:${w.id}`;
+	if (footEntry?.toolId === toolId && footEntry.role === pane.role) return;
+	clearFoot();
+	const root = el("section", s.card);
+	root.dataset.metalearnWidgetCard = "";
+	footEntry = { kind: w.payload.kind, role: pane.role, toolId, output: widgetMarker(w.id), root, quiet: false, focused: false, sending: false, foot: true };
+	entries.set(FOOT_KEY, footEntry);
+	showFoot(pane.role, root);
+}
+
 function scanNow() {
 	const snapshot = currentSnapshot();
 	const closed = learn.currentId && snapshot ? openClosedBook(snapshot.widgets) : undefined;
-	for (const [key, entry] of entries) {
-		// Its call is gone: the pane was cleared, rewound or switched to another session.
-		if (!entry.root.isConnected) {
-			entries.delete(key);
-			continue;
-		}
+	// A card whose call is gone (the pane was cleared, rewound or switched to another session) goes first, so it does not
+	// count as showing its widget when the foot is chosen.
+	for (const [key, entry] of entries) if (!entry.foot && !entry.root.isConnected) entries.delete(key);
+	updateFoot(snapshot);
+	for (const entry of entries.values()) {
 		const { widget, missing } = widgetOf(entry, snapshot);
 		sync(entry, "live", widget, missing);
 	}

@@ -1,5 +1,7 @@
 // The composer's `/demo` command (Tutor pane): shows an example "vm" terminal exercise (git, k3s or a two-node k3s cluster)
 // in the current workspace, to try the VM provisioning and its progress texts without waiting for the tutor to show one.
+// No tool call shows it, so there is no card in the transcript: widgets.ts shows it as the foot of the tutor pane's log
+// (the last element of the chat, below the messages) and removes it when another chat or workspace is opened.
 // Dev only: the command exists while the server's learn.config says `demos` (a source checkout, not the release binary).
 // Whether the server runs the VM is not known to the page; with --no-vm the server refuses and the error shows.
 

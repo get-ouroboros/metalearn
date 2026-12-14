@@ -26,6 +26,7 @@ import {
 	isHttpUrl,
 	isLobby,
 	levelSegments,
+	footWidget,
 	matchWidget,
 	normalizeDir,
 	parseDraft,
@@ -502,4 +503,15 @@ test("a session in a course is not in the lobby; the cap marks full courses", ()
 	const g = courseGroups({ sessions, workspaces, chats: new Map([["a", "y"], ["b", "x"]]), root: "/r", max: 1 });
 	expect(g.lobby).toEqual([]);
 	expect(g.courses.map((c) => c.atCap)).toEqual([true, true]);
+});
+
+const footW = (id: number, o: Partial<Widget> = {}) => ({ id, sessionId: "s1", status: "open", ...o }) as Widget;
+
+test("footWidget: the chat's latest non-superseded widget, when it is tool-less and no card shows it", () => {
+	const ws = [footW(1), footW(2, { sessionId: "s2" }), footW(3, { toolUseId: "t" }), footW(4, { status: "graded" }), footW(5, { status: "superseded" })];
+	expect(footWidget(ws, "s1", new Set())?.id).toBe(4);
+	expect(footWidget(ws, "s1", new Set([4]))).toBeUndefined();
+	expect(footWidget(ws, "s2", new Set())?.id).toBe(2);
+	expect(footWidget([...ws, footW(6, { toolUseId: "u" })], "s1", new Set())).toBeUndefined();
+	expect(footWidget(ws, undefined, new Set())).toBeUndefined();
 });
