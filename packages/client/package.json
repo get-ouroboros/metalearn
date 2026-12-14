@@ -27,7 +27,7 @@
   },
   "dependencies": {
     "@get-ouroboros/metalearn-protocol": "workspace:*",
-    "@get-ouroboros/ouroboros-client": "^7.5.0",
-    "@get-ouroboros/ouroboros-protocol": "^7.5.0"
+    "@get-ouroboros/ouroboros-client": "^7.6.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.6.0"
   }
 }
