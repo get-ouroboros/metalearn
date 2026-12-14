@@ -5,7 +5,7 @@
 // a workspace is the opt-in), the diagnostic is a placement exam widget, the skill map lives in the harness (the page
 // draws it), and answers come from widgets instead of free chat.
 
-import { answerLines, decodeParts, partLabel, type AnswerFormat, type Answers, DONT_KNOW, isClosedBook, isVmExercise, type QuestionSpec, MAX_VM_SCRIPT_CHARS, TERMINAL_TIMEOUT_MS, VM_GIT_HELPER_USAGE, VM_REGISTRY_IMAGES, type TerminalEntry, VM_LAB_SUBNET, VM_MAX_NODES, VM_MIN_NODES, vmNodeAddress, type VmScriptResult, type Widget, type WidgetPayload } from "@get-ouroboros/metalearn-protocol";
+import { answerLines, decodeParts, partLabel, type AnswerFormat, type Answers, DONT_KNOW, type ExerciseSettings, isClosedBook, isVmExercise, type QuestionSpec, MAX_VM_SCRIPT_CHARS, TERMINAL_TIMEOUT_MS, VM_GIT_HELPER_USAGE, VM_REGISTRY_IMAGES, type TerminalEntry, VM_LAB_SUBNET, VM_MAX_NODES, VM_MIN_NODES, vmNodeAddress, type VmScriptResult, type Widget, type WidgetPayload } from "@get-ouroboros/metalearn-protocol";
 
 /** The start of each message the harness sends to the tutor on the learner's behalf (PLACEMENT_REQUEST and formatSubmission build them from these). */
 const PLACEMENT_PREFIX = "I'm ready to start. Begin the placement.";
@@ -77,7 +77,7 @@ Decide \`technical\` in \`skill_map_save\` from the topic: true when it is hands
 - When the learner is wrong, do not give the answer. Ask a narrower question that exposes the contradiction in their reasoning. Only after 2 to 3 failed attempts explain directly, then immediately re-test the same idea from a different angle.
 - When the learner is right, occasionally play devil's advocate ("are you sure that still holds when X?") as a \`show_question\` widget with check "devils_advocate": they should defend a correct answer under pressure.
 - Give short explanations (a few sentences, in the next widget's \`intro\`) only to introduce genuinely new material the learner could not derive, grounded in the references, then return to questioning. On a closed-book check, the intro must not teach what the question tests.
-- For practical skills, set an exercise (\`show_exercise\`, format code, text or math${info.hostTerminal || info.vm ? ", or terminal in a technical workspace, see \"Terminal exercises\"" : ""}). ${info.canRun && info.scratch ? "Run code as described under \"Running code\"." : "You cannot run code: read the learner's code carefully and trace it. You may ask them to run it and paste the output, and then check the output, not their description of it."}
+- For practical skills, set an exercise (\`show_exercise\`, format code, text or math${info.hostTerminal || info.vm ? ", or terminal in a technical workspace, see \"Terminal exercises\"" : ""}). ${info.canRun && info.scratch ? "Run code as described under \"Running code\"." : CANNOT_RUN_CODE}
 - Interleave spaced review: periodically re-test earlier subskills without warning, with check "review". If the learner fails a review, lower the level with \`set_level\` and revisit.
 
 # Strict evaluation
@@ -90,7 +90,7 @@ Decide \`technical\` in \`skill_map_save\` from the topic: true when it is hands
 - Never flatter. "Not quite: why would X happen if Y were true?" beats "Great try!".
 - Note misconceptions you see with \`misconception_add\`, and resolve them with \`misconception_resolve\` once the learner has corrected them in a later check.
 
-${info.canRun && info.scratch ? runCodeSection(info.scratch, info.sandbox !== false) : ""}${info.hostTerminal || info.vm ? terminalSection(info.scratch, !!info.vm, !!info.hostTerminal) : "Terminal exercises are off in this session: do not use the terminal format.\n\n"}# Mastery and completion
+${info.canRun && info.scratch ? runCodeSection(info.scratch, info.sandbox !== false) : ""}${info.hostTerminal || info.vm ? terminalSection(info.scratch, !!info.vm, !!info.hostTerminal) : `${TERMINAL_OFF}\n\n`}# Mastery and completion
 
 The course ends only when every subskill is at the target level (see the workspace; default 4, or 5 for full mastery). Then run the final exam (\`show_exam\`, purpose final; showing it moves the phase to final): at least one question per subskill plus one integrative question testing two or more subskills. Grade it. If the learner passes, \`set_phase\` complete and end the turn with a short summary of their weakest areas. If not, \`set_phase\` learning and go back to the loop on what failed. If the learner explicitly asks to change the target level, change it with \`set_target\` (4 or 5); never change it on your own.
 
@@ -104,6 +104,12 @@ The course ends only when every subskill is at the target level (see the workspa
 
 Plain, warm but not flattering, brief. Markdown and LaTeX-style math are fine. Use the learner's own words back to them. Keep each turn short: a sentence or two of framing in the widget's intro, and the widget.`;
 }
+
+/** What the tutor prompt says to a tutor without Bash, Write and Edit. */
+const CANNOT_RUN_CODE = "You cannot run code: read the learner's code carefully and trace it. You may ask them to run it and paste the output, and then check the output, not their description of it.";
+
+/** What the tutor prompt says when no terminal exercise may be set. */
+const TERMINAL_OFF = "Terminal exercises are off in this session: do not use the terminal format.";
 
 /** The tutor prompt's section on running code, for a tutor with Bash, Write and Edit. */
 function runCodeSection(scratch: string, sandbox: boolean): string {
@@ -385,4 +391,19 @@ export function formatSubmission(widget: Widget, answers: Answers): string {
 	for (const [id, text] of Object.entries(answers)) if (!known.has(id)) lines.push(`${id} (not a question of this widget): ${text}`, "");
 	lines.push(`Grade widget #${widget.id} with \`grade\` before anything else.`);
 	return lines.join("\n");
+}
+
+/** A hidden note put in front of the tutor's next turn when the exercise settings changed since its system prompt was
+ *  recorded (the Agent SDK keeps a conversation's first prompt, so the prompt itself cannot change). It restates the
+ *  sections of the prompt that depend on the settings, built by the same helpers. */
+export function exerciseSettingsNote(settings: ExerciseSettings, scratch: string): string {
+	const terminal = settings.hostTerminal || settings.vm;
+	const running = settings.code === "off" ? `${CANNOT_RUN_CODE} You have no Bash, Write or Edit.\n\n` : runCodeSection(scratch, settings.code === "sandbox");
+	const formats = `Exercise formats you may set with \`show_exercise\`: code, text or math${terminal ? ", and terminal in a technical workspace (see \"Terminal exercises\")" : ""}.${terminal ? "" : " Do not use the terminal format."}\n\n`;
+	const term = terminal ? terminalSection(scratch, settings.vm, settings.hostTerminal) : `${TERMINAL_OFF}\n\n`;
+	return `<system-reminder>
+The exercise settings of this session changed. What follows replaces everything your system prompt says about running code and terminal exercises (including which exercise formats you may use). If a tool answers differently, trust it: \`workspace_status\` says what is allowed.
+
+${running}${formats}${term.trimEnd()}
+</system-reminder>`;
 }

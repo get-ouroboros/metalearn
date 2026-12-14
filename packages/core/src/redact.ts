@@ -94,7 +94,7 @@ export function redactEvent(e: AgentEvent): AgentEvent | undefined {
 
 /** The backend with some members replaced. Other members pass through, functions bound to the backend, and
  *  `instanceof` still holds. */
-function withMembers<B extends Backend>(backend: B, over: Partial<Record<keyof Backend, unknown>>): B {
+export function withMembers<B extends Backend>(backend: B, over: Partial<Record<keyof Backend, unknown>>): B {
 	return new Proxy(backend, {
 		get(target, prop) {
 			if (typeof prop === "string" && Object.hasOwn(over, prop)) return over[prop as keyof Backend];

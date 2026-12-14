@@ -113,7 +113,9 @@ export interface MetalearnOptions {
 	/** Whether host terminal exercises are on: the tutor's `environment: "host"` exercises, the learner's unsandboxed bash
 	 *  in its scratch folder (`learn.run`). A function is asked with the owner at every query and every `learn.run`, so a
 	 *  change applies from the next one; the tutor's prompt, `workspace_status`, `skill_map_save` and `show_exercise`
-	 *  follow it, so while it is off the tutor sets only VM exercises (see `vm`), or none. Default: true. Always off with
+	 *  follow it, so while it is off the tutor sets only VM exercises (see `vm`), or none. A chat that already started
+	 *  keeps the system prompt it was recorded with, so its tutor is told of a change in a hidden note in front of its
+	 *  next turn. Default: true. Always off with
 	 *  `code: "off"`, because the tutor prepares and inspects the scratch folder with its own tools (a function is not
 	 *  asked). */
 	terminal?: boolean | ((owner: string | undefined) => boolean);

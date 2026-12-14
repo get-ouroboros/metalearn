@@ -20,6 +20,7 @@ import {
 } from "@get-ouroboros/ouroboros-core";
 import type { Backend, Effort, FixedRole } from "@get-ouroboros/ouroboros-protocol";
 import { TUTOR } from "./defaults.ts";
+import { noteExerciseSettings } from "./exercise-note.ts";
 import { redactHistory, redacting } from "./redact.ts";
 import { type CodeMode, createTutorBackend, forcedModelId, scratchDir, type TutorBackendOptions } from "./tutor-backend.ts";
 import { type LearnStoreApi, openClosedBook } from "@get-ouroboros/metalearn-protocol";
@@ -44,7 +45,8 @@ export interface SessionDeps {
 	userSettings?: boolean;
 	/** Whether `owner` (undefined in single-user use) may author courses, asked at each query; default: everyone may. */
 	canAuthor?: (owner: string | undefined) => boolean;
-	/** Whether host terminal exercises are on for the owner, asked at each query (default: yes). */
+	/** Whether host terminal exercises are on for the owner, asked at each query (default: yes). A chat that is already
+	 *  running keeps the system prompt it started with, so its tutor learns of a change through a note in front of its next turn. */
 	hostTerminal?: (owner: string | undefined) => boolean;
 	/** Whether the tutor runs code (default "sandbox"). */
 	code?: CodeMode;
@@ -197,7 +199,9 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 		if (side) return redacting(make({ ...common, side: true }));
 		const resumed = first ? resume : undefined;
 		first = false;
-		return redacting(make({
+		// A workspace's tutor learns of a change in the exercise settings through a note before its next turn.
+		const noter = workspaceId ? noteExerciseSettings({ store: deps.store, workspaceId, code: deps.code, vm: deps.vm, hostTerminal: host.hostTerminal }, resumed?.sessionId, deps.onNotice) : undefined;
+		const backend = make({
 			...common,
 			code: deps.code,
 			vm: deps.vm,
@@ -205,13 +209,15 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 			resumeCostUsd: resumed?.costUsd,
 			onSessionCost: (usd) => save(deps, () => store.setSessionCost(TUTOR, usd)),
 			onSessionId: (sid) => {
+				noter?.onSessionId(sid);
 				save(deps, () => store.setSessionId(TUTOR, sid));
 				// A workspace session that has a conversation is the one to reopen.
 				if (sid) save(deps, () => ((w) => w && deps.store.setLastSession(w.id, id))(deps.store.workspaceByDir(cwd)));
 			},
 			...(onFeedback && { onFeedback }),
 			...(listFeedback && { listFeedback }),
-		}));
+		});
+		return redacting(noter ? noter.wrap(backend) : backend);
 	};
 }
 

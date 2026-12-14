@@ -10,7 +10,7 @@ import { TASK_WAIT_MS } from "./defaults.ts";
 import { FEEDBACK_NOTE, lobbyLearnerPrompt, lobbySidePrompt, plannerPrompt, SIDE_APPEND, tutorPrompt } from "./prompts.ts";
 import { askInWidgets } from "./question-guard.ts";
 import { createLearnServer, createPlanServer, LEARN_SERVER, learnTool, PLAN_SERVER, PLAN_TOOLS, planTool, SIDE_TOOLS, TUTOR_TOOLS } from "./tools.ts";
-import { type LearnStoreApi, SCRATCH_DIR } from "@get-ouroboros/metalearn-protocol";
+import { type CodeMode, type ExerciseSettings, type LearnStoreApi, SCRATCH_DIR } from "@get-ouroboros/metalearn-protocol";
 
 /** The tutor's built-in tools: read the references, fetch the links. No subagents, no questions; a shell and edits only
  *  through RUN_BUILTIN_TOOLS. */
@@ -87,7 +87,7 @@ export interface TutorBackendConfig {
 /** What the agent is told when a tool call is denied because permission prompts are off. */
 export const NO_PERMISSION_PROMPTS = "Tool calls that need approval are not allowed here.";
 
-export type CodeMode = "sandbox" | "open" | "off";
+export type { CodeMode };
 
 /** The exercise settings, each with its own meaning:
  *  - `code`: only the tutor's own code running (Bash and friends, the scratch-folder Write/Edit hooks, the sandbox) and
@@ -100,6 +100,14 @@ export type CodeMode = "sandbox" | "open" | "off";
 export function resolveExerciseKnobs<T extends boolean | ((...args: any[]) => boolean)>(o: { code?: CodeMode; vm?: boolean; terminal?: T }): { code: CodeMode; vm: boolean; hostTerminal: T | boolean } {
 	const code = o.code ?? "sandbox";
 	return { code, vm: !!o.vm, hostTerminal: code === "off" ? false : (o.terminal ?? true) };
+}
+
+/** The exercise settings a query of this backend gets now (what tutorOptions builds the prompt from); asks the
+ *  `hostTerminal` function. A side chat has no code, vm or terminal. */
+export function currentExerciseSettings(o: Pick<TutorBackendConfig, "code" | "vm" | "hostTerminal">, side = false): ExerciseSettings {
+	const knobs = resolveExerciseKnobs({ code: side ? "off" : o.code, vm: side ? false : o.vm, terminal: o.hostTerminal });
+	const hostTerminal = knobs.hostTerminal === true || (typeof knobs.hostTerminal === "function" && knobs.hostTerminal());
+	return knobs.code === "off" ? { code: "off", vm: knobs.vm, hostTerminal: false } : { code: knobs.code, vm: knobs.vm, hostTerminal };
 }
 
 /** The bare model id of a forced model: `claude:<id>` or `<id>`; undefined for another kind or an empty one. */
@@ -187,7 +195,8 @@ export function linkHosts(store: LearnStoreApi, workspaceId: string): string[] {
 	return [...hosts];
 }
 
-const realDir = (dir: string) => {
+/** `dir`'s realpath, or `dir` itself when it can't be resolved. */
+export const realDir = (dir: string) => {
 	try {
 		return realpathSync(dir);
 	} catch {
@@ -356,8 +365,7 @@ export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean):
 	// The backend's cwd is the scratch folder (the sandbox makes the cwd writable); the workspace folder is `dir`.
 	const dir = realDir(o.store.dirOf(workspace.id));
 	// Side chats get no code and no exercise tools (SIDE_TOOLS has no show_exercise), so no vm either.
-	const knobs = resolveExerciseKnobs({ code: side ? "off" : o.code, vm: side ? false : o.vm, terminal: o.hostTerminal });
-	const { code, vm } = knobs;
+	const { code, vm, hostTerminal } = currentExerciseSettings(o, side);
 	const scratch = scratchDir(dir);
 	if (code !== "off") {
 		mkdirSync(scratch, { recursive: true });
@@ -374,7 +382,6 @@ export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean):
 	}
 	const tools = side ? SIDE_TOOLS : TUTOR_TOOLS;
 	// One server per query: an MCP server instance serves a single connection at a time.
-	const hostTerminal = knobs.hostTerminal === true || (typeof knobs.hostTerminal === "function" && knobs.hostTerminal());
 	options.mcpServers = { ...up.mcpServers, [LEARN_SERVER]: createLearnServer(o.store, workspace.id, { sessionId: o.sessionId, tools, hostTerminal, vm }) };
 	options.tools = side ? [...SIDE_BUILTIN_TOOLS] : [...TUTOR_BUILTIN_TOOLS, ...(code === "off" ? [] : RUN_BUILTIN_TOOLS)];
 	// SDK servers' tools need an allow rule (their own permission policy is ignored) or they would prompt. As flag
