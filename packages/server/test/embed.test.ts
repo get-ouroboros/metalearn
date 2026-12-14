@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startMetalearn, type Metalearn } from "../src/embed.ts";
-import { FakeTutor } from "../../core/test/fake-tutor.ts";
+import { FakeTutor } from "@get-ouroboros/metalearn-server/testing";
 
 const dirs: string[] = [];
 const running: Metalearn[] = [];

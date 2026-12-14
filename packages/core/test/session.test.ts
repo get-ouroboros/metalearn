@@ -7,7 +7,7 @@ import { LearnStore } from "../src/db.ts";
 import { TUTOR } from "../src/defaults.ts";
 import type { FixedRole } from "@get-ouroboros/ouroboros-protocol";
 import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, pauseSideChatsOnClosedBook, SIDE_REFUSED, syncTutorFixed } from "../src/session.ts";
-import { FakeTutor } from "./fake-tutor.ts";
+import { FakeTutor } from "../src/testing.ts";
 
 const dirs: string[] = [];
 const closers: (() => Promise<void> | void)[] = [];

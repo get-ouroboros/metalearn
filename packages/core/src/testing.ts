@@ -1,8 +1,9 @@
+// Test double for embedders and tests (@get-ouroboros/metalearn-core/testing; not in the main entry).
 // A stand-in for the tutor's backend: answers every prompt with "ok" and reports a backend session id, like the real
 // one. No CLI is started.
 import type { AgentEvent, Backend, Effort, TurnResult } from "@get-ouroboros/ouroboros-protocol";
-import { TUTOR } from "../src/defaults.ts";
-import type { TutorBackendOptions } from "../src/tutor-backend.ts";
+import { TUTOR } from "./defaults.ts";
+import type { TutorBackendOptions } from "./tutor-backend.ts";
 
 export class FakeTutor implements Backend {
 	readonly kind = "claude" as const;
