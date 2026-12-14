@@ -19,11 +19,12 @@
 // The "k3s" feature boots unkernel's SMP kernel (`cpus`), which a browser runs only on a cross-origin isolated page; if the
 // page isn't, the VM boots with one CPU and provisioning k3s fails at once, saying so.
 
-import { autoMemoryMiB, checkSupport, createKernel, type BootProgress, type WorkerKernel } from "unkernel/web";
+import { autoMemoryMiB, checkSupport, createKernel, type WorkerKernel } from "unkernel/web";
 import { MAX_TERMINAL_OUTPUT, VM_MEMORY_MIB, type VmFeature, type VmScriptResult } from "@get-ouroboros/metalearn-protocol";
 import { prepareVm, runOnNodes } from "./cluster.ts";
 import { cpuShortfall, K3S_AGENT_KERNEL_OPTIONS, K3S_KERNEL_OPTIONS, REGISTRY_HOST } from "./k3s.ts";
 import { attachLabNode, labNodes, LabSwitch } from "./net.ts";
+import { createBootProgress } from "./progress.ts";
 import { apkRouteBase, distroUrl, registryRouteBase } from "../urls.ts";
 import { type CommandResult, VM_HOME } from "./protocol.ts";
 import { spawnShell, type VmShell, type VmShellHooks } from "./shell.ts";
@@ -59,27 +60,15 @@ export interface BootOptions {
 	features?: readonly VmFeature[];
 	/** Node names of a multi-node exercise (ExercisePayload.vmNodes, 2 to 3): one VM each on the lab network. Absent or one: a single VM. */
 	nodes?: readonly string[];
-	/** Plain-language progress ("Downloading the Linux kernel…"). */
-	onProgress?: (text: string) => void;
+	/** Plain-language progress ("Downloading the Linux kernel…") and how far the whole boot is (0..1, never going back).
+	 *  The last part is left for what the caller does after the boot. */
+	onProgress?: (text: string, fraction: number) => void;
 }
 
 /** Where the guest's apk mirror requests go, and the name it asks for. */
 const APK_HOST = "dl-cdn.alpinelinux.org";
 /** The spec needs a Wisp server, and there is none: connections the routes don't answer fail at once. */
 const NO_WISP_SERVER = "wss://no-network.invalid/";
-
-function describeProgress(p: BootProgress): string | undefined {
-	switch (p.stage) {
-		case "download":
-			return p.total > 0 && !p.done ? `Downloading the Linux ${p.what === "kernel" ? "kernel" : "image"} (${Math.round((p.loaded / p.total) * 100)}%)…` : undefined;
-		case "compile":
-			return "Preparing the Linux kernel…";
-		case "start":
-			return "Starting Linux…";
-		default:
-			return undefined;
-	}
-}
 
 /** Boots the VM, or the cluster of VMs of a multi-node exercise; rejects with a plain-language Error when the browser can't run it. */
 export async function bootVm(options: BootOptions = {}): Promise<Vm> {
@@ -93,8 +82,7 @@ export async function bootVm(options: BootOptions = {}): Promise<Vm> {
 	const k3s = features.includes("k3s");
 	// The same access token the page connects with (none under `authenticate`, or in the dev page): /ext/ routes need it.
 	const pageToken = new URLSearchParams(location.search).get("token");
-	const progress = (i: number, text: string) => options.onProgress?.(multi ? `${names[i]}: ${text}` : text);
-	options.onProgress?.(multi ? `Starting ${names.join(", ")}…` : "Starting the Linux VM…");
+	const progress = createBootProgress(names, options.onProgress);
 	const lab = multi ? new LabSwitch(labNodes(names)) : undefined;
 
 	const started = await Promise.allSettled(
@@ -111,10 +99,7 @@ export async function bootVm(options: BootOptions = {}): Promise<Vm> {
 						routes: { [APK_HOST]: apkRouteBase(location.origin, pageToken), ...(k3s ? { [REGISTRY_HOST]: registryRouteBase(location.origin, pageToken) } : {}) },
 					},
 				},
-				onProgress: (p) => {
-					const text = describeProgress(p);
-					if (text) progress(i, text);
-				},
+				onProgress: (p) => progress.onKernel(i, p),
 			});
 			if (lab && !kernel.vsock) {
 				kernel.stop();
@@ -135,7 +120,7 @@ export async function bootVm(options: BootOptions = {}): Promise<Vm> {
 	try {
 		// stats() is filled in before createKernel resolves (the worker's "started" message carries it).
 		const clusterNodes = nodes.map((node) => ({ node, noK3s: k3s ? cpuShortfall(node.stats().cpus, node.stats().cpuLimit) : undefined }));
-		vm.provision = await prepareVm(clusterNodes, lab, features, (i, text) => progress(i, text));
+		vm.provision = await prepareVm(clusterNodes, lab, features, progress.onPrepare);
 	} catch (e) {
 		vm.close();
 		throw e;

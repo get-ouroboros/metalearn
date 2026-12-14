@@ -129,3 +129,39 @@ test("prepareVm: a node that can't join the lab fails the boot with its name", a
 	const nodes = [fake("control"), fake("worker", (s) => (s.includes("hostname worker") ? result(false, "no python\n", 1) : result(true, "ok\n")))];
 	await expect(prepareVm(nodes.map((node) => ({ node })), lab, [], () => {})).rejects.toThrow(/lab network could not be set up on worker: no python/);
 });
+
+/** What prepareVm reports: every fraction is within 0..1, and each node's never goes down. */
+function recordProgress(): { calls: { node: number; text: string; fraction: number }[]; report: (node: number, text: string, fraction: number) => void; check: () => void } {
+	const calls: { node: number; text: string; fraction: number }[] = [];
+	return {
+		calls,
+		report: (node, text, fraction) => void calls.push({ node, text, fraction }),
+		check: () => {
+			const last = new Map<number, number>();
+			for (const c of calls) {
+				expect(c.fraction).toBeGreaterThanOrEqual(0);
+				expect(c.fraction).toBeLessThanOrEqual(1);
+				expect(c.fraction).toBeGreaterThanOrEqual(last.get(c.node) ?? 0);
+				last.set(c.node, c.fraction);
+			}
+		},
+	};
+}
+
+test("prepareVm progress: a single node with several features", async () => {
+	const p = recordProgress();
+	await prepareVm([{ node: fake("") }], undefined, ["git", "k3s"], p.report);
+	p.check();
+	expect(p.calls.map((c) => c.fraction)).toEqual([0, 0.2, expect.closeTo(0.6, 10)]);
+	expect(p.calls.map((c) => c.text)).toEqual(["Preparing the Linux VM…", "Installing git…", "Installing Kubernetes (k3s)… this takes a few minutes"]);
+});
+
+test("prepareVm progress: several nodes with k3s, including the wait for every node", async () => {
+	const lab = new LabSwitch(labNodes(["control", "worker"]));
+	const nodes = ["control", "worker"].map((name) => fake(name, (script) => result(true, script.startsWith("cat /etc/rancher/k3s/k3s.yaml") ? "server: https://127.0.0.1:6443\n" : `${name} ok\n`)));
+	const p = recordProgress();
+	await prepareVm(nodes.map((node) => ({ node })), lab, ["k3s"], p.report);
+	p.check();
+	for (const node of [0, 1]) expect(p.calls.some((c) => c.node === node)).toBe(true);
+	expect(p.calls.at(-1)).toEqual({ node: 0, text: "Waiting for every node to be Ready…", fraction: 0.95 });
+});

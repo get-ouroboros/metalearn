@@ -62,21 +62,28 @@ export async function runOnNodes(nodes: readonly ClusterNode[], names: readonly 
 	return combineNodeResults(await Promise.all(nodes.map(async (node) => ({ name: node.name, result: await node.runScript(nodeEnvScript(node.name, names) + script, timeoutMs) }))));
 }
 
+/** Where in the preparation (0..1) its steps are. The features share the range from `FEATURES_FROM` to 1; k3s waiting for
+ *  every node comes near its end. */
+const PREPARE_AT = 0;
+const JOIN_AT = 0.15;
+const FEATURES_FROM = 0.2;
+const NODES_READY_AT = 0.95;
+
 /** Installs the exercise's features as root, in order, stopping at the first failure. The output goes to the tutor with
  *  the setup result; a failure names the feature at the start of the output. `k3sScript` is what the "k3s" feature runs on
  *  this node; `noK3s` says why this VM can't run it (checked before any download). */
-async function provisionFeatures(node: ClusterNode, features: readonly VmFeature[], k3sScript: string, onProgress?: (text: string) => void, noK3s?: string): Promise<VmScriptResult> {
+async function provisionFeatures(node: ClusterNode, features: readonly VmFeature[], k3sScript: string, onProgress?: (text: string, fraction: number) => void, noK3s?: string): Promise<VmScriptResult> {
 	const started = performance.now();
 	const deadline = started + VM_PROVISION_TIMEOUT_MS;
 	let output = "";
 	const finish = (ok: boolean, exitCode: number | null): VmScriptResult => ({ ok, output: output.slice(0, MAX_TERMINAL_OUTPUT), exitCode, durationMs: Math.round(performance.now() - started) });
-	for (const feature of features) {
+	for (const [k, feature] of features.entries()) {
 		if (feature === "k3s" && noK3s) {
 			// Before any download: the VM can't run it.
 			output = `k3s failed: ${noK3s}\n${output}`;
 			return finish(false, null);
 		}
-		onProgress?.(feature === "k3s" ? "Installing Kubernetes (k3s)… this takes a few minutes" : "Installing git…");
+		onProgress?.(feature === "k3s" ? "Installing Kubernetes (k3s)… this takes a few minutes" : "Installing git…", FEATURES_FROM + ((1 - FEATURES_FROM) * k) / features.length);
 		const r = await node.runScript(feature === "k3s" ? k3sScript : GIT_PROVISION, Math.max(1000, deadline - performance.now()));
 		output += `[${feature}] ${r.output}${r.output.endsWith("\n") || !r.output ? "" : "\n"}`;
 		if (!r.ok) {
@@ -94,31 +101,31 @@ export interface PreparedNode {
 }
 
 /** Prepares every VM (package repositories, the learner's shell, with `lab` the lab network) and provisions the features on
- *  all of them: one result for the tutor (undefined when there are no features). `onProgress` gets the node's index. With
+ *  all of them: one result for the tutor (undefined when there are no features). `onProgress` gets the node's index, the text and how far that node is in the preparation (0..1). With
  *  k3s on several nodes, the first is the server and the others agents that join it once it is Ready; the cluster is done
  *  when `kubectl get nodes` shows every node Ready. */
-export async function prepareVm(nodes: readonly PreparedNode[], lab: LabSwitch | undefined, features: readonly VmFeature[], onProgress: (node: number, text: string) => void): Promise<VmScriptResult | undefined> {
+export async function prepareVm(nodes: readonly PreparedNode[], lab: LabSwitch | undefined, features: readonly VmFeature[], onProgress: (node: number, text: string, fraction: number) => void): Promise<VmScriptResult | undefined> {
 	const multi = nodes.length > 1;
 	await Promise.all(
 		nodes.map(async ({ node }, i) => {
-			onProgress(i, "Preparing the Linux VM…");
+			onProgress(i, "Preparing the Linux VM…", PREPARE_AT);
 			const r = await node.runScript(PREPARE_APK, 120_000);
 			if (!r.ok) throw new Error(`The Linux VM${multi ? ` ${node.name}` : ""} started but could not be prepared: ${r.output.trim() || "exit " + r.exitCode}`);
 			if (lab) {
-				onProgress(i, "Joining the lab network…");
+				onProgress(i, "Joining the lab network…", JOIN_AT);
 				const joined = await node.runScript(labGuestScript(lab.port(node.name).node, lab.nodes), 180_000);
 				if (!joined.ok) throw new Error(`The lab network could not be set up on ${node.name}: ${joined.output.trim() || "exit " + joined.exitCode}`);
 			}
 		}),
 	);
 	if (!features.length) return undefined;
-	if (!lab) return provisionFeatures(nodes[0]!.node, features, k3sProvision(), (text) => onProgress(0, text), nodes[0]!.noK3s);
+	if (!lab) return provisionFeatures(nodes[0]!.node, features, k3sProvision(), (text, f) => onProgress(0, text, f), nodes[0]!.noK3s);
 
 	const k3s = features.includes("k3s");
 	const address = (i: number) => lab.nodes[i]!.address;
 	const token = randomToken();
 	const roleOf = (i: number): K3sRole => (i === 0 ? { role: "server", address: address(0), token } : { role: "agent", address: address(i), serverAddress: address(0), token });
-	const provisionNode = (i: number) => provisionFeatures(nodes[i]!.node, features, k3sProvision(roleOf(i)), (text) => onProgress(i, text), nodes[i]!.noK3s);
+	const provisionNode = (i: number) => provisionFeatures(nodes[i]!.node, features, k3sProvision(roleOf(i)), (text, f) => onProgress(i, text, f), nodes[i]!.noK3s);
 	const results: VmScriptResult[] = [];
 	if (!k3s) {
 		results.push(...(await Promise.all(nodes.map((_, i) => provisionNode(i)))));
@@ -129,7 +136,7 @@ export async function prepareVm(nodes: readonly PreparedNode[], lab: LabSwitch |
 			const agents = await Promise.all(nodes.slice(1).map((_, i) => provisionNode(i + 1)));
 			agents.forEach((r, i) => (results[i + 1] = r));
 		}
-		if (results.length === nodes.length && results.every((r) => r.ok)) results[0] = await finishCluster(nodes.map((n) => n.node), address(0), results[0], (text) => onProgress(0, text));
+		if (results.length === nodes.length && results.every((r) => r.ok)) results[0] = await finishCluster(nodes.map((n) => n.node), address(0), results[0], (text) => onProgress(0, text, NODES_READY_AT));
 	}
 	return combineNodeResults(nodes.map(({ node }, i) => ({ name: node.name, result: results[i] ?? { ok: false, output: `Not started: ${nodes[0]!.node.name} failed.\n`, exitCode: null, durationMs: 0 } })));
 }
