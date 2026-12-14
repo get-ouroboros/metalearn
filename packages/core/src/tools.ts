@@ -377,7 +377,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 				format: z
 					.enum(EXERCISE_FORMATS)
 					.describe(
-						`What the submission is: code (editor), text, math (text with LaTeX-ish notation), or terminal (technical preparation only): the learner gets a shell in your scratch folder and runs real commands; every command, its output and exit code is logged and sent to you with the submission. Prepare any files the task needs in the scratch folder first with your own tools. On host: non-interactive commands only (no TTY, stdin is empty), each limited to ${TERMINAL_TIMEOUT_MS / 1000} s. On vm the terminal is real (editors, pagers, top, kubectl exec -it work; no time limit). The shell keeps its cwd and variables between commands. A terminal exercise takes no language or starter.`,
+						`What the submission is: code (editor), text, math (text with LaTeX-ish notation), or terminal (technical preparation only): the learner gets a shell and runs real commands; every command, its output and exit code is logged and sent to you with the submission. ${host ? `On host the shell is in your scratch folder: prepare any files the task needs there first with your own tools; non-interactive commands only (no TTY, stdin is empty), each limited to ${TERMINAL_TIMEOUT_MS / 1000} s. ` : ""}On vm the terminal is real (editors, pagers, top, kubectl exec -it work; no time limit). The shell keeps its cwd and variables between commands. A terminal exercise takes no language or starter.`,
 					),
 				language: z.string().optional().describe("For code: the language."),
 				starter: z.string().optional().describe("Text the answer box starts with."),

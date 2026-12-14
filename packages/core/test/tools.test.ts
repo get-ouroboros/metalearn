@@ -521,10 +521,20 @@ test("show_exercise: the terminal format says what is interactive where", () => 
 	stores.push(store);
 	const schema = tools.find((t) => t.name === "show_exercise")!.inputSchema as Record<string, { description?: string }>;
 	const format = schema.format!.description!;
-	expect(format).toContain("On host: non-interactive commands only (no TTY, stdin is empty)");
+	expect(format).toContain("non-interactive commands only (no TTY, stdin is empty)");
 	expect(format).toContain("On vm the terminal is real");
 	expect(format).toContain("no time limit");
 	expect(schema.vm_features!.description).not.toContain("no pager or editor");
+});
+
+test("show_exercise: with host terminals off the terminal format describes the vm only", () => {
+	const { store, id } = setup();
+	const tools = learnTools(store, id, { hostTerminal: false, vm: true });
+	const format = (tools.find((t) => t.name === "show_exercise")!.inputSchema as Record<string, { description?: string }>).format!.description!;
+	expect(format).toContain("On vm the terminal is real");
+	expect(format).not.toContain("scratch folder");
+	expect(format).not.toContain("your own tools");
+	expect(format).not.toContain("no TTY");
 });
 
 test("show_exercise: environment, setup and verify are for vm terminal exercises, and vm needs the option", async () => {
