@@ -130,6 +130,7 @@ const feedback = new FeedbackStore(feedbackPath(APP_NAME));
 // Every session's store, including closed sessions', so all of them are flushed and listed on exit.
 const onSaveError = (e: Error) => printWarning(`could not save the session: ${e.message}`);
 const stores = new SessionStores(onSaveError);
+const settings = new SettingsStore(settingsPath(APP_NAME));
 const deps: SessionDeps = {
 	store,
 	tutor: { spec: cfg.model, effort: cfg.effort },
@@ -141,9 +142,9 @@ const deps: SessionDeps = {
 	onNotice: printWarning,
 	onSaveError,
 	feedback,
+	maxFileBytes: () => settings.get().maxUploadMB * 1024 * 1024,
 };
 
-const settings = new SettingsStore(settingsPath(APP_NAME));
 const wakeLock = new WakeLock(settings.get());
 settings.subscribe((s) => wakeLock.setSettings(s));
 process.on("exit", () => wakeLock.dispose());

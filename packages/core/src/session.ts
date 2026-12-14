@@ -89,6 +89,9 @@ export interface SessionDeps {
 	maxChatsPerWorkspace?: number;
 	/** Writes a lobby planning session's title (tests). Default: upstream's generateTitle. */
 	generateTitle?: typeof upstreamGenerateTitle;
+	/** The largest non-image file a message may attach for `owner`, in bytes, asked at each message so a changed setting
+	 *  applies at once (the Settings page's maxUploadMB). Default: upstream's MAX_FILE_BYTES. */
+	maxFileBytes?: (owner: string | undefined) => number;
 }
 
 /** Makes live session `id`'s tutor fix what `forceTutor` says for its owner now (Session.setFixed), so a host that
@@ -276,6 +279,7 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 		},
 		restore: resume?.restore && { ...resume.restore, events: redactHistory(resume.restore.events) },
 		peers,
+		...(deps.maxFileBytes && { maxFileBytes: () => deps.maxFileBytes!(owner) }),
 	});
 	const savedHistory = () => session.transcript();
 	session.subscribe((e) => {

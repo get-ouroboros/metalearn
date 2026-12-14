@@ -303,6 +303,8 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			forceTutor: options.tutor,
 			onUsage: options.onUsage,
 			...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }),
+			// The owner's attachment limit from their settings (the host's without authenticate); a hosted server has none.
+			...(settings && { maxFileBytes: (owner: string | undefined) => (authenticate && owner !== undefined ? settingsOf(owner) : settings).get().maxUploadMB * 1024 * 1024 }),
 		};
 		// metalearn's own policy and headers (the VM's), then the host's.
 		const csp = composed(vm ? vmPageCsp : undefined, options.contentSecurityPolicy);

@@ -88,6 +88,23 @@ test("one agent, the Tutor; the loop is off; the title is the workspace's name; 
 	expect(calls).toHaveLength(2);
 });
 
+test("a message's files are checked against maxFileBytes for the session's owner, asked at each message", async () => {
+	let limit = 1024;
+	const owners: (string | undefined)[] = [];
+	const { deps } = setup({
+		maxFileBytes: (owner) => {
+			owners.push(owner);
+			return limit;
+		},
+	});
+	const s = buildSession(deps, "s1", () => undefined, undefined, undefined, "u1");
+	const file = [{ name: "notes.txt", data: Buffer.alloc(2048, "a").toString("base64") }];
+	await expect(s.chat(TUTOR, "read this", undefined, undefined, file)).rejects.toThrow("the limit is");
+	limit = 4096;
+	await s.chat(TUTOR, "read this", undefined, undefined, file);
+	expect(owners).toEqual(["u1", "u1"]);
+});
+
 test("a lobby's title query gets the message's images and files, and its usage counts for the owner", async () => {
 	const seen: { images?: unknown; files?: readonly string[]; reports: boolean }[] = [];
 	const used = { model: "claude-haiku-5-5", input: 10, output: 3, cacheWrite: 0, cacheRead: 0 } as ApiUsage;
