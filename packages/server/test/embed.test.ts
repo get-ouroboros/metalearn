@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startMetalearn, type Metalearn } from "../src/embed.ts";
 import { FakeTutor } from "@get-ouroboros/metalearn-server/testing";
+import pkg from "../package.json" with { type: "json" };
 
 const dirs: string[] = [];
 const running: Metalearn[] = [];
@@ -210,6 +211,18 @@ test("with authenticate nothing is open at start, and each user gets their own l
 	// unauthenticated requests are refused
 	const denied = await fetch(`http://127.0.0.1:${m.port}/ws`, { headers: { origin: `http://127.0.0.1:${m.port}` } });
 	expect(denied.status).toBe(401);
+});
+
+test("the sidebar's version is this package's by default, or the host's version option", async () => {
+	for (const [options, want] of [[{}, pkg.version], [{ version: "2.3.4" }, "2.3.4"]] as const) {
+		const { m } = await startMulti(options);
+		const a = await connect(m, "alice");
+		try {
+			expect((await a.waitFor((x) => x.type === "version")).version).toBe(want);
+		} finally {
+			a.close();
+		}
+	}
 });
 
 test("settings and feedback are kept per user under userDir (default <home>/users/<encoded id>)", async () => {
