@@ -14,14 +14,10 @@
 // Everything the model wrote (prompts, choices, feedback) is markdown rendered by upstream's renderRich, which builds
 // elements and text nodes only; the learner's own text goes in with textContent. Nothing here uses innerHTML.
 
-import { confirmDialog } from "@get-ouroboros/ouroboros-web/src/confirm.ts";
-import { flash } from "@get-ouroboros/ouroboros-web/src/connection.ts";
-import { el, icon, spinner, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
+import { confirmDialog, el, flash, icon, renderRich, spinner, ui } from "@get-ouroboros/ouroboros-web/ui";
 import type { Role } from "@get-ouroboros/ouroboros-protocol";
-import { onConnection, setPaneCutoff, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/src/extend.ts";
-import { panes } from "@get-ouroboros/ouroboros-web/src/panes.ts";
-import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
-import { storageKey } from "@get-ouroboros/ouroboros-web/src/store.ts";
+import { onConnection, storageKey } from "@get-ouroboros/ouroboros-client";
+import { panes, setPaneCutoff, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/extend";
 import { type Answers, DONT_KNOW, isClosedBook, MAX_TERMINAL_OUTPUT, openClosedBook, SUGGESTION_FORMATS, TERMINAL_TIMEOUT_MS, terminalEnvironment, VM_SCRIPT_TIMEOUT_MS, vmNodeAddress, type ExamPurpose, type ExercisePayload, type Grade, type QuestionSpec, type TerminalEntry, type VmScriptResult, type Widget, type WidgetKind } from "../src/types.ts";
 import {
 	answerKey,

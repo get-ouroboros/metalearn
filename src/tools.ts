@@ -4,7 +4,7 @@
 // Build one server per query(): an MCP server instance serves a single connection at a time.
 
 import { createSdkMcpServer, type McpSdkServerConfigWithInstance, type SdkMcpToolDefinition, tool } from "@anthropic-ai/claude-agent-sdk";
-import { toolUseIdOf } from "@get-ouroboros/ouroboros-server/backends/tool-callers";
+import { toolUseIdOf } from "@get-ouroboros/ouroboros-core";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";

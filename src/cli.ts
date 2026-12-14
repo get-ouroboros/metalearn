@@ -1,7 +1,8 @@
 // Command-line parsing, separate from index.ts so it can be tested.
 
 import { parseArgs } from "node:util";
-import { type Effort, EFFORTS, parseModelSpec } from "@get-ouroboros/ouroboros-server";
+import { parseModelSpec } from "@get-ouroboros/ouroboros-core";
+import { type Effort, EFFORTS } from "@get-ouroboros/ouroboros-protocol";
 import { DEFAULT_PORT, DEFAULTS } from "./defaults.ts";
 
 export { DEFAULT_PORT };

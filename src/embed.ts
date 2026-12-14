@@ -5,7 +5,6 @@
 import { join } from "node:path";
 import {
 	appHome,
-	type Effort,
 	FeedbackStore,
 	feedbackPath,
 	parseModelSpec,
@@ -13,11 +12,10 @@ import {
 	type SessionManager,
 	SettingsStore,
 	settingsPath,
-	startServer,
-	type ServerOptions,
-	WakeLock,
 	type ApiUsage,
-} from "@get-ouroboros/ouroboros-server";
+} from "@get-ouroboros/ouroboros-core";
+import type { Effort } from "@get-ouroboros/ouroboros-protocol";
+import { startServer, type ServerOptions, WakeLock } from "@get-ouroboros/ouroboros-server";
 import { APP_NAME, DEFAULTS } from "./defaults.ts";
 import { encodeOwner, LearnStore } from "./db.ts";
 import { learnPage } from "./page.ts";

@@ -1,5 +1,5 @@
 // Embedding entry for the page side: registers metalearn's state, panels and widgets on upstream's page. The host
-// imports upstream's page entry first (`@get-ouroboros/ouroboros-web/src/main.ts`, so its stylesheet comes first in the
+// imports upstream's page entry first (`@get-ouroboros/ouroboros-web/page`, so its stylesheet comes first in the
 // cascade), then calls initMetalearn() once, before any message arrives (the WebSocket opens asynchronously).
 //
 // brand.css (the teal accent) is deliberately not imported here: it is metalearn's own look, so only web/main.ts, the

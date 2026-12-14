@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
-import { ClaudeBackend, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, FEEDBACK_TOOL, SUGGEST_TOOL } from "@get-ouroboros/ouroboros-server";
+import { ClaudeBackend, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, FEEDBACK_TOOL, SUGGEST_TOOL } from "@get-ouroboros/ouroboros-core";
 import { LearnStore } from "../src/db.ts";
 import { FEEDBACK_NOTE, lobbyLearnerPrompt, lobbySidePrompt, plannerPrompt, SIDE_APPEND } from "../src/prompts.ts";
 import { createTutorBackend, linkHosts, NO_PERMISSION_PROMPTS, SANDBOX_DENY_READ, scratchDir, tutorBackendOptions, tutorOptions } from "../src/tutor-backend.ts";

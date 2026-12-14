@@ -22,10 +22,8 @@
 // Everything model-written goes in as textContent or through upstream's renderRich; nothing here uses innerHTML.
 
 import type { Role } from "@get-ouroboros/ouroboros-protocol";
-import { el, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
-import { setPaneFoot, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/src/extend.ts";
-import { renderRich } from "@get-ouroboros/ouroboros-web/src/markdown.ts";
-import { primaryPane } from "@get-ouroboros/ouroboros-web/src/panes.ts";
+import { el, renderRich, ui } from "@get-ouroboros/ouroboros-web/ui";
+import { primaryPane, setPaneFoot, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/extend";
 import type { CoursePlan, LearnServerMessage } from "../src/types.ts";
 import { groupByBranch, targetLabel } from "./learn.ts";
 import { failure } from "./parts.ts";

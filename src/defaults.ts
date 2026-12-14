@@ -1,6 +1,6 @@
 // metalearn's name and model defaults.
 
-import type { Effort } from "@get-ouroboros/ouroboros-server";
+import type { Effort } from "@get-ouroboros/ouroboros-protocol";
 
 export { APP_NAME, TUTOR } from "./types.ts";
 

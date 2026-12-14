@@ -2,7 +2,7 @@
 // Fed by the server's learn.* messages and upstream's session state (its cwd). Components subscribe and re-render.
 
 import type { SessionState, SessionSummary } from "@get-ouroboros/ouroboros-protocol";
-import { isOnline, onConnection, onServerMessage, onState, request, sessionId, switchSession } from "@get-ouroboros/ouroboros-web/src/extend.ts";
+import { isOnline, onConnection, onServerMessage, onState, request, sessionId, switchSession } from "@get-ouroboros/ouroboros-client";
 import type { LearnClientMessage, LearnServerMessage, PlanSnapshot, WorkspaceSnapshot, WorkspaceSummary } from "../src/types.ts";
 import { isLobby, workspaceForCwd } from "./learn.ts";
 

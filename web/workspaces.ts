@@ -13,9 +13,8 @@
 // is another session's, and the whole block (heading included) is hidden once the plan has become a course. Uploads in
 // flight are counted per session in state.ts (`trackDraftUpload`), so the plan card can hold Create course back.
 
-import { el, icon, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
-import { setPaneBanner } from "@get-ouroboros/ouroboros-web/src/extend.ts";
-import { focusPrimaryPane, primaryPane } from "@get-ouroboros/ouroboros-web/src/panes.ts";
+import { setPaneBanner, focusPrimaryPane, primaryPane } from "@get-ouroboros/ouroboros-web/extend";
+import { el, icon, ui } from "@get-ouroboros/ouroboros-web/ui";
 import { MAX_REFERENCE_BYTES, MAX_REFERENCES, type WorkspaceSummary } from "../src/types.ts";
 import { chooseAttachments, excerpt, formatSize, timeAgo } from "./learn.ts";
 import { failure, fileDropZone, phaseBadge, progressBar, readBase64 } from "./parts.ts";

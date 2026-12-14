@@ -36,7 +36,7 @@ export function distroPath(): Promise<string> {
 async function fetchAlpine(): Promise<string> {
 	const [{ fetchDistro, RELEASE_REPO }, { compiled }, pkg] = await Promise.all([
 		import("unkernel/node"),
-		import("@get-ouroboros/ouroboros-server/compiled"),
+		import("@get-ouroboros/ouroboros-core/compiled"),
 		import("unkernel/package.json", { with: { type: "json" } }),
 	]);
 	// fetchDistro finds its release from unkernel's package.json next to its module, which the single-file executable

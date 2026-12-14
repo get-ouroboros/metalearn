@@ -6,10 +6,10 @@
 // own build; the panels and handlers are registered right after (extend.ts allows either order). No message can
 // arrive before then: the WebSocket opens asynchronously.
 
-import "@get-ouroboros/ouroboros-web/src/main.ts";
+import "@get-ouroboros/ouroboros-web/page";
 // After upstream's stylesheet, so the teal accent wins the cascade.
 import "./brand.css";
-import { setSessionGroupLabel } from "@get-ouroboros/ouroboros-web/src/extend.ts";
+import { setSessionGroupLabel } from "@get-ouroboros/ouroboros-web/extend";
 import { initMetalearn } from "./embed.ts";
 
 initMetalearn();

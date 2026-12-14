@@ -3,7 +3,8 @@
 // server's publish, whenever the store changes (publishTo); the page's requests arrive as `learn.*` messages
 // (onMessage), checked field by field, and are answered through ctx.reply.
 
-import type { CustomMessage, MessageContext, ServerExtension, Session } from "@get-ouroboros/ouroboros-server";
+import type { Session } from "@get-ouroboros/ouroboros-core";
+import type { CustomMessage, MessageContext, ServerExtension } from "@get-ouroboros/ouroboros-server";
 import { PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, formatSubmission, setupFailedNotice } from "./prompts.ts";
 import type { TerminalRunner } from "./terminal.ts";
 import { vmHandler } from "./vm-host.ts";

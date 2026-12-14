@@ -8,11 +8,13 @@ import {
 	appHome,
 	FeedbackStore,
 	feedbackPath,
-	isServerAddress,
 	newSessionId,
 	sessionsDir as appSessionsDir,
 	SettingsStore,
 	settingsPath,
+} from "@get-ouroboros/ouroboros-core";
+import {
+	isServerAddress,
 	findTailnet,
 	RemoteControl,
 	runUpdateCommand,
@@ -22,7 +24,7 @@ import {
 	type UpdaterOptions,
 	WakeLock,
 } from "@get-ouroboros/ouroboros-server";
-import { compiled } from "@get-ouroboros/ouroboros-server/compiled";
+import { compiled } from "@get-ouroboros/ouroboros-core/compiled";
 import pkg from "../package.json" with { type: "json" };
 import { banner, fitSize, formatHelp, formatRemote, formatRunning, printError, printStatus, printWarning } from "./banner.ts";
 import { type CliCommand, type CliConfig, CliError, HELP, parseCli, relaunchArgs } from "./cli.ts";

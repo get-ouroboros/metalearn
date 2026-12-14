@@ -2,10 +2,10 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ApiUsage, ClaudeBackend, loadSaved } from "@get-ouroboros/ouroboros-server";
+import { type ApiUsage, ClaudeBackend, loadSaved } from "@get-ouroboros/ouroboros-core";
 import { LearnStore } from "../src/db.ts";
 import { TUTOR } from "../src/defaults.ts";
-import type { FixedRole } from "@get-ouroboros/ouroboros-server";
+import type { FixedRole } from "@get-ouroboros/ouroboros-protocol";
 import { buildSession, LOBBY_TITLE, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, pauseSideChatsOnClosedBook, SIDE_REFUSED, syncTutorFixed } from "../src/session.ts";
 import { FakeTutor } from "./fake-tutor.ts";
 

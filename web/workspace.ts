@@ -9,9 +9,8 @@
 // (enterCreatedWorkspace, with the panel left closed so the chat stays first); while a workspace's uploads or automatic
 // start are in flight its Start button is disabled.
 
-import { confirmDialog } from "@get-ouroboros/ouroboros-web/src/confirm.ts";
-import { el, icon, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
-import { type ActionButton, addComposerButton, addPanel, type Panel } from "@get-ouroboros/ouroboros-web/src/extend.ts";
+import { confirmDialog, el, icon, ui } from "@get-ouroboros/ouroboros-web/ui";
+import { type ActionButton, addComposerButton, addPanel, type Panel } from "@get-ouroboros/ouroboros-web/extend";
 import { MAX_NOTE_CHARS, MAX_REFERENCE_BYTES, MAX_REFERENCES, type Reference, type WorkspaceSnapshot, openClosedBook } from "../src/types.ts";
 import {
 	formatSize,

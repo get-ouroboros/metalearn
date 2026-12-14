@@ -1,7 +1,6 @@
 // Small DOM pieces shared by the lobby card and the Workspace panel. Everything the model or the learner wrote goes in as textContent.
 
-import { el, icon, ui } from "@get-ouroboros/ouroboros-web/src/dom.ts";
-import { flash } from "@get-ouroboros/ouroboros-web/src/connection.ts";
+import { el, flash, icon, ui } from "@get-ouroboros/ouroboros-web/ui";
 import type { Phase, Verdict } from "../src/types.ts";
 import { PHASE_LABEL, percent, stripDataUrl, VERDICT_LABEL } from "./learn.ts";
 import s from "./workspace.module.css";

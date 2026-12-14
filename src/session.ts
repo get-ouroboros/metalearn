@@ -3,11 +3,8 @@
 
 import { mkdirSync } from "node:fs";
 import {
-	type Backend,
 	type BackendFactory,
-	type Effort,
 	type FeedbackStore,
-	type FixedRole,
 	loadHistory,
 	loadSaved,
 	newSessionId,
@@ -20,7 +17,8 @@ import {
 	SessionManager,
 	SessionStore,
 	type ApiUsage,
-} from "@get-ouroboros/ouroboros-server";
+} from "@get-ouroboros/ouroboros-core";
+import type { Backend, Effort, FixedRole } from "@get-ouroboros/ouroboros-protocol";
 import { TUTOR } from "./defaults.ts";
 import { redactHistory, redacting } from "./redact.ts";
 import { type CodeMode, createTutorBackend, forcedModelId, scratchDir, type TutorBackendOptions } from "./tutor-backend.ts";

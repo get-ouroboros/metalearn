@@ -13,7 +13,7 @@
 // no widget; it is not streamed live.
 // The messages the harness sends the tutor for the learner go hidden; saved transcripts that predate that are marked too.
 
-import type { AgentEvent, Backend, SessionEvent } from "@get-ouroboros/ouroboros-server";
+import type { AgentEvent, Backend, SessionEvent } from "@get-ouroboros/ouroboros-protocol";
 import { isHarnessMessage } from "./prompts.ts";
 import { LEARN_SERVER, LEARN_TOOLS, type LearnToolName, PLAN_SERVER, PLAN_TOOLS } from "./tools.ts";
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { AgentEvent, Backend, SessionEvent } from "@get-ouroboros/ouroboros-server";
+import type { AgentEvent, Backend, SessionEvent } from "@get-ouroboros/ouroboros-protocol";
 import { formatSubmission, PLACEMENT_REQUEST } from "../src/prompts.ts";
 import { redactEvent as r, redactHistory, redacting } from "../src/redact.ts";
 

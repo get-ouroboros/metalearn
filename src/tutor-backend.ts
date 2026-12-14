@@ -4,7 +4,8 @@
 import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
-import { ClaudeBackend, type ClaudeBackendOptions, type Effort, FEEDBACK_LIST_NOTE, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, parseModelSpec } from "@get-ouroboros/ouroboros-server";
+import { ClaudeBackend, type ClaudeBackendOptions, FEEDBACK_LIST_NOTE, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, parseModelSpec } from "@get-ouroboros/ouroboros-core";
+import type { Effort } from "@get-ouroboros/ouroboros-protocol";
 import { TASK_WAIT_MS } from "./defaults.ts";
 import { FEEDBACK_NOTE, lobbyLearnerPrompt, lobbySidePrompt, plannerPrompt, SIDE_APPEND, tutorPrompt } from "./prompts.ts";
 import { askInWidgets } from "./question-guard.ts";
