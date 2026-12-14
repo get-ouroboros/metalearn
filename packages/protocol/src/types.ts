@@ -622,6 +622,8 @@ export type LearnClientMessage =
 	| { type: "learn.submit"; id?: string; workspaceId: string; widgetId: number; sessionId: string; answers: Answers; verify?: VmScriptResult }
 	/** Runs one command in an open terminal exercise's shell; replies learn.ran (or upstream's `rejected`). */
 	| { type: "learn.run"; id?: string; workspaceId: string; widgetId: number; command: string }
+	/** Starts an open host terminal exercise's shell afresh (the scratch folder's files stay): the next learn.run runs in a new shell, back in the scratch folder with no variables. The logged commands stay. Replies learn.ok. */
+	| { type: "learn.resetTerminal"; id?: string; workspaceId: string; widgetId: number }
 	/** A command the learner ran in an open "vm" terminal exercise's VM (in the page): logged like learn.run's; replies learn.ran. */
 	| { type: "learn.log"; id?: string; workspaceId: string; widgetId: number; entry: Omit<TerminalEntry, "seq" | "ranAt"> }
 	/** How an open "vm" terminal exercise's setup went in the page. The first report is kept (Widget.setupResult); a

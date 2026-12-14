@@ -305,6 +305,19 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 		return widget;
 	};
 
+	/** An open host terminal exercise of the workspace (one whose commands run on the server), for learn.run and learn.resetTerminal. */
+	const openHostExercise = (id: string, widgetId: number, principal: string | undefined) => {
+		const runner = opts.terminal;
+		if (!runner) throw new Error("Terminal exercises are off in this session (--no-run-code).");
+		if (opts.hostTerminal && !opts.hostTerminal(principal)) throw new Error("Host terminal exercises are off here.");
+		const widget = store.widget(id, widgetId);
+		if (!widget) throw new Error(`There is no widget #${widgetId} in this workspace.`);
+		if (!isTerminalExercise(widget.payload)) throw new Error(`Widget #${widgetId} is not a terminal exercise.`);
+		if (isVmExercise(widget.payload)) throw new Error(`Widget #${widgetId} runs its commands in the VM in your browser, not on the server.`);
+		if (widget.status !== "open") throw new Error(`Widget #${widgetId} is ${widget.status}, not open for commands.`);
+		return { widget, runner };
+	};
+
 	// A terminal exercise's shell lives only while the widget is open: once it is submitted, graded from plain chat or
 	// superseded by a newer widget, its shell (and anything still running in it) is killed.
 	const terminal = opts.terminal;
@@ -458,22 +471,25 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					const id = existing(workspaceId(msg), ctx.principal);
 					const widgetId = whole(msg, "widgetId", "widget id");
 					const command = text(msg, "command", { max: MAX_COMMAND_CHARS, required: true })!;
-					if (!terminal) throw new Error("Terminal exercises are off in this session (--no-run-code).");
-					if (opts.hostTerminal && !opts.hostTerminal(ctx.principal)) throw new Error("Host terminal exercises are off here.");
-					const widget = store.widget(id, widgetId);
-					if (!widget) throw new Error(`There is no widget #${widgetId} in this workspace.`);
-					if (!isTerminalExercise(widget.payload)) throw new Error(`Widget #${widgetId} is not a terminal exercise.`);
-					if (isVmExercise(widget.payload)) throw new Error(`Widget #${widgetId} runs its commands in the VM in your browser, not on the server.`);
-					if (widget.status !== "open") throw new Error(`Widget #${widgetId} is ${widget.status}, not open for commands.`);
+					const { widget, runner } = openHostExercise(id, widgetId, ctx.principal);
 					// Checked before running, so no command runs that the log would then refuse.
 					if ((widget.terminal?.length ?? 0) >= MAX_TERMINAL_ENTRIES) throw new Error(`This terminal exercise already has ${MAX_TERMINAL_ENTRIES} commands, the most it logs; submit it.`);
-					terminal
+					runner
 						.run(id, widgetId, store.scratchDir(id), command)
 						.then((result) => {
 							const entry = store.addTerminalEntry(id, widgetId, result);
 							ctx.reply({ type: "learn.ran", widgetId, entry } satisfies LearnServerMessage);
 						})
 						.catch((e) => ctx.reply({ type: "rejected", message: (e as Error).message } as never));
+					return true;
+				}
+				case "learn.resetTerminal": {
+					const id = existing(workspaceId(msg), ctx.principal);
+					const widgetId = whole(msg, "widgetId", "widget id");
+					const { runner } = openHostExercise(id, widgetId, ctx.principal);
+					// The next learn.run starts a fresh shell; the log and the scratch folder's files are left as they are.
+					runner.close(id, widgetId);
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
 					return true;
 				}
 				case "learn.log": {

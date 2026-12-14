@@ -422,6 +422,21 @@ test("run: refusals", async () => {
 	expect(refused(off.send, { type: "learn.run", workspaceId: off.ws.id, widgetId: 1, command: "ls" })).toContain("--no-run-code");
 });
 
+test("resetTerminal: closes the shell so the next command starts afresh, keeping the log", async () => {
+	const { send, ws, store, exercise, waitReply, replies } = terminalSetup();
+	const runner = runners.at(-1)!;
+	const w = exercise("terminal");
+	send({ type: "learn.run", workspaceId: ws.id, widgetId: w.id, command: "V=1" });
+	expect((await waitReply()).type).toBe("learn.ran");
+	expect(runner.live(ws.id)).toEqual([w.id]);
+	replies.splice(0);
+	expect(send({ type: "learn.resetTerminal", workspaceId: ws.id, widgetId: w.id })).toBe(true);
+	expect(replies.shift()).toMatchObject({ type: "learn.ok" });
+	expect(runner.live(ws.id)).toEqual([]);
+	expect(store.widget(ws.id, w.id)?.terminal).toHaveLength(1);
+	expect(refused(send, { type: "learn.resetTerminal", workspaceId: ws.id, widgetId: 999 })).toContain("There is no widget");
+});
+
 test("run: a terminal exercise's shell is closed once the widget is no longer open, however it closes", async () => {
 	const { send, ws, store, exercise, waitReply, replies } = terminalSetup();
 	const runner = runners.at(-1)!;
@@ -533,6 +548,7 @@ test("another user's workspace is refused like an unknown id, by every handler",
 	unknown("learn.startPlacement");
 	unknown("learn.submit", { widgetId: 1, answers: {} });
 	unknown("learn.run", { widgetId: 1, command: "ls" });
+	unknown("learn.resetTerminal", { widgetId: 1 });
 	expect(send({ type: "learn.get", workspaceId: alice.id })).toBe(true);
 });
 
