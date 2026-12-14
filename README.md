@@ -34,6 +34,7 @@ bun test            # unit tests (no network, no model calls)
 bun run typecheck   # the app and every package
 bun run lint
 bun run start       # build the page and start the server
+bun run install-dev # put a dev `metalearn` on PATH
 bun run site:dev    # the website (site/), with hot reload
 ```
 
