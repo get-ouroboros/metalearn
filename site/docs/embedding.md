@@ -64,7 +64,7 @@ For an app that meters or governs the tutor. `owner` is the user a session belon
 | `contentSecurityPolicy`, `pageHeaders` | Upstream's `startServer` options, applied after metalearn's own: your function gets the directives (or headers) as left by the VM's changes, or as they are without the VM, and returns the ones to send. Use them, for example, to add your gateway's WebSocket origin to `connect-src`. |
 
 ```ts
-import { ClaudeBackend } from "@get-ouroboros/ouroboros-server";
+import { ClaudeBackend } from "@get-ouroboros/ouroboros-core";
 import { tutorBackendOptions } from "@get-ouroboros/metalearn/tutor-backend";
 
 await startMetalearn({
@@ -99,10 +99,10 @@ Pass `authenticate: (req) => userId | undefined` (upstream's option: undefined a
 
 ## Use the page parts in your own page
 
-For a page built on `@get-ouroboros/ouroboros-web`, import upstream's main module first, then register metalearn's lobby and plan cards, Workspace panels and widgets:
+For a page built on `@get-ouroboros/ouroboros-web`, import upstream's page entry first, then register metalearn's lobby and plan cards, Workspace panels and widgets:
 
 ```ts
-import "@get-ouroboros/ouroboros-web/src/main.ts";
+import "@get-ouroboros/ouroboros-web/page";
 import { initMetalearn } from "@get-ouroboros/metalearn/web";
 
 initMetalearn();
