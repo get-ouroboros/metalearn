@@ -331,13 +331,35 @@ function orderInputs(q: QuestionSpec, values: Answers, onChange: () => void): HT
 
 	// Dragging, one card at a time per list: the card follows the pointer, the cards it passes shift out of the way, and
 	// the drop reorders. A mouse drags the whole card; touch and pen only the handle, so a swipe on a card still scrolls.
-	let drag: { id: number; i: number; startY: number; listTop: number; from: number; target: number; rects: Span[]; shift: number } | null = null;
+	let drag: { id: number; i: number; startY: number; y: number; listTop: number; from: number; target: number; rects: Span[]; shift: number } | null = null;
+	/** Lays the cards out for the pointer at `y` (viewport), the list's own movement since the drag began included. */
+	const follow = (y: number) => {
+		if (!drag) return;
+		drag.y = y;
+		const raw = y - drag.startY + (drag.listTop - list.getBoundingClientRect().top);
+		const { dy, target } = dragPlan(drag.rects, drag.from, raw);
+		const { i, from, shift } = drag;
+		drag.target = target;
+		cards[i]!.card.style.transform = `translateY(${dy}px) scale(1.02)`;
+		order.forEach((o, at) => {
+			if (o === i) return;
+			const by = at > from && at <= target ? -shift : at < from && at >= target ? shift : 0;
+			cards[o]!.card.style.transform = by ? `translateY(${by}px)` : "";
+		});
+	};
+	// Scrolling (a wheel mid-drag) moves the list under a still pointer, and no pointermove follows: re-plan on scroll.
+	// A list removed mid-drag (the card re-rendered) gets no pointerup or lostpointercapture: end the drag here instead.
+	const onScroll = () => {
+		if (!list.isConnected) finish(false);
+		else if (drag) follow(drag.y);
+	};
 	/** Set by a drop that moved the card: the click that follows the pointerup is swallowed (not a link activation). */
 	let dropped = false;
 	const finish = (commit: boolean) => {
 		if (!drag) return;
 		const { id, i, from, target } = drag;
 		drag = null;
+		document.removeEventListener("scroll", onScroll, true);
 		if (list.hasPointerCapture(id)) list.releasePointerCapture(id);
 		for (const o of cards) {
 			o.card.style.transform = "";
@@ -369,24 +391,12 @@ function orderInputs(q: QuestionSpec, values: Answers, onChange: () => void): HT
 		const rects = order.map((o) => cards[o]!.card.getBoundingClientRect());
 		const from = order.indexOf(i);
 		const gap = Number.parseFloat(getComputedStyle(list).rowGap) || 0;
-		drag = { id: e.pointerId, i, startY: e.clientY, listTop: list.getBoundingClientRect().top, from, target: from, rects, shift: rects[from]!.height + gap };
+		drag = { id: e.pointerId, i, startY: e.clientY, y: e.clientY, listTop: list.getBoundingClientRect().top, from, target: from, rects, shift: rects[from]!.height + gap };
+		document.addEventListener("scroll", onScroll, { capture: true, passive: true });
 		c.card.classList.add(s.dragging!);
 		for (const o of cards) if (o !== c) o.card.classList.add(s.shifting!);
 	});
-	list.addEventListener("pointermove", (e) => {
-		if (!drag || e.pointerId !== drag.id) return;
-		// The list's own movement counts too, so scrolling mid-drag doesn't throw the card off the pointer.
-		const raw = e.clientY - drag.startY + (drag.listTop - list.getBoundingClientRect().top);
-		const { dy, target } = dragPlan(drag.rects, drag.from, raw);
-		const { i, from, shift } = drag;
-		drag.target = target;
-		cards[i]!.card.style.transform = `translateY(${dy}px) scale(1.02)`;
-		order.forEach((o, at) => {
-			if (o === i) return;
-			const by = at > from && at <= target ? -shift : at < from && at >= target ? shift : 0;
-			cards[o]!.card.style.transform = by ? `translateY(${by}px)` : "";
-		});
-	});
+	list.addEventListener("pointermove", (e) => { if (drag?.id === e.pointerId) follow(e.clientY); });
 	// A link or image in an item's text is natively draggable (user-select: none doesn't stop that); a native drag would
 	// take over the pointer and cancel ours with pointercancel, snapping the card back.
 	list.addEventListener("dragstart", (e) => e.preventDefault());
