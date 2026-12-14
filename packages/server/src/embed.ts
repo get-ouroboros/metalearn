@@ -144,6 +144,11 @@ export interface MetalearnOptions {
 	 *  lets the message through, an object with a string `type` replaces it, false or a throw refuses it). It runs before
 	 *  the `hosted` refusals, so it sees host-wide messages too. Default: none. */
 	authorizeMessage?: ServerOptions["authorizeMessage"];
+	/** Links to the host's own pages (e.g. "Admin", "Courses", "Sign out"), shown in the page's sidebar: upstream's
+	 *  `links`. Called once per connecting client with its principal (undefined in single-user use), so each user can get
+	 *  their own; may be async. An `href` must be a same-origin path (`/admin`), others are dropped; `method: "post"`
+	 *  makes the link a form POST. Default: none. */
+	links?: ServerOptions["links"];
 }
 
 export interface Metalearn {
@@ -284,6 +289,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			onMessage: page.onMessage,
 			...(authorize && { authorizeMessage: authorize }),
 			...(hosted && { hosted: true }),
+			...(options.links && { links: options.links }),
 		}));
 		unpublish = page.publishTo((msg, principal) => s.publish(msg, principal));
 		return {

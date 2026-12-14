@@ -132,7 +132,7 @@ test("createTutorBackend and tutorBackendOptions are exported by core", async ()
 // --- several users ---
 
 const seen: FakeTutor[] = [];
-async function startMulti() {
+async function startMulti(options: Partial<Parameters<typeof startMetalearn>[0]> = {}) {
 	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
 	dirs.push(base);
 	const m = await startMetalearn({
@@ -141,6 +141,7 @@ async function startMulti() {
 		createTutor: (o) => (seen.push(new FakeTutor(o)), seen.at(-1)!),
 		// the host's own sign-in: here a header names the user
 		authenticate: (req) => req.headers.get("x-user") ?? undefined,
+		...options,
 	});
 	running.push(m);
 	return { m, base };
@@ -434,5 +435,37 @@ test("hosted: the server refuses host-wide messages and sends no settings; autho
 		expect(member.got.some((x) => x.type === "rejected" && x.id === "e2")).toBe(false);
 	} finally {
 		member.close();
+	}
+});
+
+test("links: each user gets their own links to the host's pages, unsafe ones dropped; none sent without the option", async () => {
+	const { m } = await startMulti({
+		links: (p) => [
+			...(p === "admin" ? [{ label: "Admin", href: "/admin" }] : []),
+			{ label: "Courses", href: "/courses" },
+			{ label: "Sign out", href: "/signout", method: "post" as const },
+			{ label: "Elsewhere", href: "//evil.example" },
+		],
+	});
+	const admin = await connect(m, "admin");
+	const member = await connect(m, "member");
+	try {
+		expect((await admin.waitFor((x) => x.type === "links")).links).toEqual([
+			{ label: "Admin", href: "/admin" },
+			{ label: "Courses", href: "/courses" },
+			{ label: "Sign out", href: "/signout", method: "post" },
+		]);
+		expect((await member.waitFor((x) => x.type === "links")).links.map((l: { label: string }) => l.label)).toEqual(["Courses", "Sign out"]);
+	} finally {
+		admin.close();
+		member.close();
+	}
+	const { m: plain } = await startMulti();
+	const c = await connect(plain, "member");
+	try {
+		await c.waitFor((x) => x.type === "learn.workspaces");
+		expect(c.got.some((x) => x.type === "links")).toBe(false);
+	} finally {
+		c.close();
 	}
 });
