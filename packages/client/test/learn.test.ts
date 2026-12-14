@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { DONT_KNOW, widgetMarker, type QuestionSpec, type Subskill, type Widget, TERMINAL_TIMEOUT_MS, type TerminalEntry } from "@get-ouroboros/metalearn-protocol";
 import {
 	answerProgress,
+	courseGroups,
 	blankMessage,
 	buildAnswers,
 	progressText,
@@ -483,4 +484,22 @@ test("closedBookCutoffs gives each role one cutoff: before the card where it is,
 	expect(all.get("tester")).not.toHaveProperty("before");
 	expect(closedBookCutoffs(open, undefined, roles, "s2").get("tutor")?.here).toBe(false);
 	expect(closedBookCutoffs({ kind: "exam" }, undefined, roles, undefined).get("tutor")?.here).toBe(false);
+});
+
+const sessions = [
+	{ id: "a", cwd: "/r" },
+	{ id: "b", cwd: "/r/x" },
+	{ id: "c", cwd: "/r/x" },
+	{ id: "d", cwd: "/elsewhere" },
+];
+const workspaces = [{ id: "x" }, { id: "y" }];
+test("places chats by the map, keeps empty courses and the lobby apart", () => {
+	const g = courseGroups({ sessions, workspaces, chats: new Map([["b", "x"], ["c", "x"]]), root: "/r" });
+	expect(g.lobby.map((s) => s.id)).toEqual(["a"]);
+	expect(g.courses.map((c) => [c.workspace.id, c.sessions.length, c.atCap])).toEqual([["x", 2, false], ["y", 0, false]]);
+});
+test("a session in a course is not in the lobby; the cap marks full courses", () => {
+	const g = courseGroups({ sessions, workspaces, chats: new Map([["a", "y"], ["b", "x"]]), root: "/r", max: 1 });
+	expect(g.lobby).toEqual([]);
+	expect(g.courses.map((c) => c.atCap)).toEqual([true, true]);
 });

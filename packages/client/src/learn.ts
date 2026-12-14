@@ -451,3 +451,33 @@ export const isHttpUrl = (url: string | undefined) => !!url && /^https?:\/\//i.t
 /** Whether the placement has stalled: the workspace is in placement, the tutor is idle and no placement exam was shown (its first turn failed). */
 export const placementStalled = (snap: Pick<WorkspaceSnapshot, "workspace" | "widgets">, busy: boolean): boolean =>
 	snap.workspace.phase === "placement" && !busy && !snap.widgets.some(isPlacementExam);
+
+// --- the sidebar's course groups ---
+
+/** One course in the sidebar: its workspace, its open chats, and whether the per-course cap is reached. */
+export interface CourseGroup<S, W> {
+	workspace: W;
+	sessions: S[];
+	atCap: boolean;
+}
+
+/**
+ * Splits the sessions for the sidebar: the lobby's (in the workspaces root and in no course) and one entry per
+ * workspace, in the workspaces' order and also those with no open chat, holding the sessions `chats` (session id to
+ * workspace id) assigns to it, in the sessions' order. Sessions in neither are left out for upstream's fallback group.
+ */
+export function courseGroups<S extends { id: string; cwd: string }, W extends Pick<WorkspaceSummary, "id">>(opts: {
+	sessions: readonly S[];
+	workspaces: readonly W[];
+	chats: ReadonlyMap<string, string>;
+	root: string | undefined;
+	max?: number;
+}): { lobby: S[]; courses: CourseGroup<S, W>[] } {
+	const { sessions, workspaces, chats, root, max } = opts;
+	const lobby = sessions.filter((s) => !chats.has(s.id) && isLobby(s.cwd, root));
+	const courses = workspaces.map((workspace) => {
+		const own = sessions.filter((s) => chats.get(s.id) === workspace.id);
+		return { workspace, sessions: own, atCap: max !== undefined && own.length >= max };
+	});
+	return { lobby, courses };
+}

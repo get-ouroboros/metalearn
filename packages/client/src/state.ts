@@ -26,6 +26,10 @@ export const learn = {
 	sessions: [] as { id: string; cwd: string; busy: boolean }[],
 	/** The viewed lobby session's course planning (its plan and attached files), once the server sent it. */
 	plan: undefined as PlanSnapshot | undefined,
+	/** The user's live sessions that belong to a course, by session id (workspace id as value), from learn.chats. */
+	chats: new Map<string, string>(),
+	/** How many chats a course may have open at once, from learn.chats (absent: no cap). */
+	maxChatsPerWorkspace: undefined as number | undefined,
 };
 /** The lobby session whose plan was last requested (and is held in `learn.plan`). */
 let planSession: string | undefined;
@@ -60,6 +64,12 @@ export const currentSessionId = () => sessionId ?? learn.sessions[0]?.id;
 /** Opens the workspace's session (its live or latest one, else a new one) and switches the page to it. */
 export async function openWorkspace(workspaceId: string): Promise<void> {
 	const r = await ask<LearnServerMessage & { type: "learn.opened" }>({ type: "learn.open", workspaceId });
+	await openSession(r.sessionId);
+}
+
+/** Starts another chat in the workspace and switches the page to it (rejects when the course is at its cap). */
+export async function newChat(workspaceId: string): Promise<void> {
+	const r = await ask<LearnServerMessage & { type: "learn.opened" }>({ type: "learn.newChat", workspaceId });
 	await openSession(r.sessionId);
 }
 
@@ -169,6 +179,11 @@ export function initState() {
 		// Every client gets every lobby chat's changes; only the viewed session's matters.
 		if (m.snapshot.sessionId !== currentSessionId()) return;
 		learn.plan = m.snapshot;
+		notify();
+	});
+	onServerMessage<LearnServerMessage & { type: "learn.chats" }>("learn.chats", (m) => {
+		learn.chats = new Map(m.chats.map((c) => [c.sessionId, c.workspaceId]));
+		learn.maxChatsPerWorkspace = m.maxPerWorkspace;
 		notify();
 	});
 	// Replies to requests: upstream settles the promise itself; these only keep the transcript from handling them.

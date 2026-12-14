@@ -6,11 +6,16 @@
 // standalone page, loads it. The widgets' and panels' CSS modules come with their TS imports. The sidebar's group label is page chrome too, set in packages/web/src/main.ts.
 // An embedder wanting the accent imports "@get-ouroboros/metalearn-web/brand.css" after upstream's stylesheet.
 
+import { initCourseSidebar } from "./courses.ts";
 import { initPlan } from "./plan.ts";
 import { initState } from "@get-ouroboros/metalearn-client";
 import { initWidgets } from "./widgets.ts";
 import { initWorkspace } from "./workspace.ts";
 import { initWorkspaces } from "./workspaces.ts";
+
+// Opt-in page chrome, like the group label: initMetalearn() does not call it. The standalone page (main.ts) does;
+// an embedder that keeps its own sidebar grouping leaves it out.
+export { initCourseSidebar };
 
 let started = false;
 

@@ -10,9 +10,10 @@ import "@get-ouroboros/ouroboros-web/page";
 // After upstream's stylesheet, so the teal accent wins the cascade.
 import "./brand.css";
 import { setSessionGroupLabel } from "@get-ouroboros/ouroboros-web/extend";
-import { initMetalearn } from "./embed.ts";
+import { initCourseSidebar, initMetalearn } from "./embed.ts";
 
 initMetalearn();
-// No folder workspaces (the server sends no root), so every chat is in one sidebar group: the lobby and each
-// learning workspace's chats, which run in different folders. Name the group for that, not "Current directory".
+// The sidebar lists the lobby chats and each course with its chats, and a "New chat" button per course.
+initCourseSidebar();
+// Chats in neither (upstream's last group) keep a neutral heading, not "Current directory".
 setSessionGroupLabel("Chats");

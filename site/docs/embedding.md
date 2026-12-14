@@ -103,6 +103,8 @@ Set `maxChatsPerWorkspace` to cap them. A chat is open while its session is live
 
 The server tells the page about the chats with `learn.chats`: `{ type: "learn.chats", chats: [{ sessionId, workspaceId }], maxPerWorkspace? }` lists the user's live chats that are in a course (lobby chats are not listed) and carries the cap (absent: no cap). It is sent on connect and again to the user (to everyone in single-user use) whenever one of their sessions is added or removed.
 
+metalearn-web's page (`@get-ouroboros/metalearn-web/page`) shows this as a courses sidebar: a "Planning" group ("Welcome" for a user who can't author courses) for the lobby chats, with a button that starts a new lobby chat, then one group per course, courses with no open chat included, each with its chats and a "New chat" button. At the cap that button is disabled, with the hint "Close a chat to start another". A page of your own gets the same sidebar by calling `initCourseSidebar()` from `@get-ouroboros/metalearn-web` after `initMetalearn()`.
+
 ## Copy a course between workspaces
 
 `store.exportWorkspace(id)` returns a workspace's content as a plain object (`WorkspaceContent`): its name, goal and target, the skill map's topic, `technical` flag and subskills without levels or progress, and its references in order. Files carry their bytes and type, notes their title and exact text, and links their URL and title. A workspace with no skill map yet exports without one.
