@@ -72,6 +72,7 @@ const PURPOSE_LABEL: Record<ExamPurpose, string> = { placement: "Placement quiz"
 const KIND_NOUN = { exam: "exam", question: "question", exercise: "exercise" } as const;
 const DASH_ICON = { d: "M4.5 8h7" };
 const LOCK_ICON = { d: "M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" };
+const HELP_ICON = { d: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM6.2 6.3a1.9 1.9 0 1 1 2.7 1.7C8.3 8.3 8 8.7 8 9.3M8 11.5v.01" };
 const UP_ICON = { d: "M8 13V3M4 7l4-4 4 4" };
 const DOWN_ICON = { d: "M8 3v10M4 9l4 4 4-4" };
 
@@ -641,10 +642,14 @@ interface TermState {
 	/** Where the input is in the history: commands.length is the learner's own text (`draft`). */
 	pos: number;
 	draft: string;
-	running: boolean;
+	/** What the host terminal is busy with (a command, or a reset), if anything. */
+	busy: false | "running" | "resetting";
 	error: string;
 	/** Entries up to this seq are cleared from view (Ctrl+L); the log itself stays. */
 	clearedBefore: number;
+	/** After a reset (host): the seq of the last entry then. The shell starts afresh, so until an entry with a higher seq arrives the prompt
+	 *  is at the start ("."), and the first such entry ran there. */
+	freshAfter?: number;
 	/** Repaints the card's current terminal (replaced on each render). */
 	paint?: () => void;
 }
@@ -663,8 +668,8 @@ type VmState = { kind: "booting"; status: string; fraction: number; vm?: Vm } | 
 
 interface VmSession {
 	state: VmState;
-	/** The VM booted afresh although the exercise had been worked on before (a page reload). */
-	restarted: boolean;
+	/** Set when the VM booted afresh although the exercise had been worked on before: after a page reload, or the learner's reset. */
+	restarted?: "reload" | "reset";
 	/** The next logged command carries `vmRestarted`. */
 	markRestart: boolean;
 	/** A multi-node exercise: the tab (node index) the learner has open, kept across re-renders of the card. */
@@ -687,12 +692,13 @@ const vmPayload = (w: Widget): ExercisePayload | undefined => (w.payload.kind ==
 
 /** The widget's VM session, booting the VM on first use. */
 function vmSession(w: Widget, st: TermState): VmSession {
-	const key = widgetKey(w);
-	const existing = vmSessions.get(key);
-	if (existing) return existing;
-	const restarted = st.log.length > 0 || !!w.setupResult;
-	const session: VmSession = { state: { kind: "booting", status: "Starting the Linux VM…", fraction: 0 }, restarted, markRestart: restarted, selected: 0, logged: Promise.resolve(), ready: Promise.resolve(), closed: false };
-	vmSessions.set(key, session);
+	return vmSessions.get(widgetKey(w)) ?? startVmSession(w, st, st.log.length > 0 || !!w.setupResult ? "reload" : undefined);
+}
+
+/** Boots a new VM session for the widget (the caller has closed any old one). */
+function startVmSession(w: Widget, st: TermState, restarted: VmSession["restarted"]): VmSession {
+	const session: VmSession = { state: { kind: "booting", status: "Starting the Linux VM…", fraction: 0 }, restarted, markRestart: !!restarted, selected: 0, logged: Promise.resolve(), ready: Promise.resolve(), closed: false };
+	vmSessions.set(widgetKey(w), session);
 	session.ready = bootVmSession(w, st, session);
 	return session;
 }
@@ -823,7 +829,7 @@ async function runVerify(w: Widget, script: string): Promise<VmScriptResult> {
 function termState(w: Widget): TermState {
 	const key = `${w.workspaceId}:${w.id}`;
 	let st = terminals.get(key);
-	if (!st) terminals.set(key, (st = { log: [], input: "", pos: 0, draft: "", running: false, error: "", clearedBefore: 0 }));
+	if (!st) terminals.set(key, (st = { log: [], input: "", pos: 0, draft: "", busy: false, error: "", clearedBefore: 0 }));
 	// Not walking the history (at the learner's own text): stay there as entries arrive (a restored log, another tab's).
 	const atEnd = st.pos === st.log.length;
 	st.log = mergeEntries(st.log, w.terminal);
@@ -835,11 +841,13 @@ const commandsOf = (st: TermState) => st.log.map((e) => e.command);
 const lastCwd = (log: readonly TerminalEntry[]) => log[log.length - 1]?.cwd ?? ".";
 /** The directory command `e` ran in: the previous command's, or "." (the start) for the first one and after a VM restart
  *  (a fresh VM's shell starts in the home folder, whatever the old one's last directory was). */
-const cwdBefore = (log: readonly TerminalEntry[], e: TerminalEntry) => {
+const cwdBefore = (log: readonly TerminalEntry[], e: TerminalEntry, freshAfter?: number) => {
 	// In a multi-node exercise each node's terminal has its own directory: the previous command is the node's own.
 	let previous: TerminalEntry | undefined;
 	for (const x of log) if (x.node === e.node && x.seq < e.seq && (!previous || x.seq > previous.seq)) previous = x;
 	// A VM restart (a reload) starts every node afresh, though only the first command after it is marked.
+	// A host reset closes the shell: the first command after it starts in the scratch folder.
+	if (previous && freshAfter !== undefined && previous.seq <= freshAfter && e.seq > freshAfter) return ".";
 	if (e.vmRestarted || previous?.shellExited || (previous && log.some((x) => x.vmRestarted && x.seq > previous.seq && x.seq < e.seq))) return ".";
 	return previous?.cwd ?? ".";
 };
@@ -885,6 +893,82 @@ function termLogPane(visible: () => TerminalEntry[], before: (e: TerminalEntry) 
 	return { log, paint };
 }
 
+/** A small round "?" button with `text` in a tooltip next to a short `label`. The tooltip shows on hover (a mouse), on keyboard focus and
+ *  when the button is clicked (so touch works); Escape closes it, and it stays while the pointer is over it. */
+function helpTip(label: string, text: string): HTMLElement {
+	const wrap = el("span", s.help);
+	const button = wrap.appendChild(el("button", s.helpBtn));
+	button.type = "button";
+	button.setAttribute("aria-label", "About this terminal");
+	button.setAttribute("data-no-lock", "");
+	button.append(icon(HELP_ICON));
+	const tip = wrap.appendChild(el("div", s.helpTip, text));
+	tip.id = `help-${++counter}`;
+	tip.setAttribute("role", "tooltip");
+	tip.hidden = true;
+	button.setAttribute("aria-describedby", tip.id);
+	wrap.append(el("span", s.helpLabel, label));
+	/** A click keeps it open past the pointer leaving (and for touch, which has no hover). */
+	let pinned = false;
+	let hovered = false;
+	let focused = false;
+	const update = () => {
+		const on = !wrap.isConnected ? false : pinned || hovered || focused;
+		if (!tip.hidden === on) return;
+		tip.hidden = !on;
+		for (const [type, fn] of [["keydown", onKey], ["pointerdown", onDown]] as const) {
+			document.removeEventListener(type, fn as EventListener);
+			if (on) document.addEventListener(type, fn as EventListener);
+		}
+	};
+	const onKey = (e: KeyboardEvent) => {
+		if (!wrap.isConnected || e.key === "Escape") {
+			pinned = hovered = focused = false;
+			update();
+		}
+	};
+	const onDown = (e: PointerEvent) => {
+		if (wrap.isConnected && e.target instanceof Node && wrap.contains(e.target)) return;
+		pinned = hovered = focused = false;
+		update();
+	};
+	// The popover is inside the wrapper, so the pointer moving onto it does not leave the wrapper.
+	wrap.addEventListener("pointerenter", (e) => {
+		if (e.pointerType !== "mouse") return;
+		hovered = true;
+		update();
+	});
+	wrap.addEventListener("pointerleave", (e) => {
+		if (e.pointerType !== "mouse") return;
+		hovered = false;
+		update();
+	});
+	button.addEventListener("focus", () => {
+		focused = button.matches(":focus-visible");
+		update();
+	});
+	button.addEventListener("blur", () => {
+		focused = false;
+		update();
+	});
+	button.addEventListener("click", () => {
+		pinned = !pinned;
+		// Closing by click closes it even while the pointer is still over it.
+		if (!pinned) hovered = focused = false;
+		update();
+	});
+	return wrap;
+}
+
+/** The row above a terminal: the help tip on the left, the reset button on the right. */
+function termToolbar(label: string, description: string): { bar: HTMLElement; reset: HTMLButtonElement } {
+	const bar = el("div", s.termBar);
+	const reset = el("button", s.reset, "Reset");
+	reset.type = "button";
+	bar.append(helpTip(label, description), reset);
+	return { bar, reset };
+}
+
 /** The VM's state above the terminal: why it can't run, or what the learner should know once it does. */
 function paintVm(note: HTMLElement, v: VmSession) {
 	const { state } = v;
@@ -895,7 +979,9 @@ function paintVm(note: HTMLElement, v: VmSession) {
 				? `${state.error} You can still submit with a note for the tutor.`
 				: state.kind === "setup-failed"
 					? "The exercise could not be set up in the VM. The tutor has been told and will fix it; you can't run commands until then."
-					: v.restarted
+					: v.restarted === "reset"
+						? "You reset the Linux VM: the exercise's setup ran again and your earlier changes are gone."
+						: v.restarted
 						? "The Linux VM restarted (the page was reloaded): the exercise's setup ran again, and the changes you made in it earlier are gone."
 						: "";
 	note.hidden = !text;
@@ -909,19 +995,15 @@ function paintVm(note: HTMLElement, v: VmSession) {
  *  commands finish (logVmEntry), and appear in `st.log` when the server has them. */
 function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () => void): HTMLElement {
 	const root = el("div", s.termWrap);
-	const v = vmSession(w, st);
+	let v = vmSession(w, st);
 	const names = vmPayload(w)?.vmNodes ?? [];
 	const multi = names.length > 1;
-	const notice = root.appendChild(
-		el(
-			"p",
-			s.note,
-			multi
-				? `Each tab is a real terminal on one of ${names.length} Alpine Linux VMs (${names.join(", ")}) in your browser, on a private network where they reach each other by name. In each you are the user “user” (sudo works) in its home folder, and editors, pagers and full-screen programs such as vi, less and top work. Nothing in them touches your computer's files, and they can install packages with apk but reach nothing else on the internet. Each command you run is logged for your tutor, with the node it ran on. Click a terminal to type in it; Shift+Tab leaves it.`
-				: "This is a real terminal on an Alpine Linux VM in your browser: you are the user “user” (sudo works) in its home folder, and editors, pagers and full-screen programs such as vi, less and top work. Nothing in it touches your computer's files, and it can install packages with apk but reaches nothing else on the internet. Each command you run is logged for your tutor. Click the terminal to type in it; Shift+Tab leaves it.",
-		),
-	);
-	notice.style.marginTop = "14px";
+	const description =
+		multi
+			? `Each tab is a real terminal on one of ${names.length} Alpine Linux VMs (${names.join(", ")}) in your browser, on a private network where they reach each other by name. In each you are the user “user” (sudo works) in its home folder, and editors, pagers and full-screen programs such as vi, less and top work. Nothing in them touches your computer's files, and they can install packages with apk but reach nothing else on the internet. Each command you run is logged for your tutor, with the node it ran on. Click a terminal to type in it; Shift+Tab leaves it.`
+			: "This is a real terminal on an Alpine Linux VM in your browser: you are the user “user” (sudo works) in its home folder, and editors, pagers and full-screen programs such as vi, less and top work. Nothing in it touches your computer's files, and it can install packages with apk but reaches nothing else on the internet. Each command you run is logged for your tutor. Click the terminal to type in it; Shift+Tab leaves it.";
+	const { bar: toolbar, reset } = termToolbar("Linux VM terminal", description);
+	root.append(toolbar);
 	const vmNote = root.appendChild(el("p", s.note));
 	vmNote.setAttribute("role", "status");
 	vmNote.hidden = true;
@@ -993,6 +1075,8 @@ function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () =>
 	}
 
 	const paint = () => {
+		// A reset replaces the session in the map; the live card follows it.
+		v = vmSessions.get(widgetKey(w)) ?? v;
 		paintVm(vmNote, v);
 		const booting = v.state.kind === "booting" ? v.state : undefined;
 		const terms = v.state.kind === "ready" ? v.state.terms : undefined;
@@ -1036,6 +1120,9 @@ function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () =>
 		const shown = terms?.[multi ? selected : 0];
 		exited.hidden = !shown?.exited;
 		exitedText.textContent = multi ? `The shell on ${names[selected]} exited.` : "The shell exited.";
+		// data-busy only for the VM's own state: lock() handles offline and sending, and would keep a stale mark.
+		reset.disabled = !!booting || !learn.online || entry.sending;
+		reset.toggleAttribute("data-busy", !!booting);
 		restart.disabled = !learn.online || (shown ? restarting.has(shown) : false);
 		error.textContent = st.error;
 		onChange();
@@ -1060,6 +1147,22 @@ function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () =>
 			paint();
 		});
 	});
+	reset.addEventListener("click", () => {
+		void (async () => {
+			if (reset.disabled) return;
+			const ok = await confirmDialog({
+				title: "Reset the Linux VM?",
+				body: "The VM restarts from scratch and the exercise's setup runs again, so the changes you made in it are lost. Your tutor still sees the commands you already ran.",
+				confirmLabel: "Reset",
+			});
+			// The card may have been re-rendered, the widget closed or a send started while the dialog was open.
+			if (!ok || !root.isConnected || entry.sending || !learn.online || vmSessions.get(widgetKey(w)) !== v || st.paint !== paint) return;
+			closeVm(widgetKey(w));
+			v = startVmSession(w, st, "reset");
+			st.error = "";
+			paint();
+		})();
+	});
 	paint();
 	return root;
 }
@@ -1068,12 +1171,12 @@ function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () =>
 function terminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () => void): HTMLElement {
 	const root = el("div", s.termWrap);
 	const limits = `No interactive programs (editors, pagers, prompts). Each command stops after ${Math.round(TERMINAL_TIMEOUT_MS / 1000)} s.`;
-	const notice = root.appendChild(el("p", s.note, `Commands run for real on this computer, in this workspace's scratch folder, with your permissions. ${limits}`));
-	notice.style.marginTop = "14px";
+	const { bar: toolbar, reset } = termToolbar("Terminal on this computer", `Commands run for real on this computer, in this workspace's scratch folder, with your permissions. ${limits}`);
+	root.append(toolbar);
 	const panel = root.appendChild(el("div", s.term));
 	const { log, paint: paintLog } = termLogPane(
 		() => st.log.filter((e) => e.seq > st.clearedBefore),
-		(e) => cwdBefore(st.log, e),
+		(e) => cwdBefore(st.log, e, st.freshAfter),
 		"Type a command and press Enter.",
 	);
 	panel.append(log);
@@ -1095,11 +1198,14 @@ function terminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () => v
 
 	const paint = () => {
 		paintLog();
-		prompt.textContent = `${cwdLabel(lastCwd(st.log))} $`;
+		const fresh = st.freshAfter !== undefined && !st.log.some((e) => e.seq > st.freshAfter!);
+		prompt.textContent = `${cwdLabel(fresh ? "." : lastCwd(st.log))} $`;
+		reset.disabled = !!st.busy || !learn.online || entry.sending;
+		reset.toggleAttribute("data-busy", !!st.busy);
 		if (area.value !== st.input) area.value = st.input;
-		area.toggleAttribute("data-busy", st.running);
-		area.disabled = st.running || !learn.online || entry.sending;
-		running.replaceChildren(...(st.running ? [spinner(), document.createTextNode("running…")] : []));
+		area.toggleAttribute("data-busy", !!st.busy);
+		area.disabled = !!st.busy || !learn.online || entry.sending;
+		running.replaceChildren(...(st.busy ? [spinner(), document.createTextNode(st.busy === "resetting" ? "resetting…" : "running…")] : []));
 		error.textContent = st.error;
 		autosize(area);
 		onChange();
@@ -1108,7 +1214,7 @@ function terminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () => v
 
 	const run = async () => {
 		const command = st.input;
-		if (st.running || !command.trim()) return;
+		if (st.busy || !command.trim()) return;
 		const problem = commandProblem(command);
 		if (problem) {
 			st.error = problem;
@@ -1116,7 +1222,7 @@ function terminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () => v
 			return;
 		}
 		const hadFocus = document.activeElement === area;
-		st.running = true;
+		st.busy = "running";
 		st.error = "";
 		paint();
 		try {
@@ -1128,11 +1234,38 @@ function terminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () => v
 		} catch (e) {
 			st.error = e instanceof Error ? e.message : String(e);
 		}
-		st.running = false;
+		st.busy = false;
 		st.paint?.();
 		if (hadFocus) terminalInput(entry.root)?.focus({ preventScroll: true });
 	};
 
+	reset.addEventListener("click", () => {
+		void (async () => {
+			if (st.busy) return;
+			const ok = await confirmDialog({
+				title: "Reset the terminal?",
+				body: "The shell restarts in the scratch folder: its directory and variables are reset and the screen is cleared. Files you changed stay as they are, and your tutor still sees the commands you already ran.",
+				confirmLabel: "Reset",
+			});
+			if (!ok || !root.isConnected || entry.sending || !learn.online || st.busy) return;
+			st.busy = "resetting";
+			st.error = "";
+			paint();
+			try {
+				await ask({ type: "learn.resetTerminal", workspaceId: w.workspaceId, widgetId: w.id });
+				const last = st.log[st.log.length - 1]?.seq ?? 0;
+				st.clearedBefore = last;
+				st.freshAfter = last;
+				st.input = "";
+				st.draft = "";
+				st.pos = st.log.length;
+			} catch (e) {
+				st.error = e instanceof Error ? e.message : String(e);
+			}
+			st.busy = false;
+			st.paint?.();
+		})();
+	});
 	area.addEventListener("input", () => {
 		st.input = area.value;
 		st.pos = st.log.length;
@@ -1250,7 +1383,7 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 		if (term) {
 			const ready = terminalReady(term.log.length, answered === total);
 			progress.textContent = ready ? `${term.log.length} ${term.log.length === 1 ? "command" : "commands"} run` : "Run a command or write a note to submit.";
-			submit.disabled = !ready || term.running || !learn.online || entry.sending;
+			submit.disabled = !ready || !!term.busy || !learn.online || entry.sending;
 			return;
 		}
 		progress.textContent = progressText(p.kind, questions, values);
@@ -1303,7 +1436,7 @@ async function send(entry: Entry, w: Widget, questions: QuestionSpec[], values: 
 	const { blank } = answerProgress(questions, values);
 	const term = isTerminalWidget(w) ? termState(w) : undefined;
 	if (term) {
-		if (term.running) return;
+		if (term.busy) return;
 		if (!terminalReady(term.log.length, blank.length === 0)) {
 			error.textContent = "Run a command or write a note first.";
 			return;
@@ -1360,7 +1493,7 @@ async function send(entry: Entry, w: Widget, questions: QuestionSpec[], values: 
 /** Disables the inputs while offline or sending, and enables them again after. */
 function lock(entry: Entry) {
 	const locked = !learn.online || entry.sending;
-	for (const c of entry.root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>("input, textarea, button")) c.disabled = locked || c.hasAttribute("data-dk") || c.hasAttribute("data-busy") || c.hasAttribute("data-edge");
+	for (const c of entry.root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>("input, textarea, button")) if (!c.hasAttribute("data-no-lock")) c.disabled = locked || c.hasAttribute("data-dk") || c.hasAttribute("data-busy") || c.hasAttribute("data-edge");
 	(entry.root.querySelector("form") as (HTMLFormElement & { refresh?: () => void }) | null)?.refresh?.();
 	const submit = entry.root.querySelector<HTMLButtonElement>("button[data-primary]");
 	if (submit) submit.textContent = entry.sending ? "Sending\u2026" : (submit.dataset.label ?? "Submit");

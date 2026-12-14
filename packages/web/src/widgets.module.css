@@ -264,6 +264,23 @@ fieldset.question > legend + * { clear: both; }
 
 /* terminal exercises: the panel is dark in both themes, like a terminal; the learner's command line sits under the log. */
 .termWrap { margin-top: 14px; }
+.termBar { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 6px; }
+.help { display: inline-flex; align-items: center; gap: 8px; }
+.helpBtn {
+	display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 1px solid var(--line-strong); border-radius: 50%;
+	background: var(--bg); color: var(--text-soft); cursor: pointer;
+}
+.helpBtn svg { width: 16px; height: 16px; }
+.helpBtn:hover { color: var(--text); border-color: var(--text-soft); }
+.helpBtn:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; }
+.helpLabel { font: 500 12.5px/1.4 var(--sans); color: var(--text-soft); }
+/* Anchored to the toolbar (not the button) so it can't run off a narrow card; the ::before bridges the gap so the pointer can reach it. */
+.helpTip {
+	position: absolute; top: 100%; left: 0; z-index: 20; box-sizing: border-box; width: max-content; max-width: min(44ch, 100%); margin-top: 6px; padding: 8px 12px;
+	border: 1px solid var(--line-strong); border-radius: 10px; background: var(--raised); color: var(--text-soft); font: 400 13px/1.5 var(--sans); box-shadow: 0 6px 20px rgb(0 0 0 / 0.28);
+}
+.helpTip::before { content: ""; position: absolute; left: 0; right: 0; top: -8px; height: 8px; }
+.helpTip[hidden] { display: none; }
 .term {
 	--t-bg: #14161a; --t-text: #e6e6e1; --t-dim: #8d919a; --t-prompt: #8fc7a3; --t-err: #f08b7e; --t-info: #e0c27a;
 	display: flex; flex-direction: column; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--t-bg); color: var(--t-text);
