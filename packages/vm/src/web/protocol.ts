@@ -43,7 +43,7 @@ alias ls='ls --color=auto' ll='ls -l' grep='grep --color=auto'
 PS0='\e]133;$__ml_n;C;$(HISTTIMEFORMAT= history 1 | base64 -w0)\a'
 __ml_done() { local st=$?; printf '\e]133;%s;D;%s;%s\a' "$__ml_n" "$st" "$(printf %s "$PWD" | base64 -w0)"; }
 PROMPT_COMMAND=__ml_done
-PS1='\[\e[1;32m\]\u@alpine\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
+PS1='\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
 `;
 
 /** `pwd` as the entry shows it: "." for the home, a path relative to it below it, absolute elsewhere. */

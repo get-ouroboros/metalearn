@@ -28,6 +28,10 @@ describe("shell setup", () => {
 		expect(SHELL_RC).not.toContain("${");
 		expect(SHELL_ARGS).toContain("-i");
 	});
+	test("the prompt shows the VM's host name (a multi-node exercise's node name)", () => {
+		expect(SHELL_RC).toContain(String.raw`\u@\h`);
+		expect(SHELL_RC).not.toContain("@alpine");
+	});
 	test("the rc is valid bash", () => {
 		const r = Bun.spawnSync(["bash", "-n"], { stdin: new TextEncoder().encode(SHELL_RC) });
 		expect(r.stderr.toString()).toBe("");

@@ -55,8 +55,11 @@ if ! grep -q '/community$' "$f"; then
 fi
 `;
 
-/** The learner's shell (INSTALL_SHELL), once the repositories are usable. */
+/** The learner's shell (INSTALL_SHELL), once the repositories are usable, and the host name its prompt shows: "alpine",
+ *  which a multi-node exercise's lab script (labGuestScript) then replaces with the node's name. */
 export const PREPARE_SHELL = `set -e
+hostname alpine
+echo alpine > /etc/hostname
 ${INSTALL_SHELL}`;
 
 /** Runs `script` as root on every node at the same time, with ML_NODE and ML_NODES set, and reports one result. A single VM

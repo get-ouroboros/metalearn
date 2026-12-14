@@ -1,5 +1,5 @@
 // Checks the learner's terminal of "vm" exercises for real: boots Alpine under Bun (unkernel/node, a direct network: it
-// needs the Alpine mirror), installs bash and the rc file the way packages/vm/src/web/vm.ts does (INSTALL_SHELL), starts the shell on a
+// needs the Alpine mirror), installs bash and the rc file and names the host the way packages/vm/src/web/vm.ts does (PREPARE_SHELL), starts the shell on a
 // pty with packages/vm/src/web/shell.ts's own code and types commands into it as a learner would, including full-screen programs, an
 // interactive prompt, Ctrl-C and `exit`. It asserts on the entries the page would log. Not part of `bun test` (it
 // downloads the image and a package).
@@ -7,9 +7,10 @@
 
 import { createKernel, directBackend, fetchDistro } from "unkernel/node";
 import { MAX_TERMINAL_OUTPUT } from "@get-ouroboros/metalearn-protocol";
+import { PREPARE_SHELL } from "@get-ouroboros/metalearn-vm/web/cluster";
 import { GIT_PROVISION } from "@get-ouroboros/metalearn-vm/web/git";
 import { FULLSCREEN_NOTE, type CommandResult } from "@get-ouroboros/metalearn-vm/web/protocol";
-import { INSTALL_SHELL, spawnShell, type VmShell } from "@get-ouroboros/metalearn-vm/web/shell";
+import { spawnShell, type VmShell } from "@get-ouroboros/metalearn-vm/web/shell";
 
 const vm = await createKernel({ distro: await fetchDistro("alpine"), net: directBackend(), memoryMiB: 512 });
 let failures = 0;
@@ -27,7 +28,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 try {
 	await root("sed -i 's|^https://|http://|' /etc/apk/repositories");
 	const t0 = performance.now();
-	const installed = await root(INSTALL_SHELL);
+	const installed = await root(PREPARE_SHELL);
 	console.log(`install bash + rc: ${Math.round(performance.now() - t0)} ms, ${installed.trim().split("\n").pop()}`);
 
 	let screen = "";

@@ -79,7 +79,7 @@ test("prepareVm: no features, nothing provisioned; the lab network joins every n
 	const nodes = [fake("control"), fake("worker")];
 	const provision = await prepareVm(nodes.map((node) => ({ node })), lab, [], () => {});
 	expect(provision).toBeUndefined();
-	for (const n of nodes) expect(n.scripts.some((s) => s.includes(`hostname ${n.name}`))).toBe(true);
+	for (const n of nodes) expect(n.scripts.findIndex((s) => s.includes(`hostname ${n.name}`))).toBeGreaterThan(n.scripts.indexOf(PREPARE_SHELL));
 });
 
 test("prepareVm: git goes on every node, in one combined result", async () => {
@@ -162,6 +162,7 @@ test("prepareVm progress: the mirror and the shell are separate scripts", async 
 	expect(node.scripts).toEqual([PREPARE_MIRROR, PREPARE_SHELL]);
 	expect(PREPARE_MIRROR).toContain("/etc/apk/repositories");
 	expect(PREPARE_SHELL).toContain("apk add --no-progress bash");
+	expect(PREPARE_SHELL).toContain("hostname alpine");
 });
 
 /** A node that reports the steps `steps` (text, fraction) to the `onStep` of each script it runs. */
