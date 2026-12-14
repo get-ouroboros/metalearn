@@ -1,10 +1,15 @@
 # Handoff: what the ouroboros packages still need for clean reuse
 
-metalearn is built on `@get-ouroboros/ouroboros-server`, `@get-ouroboros/ouroboros-web` and `@get-ouroboros/ouroboros-terminal` **6.7.0**. This lists only what needs a change in the upstream ouroboros packages.
+metalearn is built on `@get-ouroboros/ouroboros-core`, `@get-ouroboros/ouroboros-server`, `@get-ouroboros/ouroboros-client`, `@get-ouroboros/ouroboros-web` and `@get-ouroboros/ouroboros-terminal` **7.0.0**. This lists only what needs a change in the upstream ouroboros packages.
 
 ## Still open
 
 Nothing.
+
+## Resolved in 7.0.0
+
+- The core/server split: metalearn depends on `@get-ouroboros/ouroboros-core` and imports the domain from it (sessions, backends, stores, `toolUseIdOf`, `compiled` from `/compiled`), the host utilities (`startServer`, `qrCode`, `ServerExtension` and the like) from `@get-ouroboros/ouroboros-server`, and the shared types (`AgentEvent`, `Backend`, `Effort`, `EFFORTS`, `FixedRole`, `SessionEvent`, `TurnResult`) from `@get-ouroboros/ouroboros-protocol`. No deep imports into the server are left.
+- The client/web split: the page imports the connection, bus, state and `storageKey` from `@get-ouroboros/ouroboros-client`, the extension points and panes from `@get-ouroboros/ouroboros-web/extend`, the UI kit from `@get-ouroboros/ouroboros-web/ui` and upstream's page entry from `@get-ouroboros/ouroboros-web/page`. No `ouroboros-web/src/*` imports are left.
 
 ## Resolved in 6.7.0
 
