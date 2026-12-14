@@ -144,6 +144,9 @@ export interface MetalearnOptions {
 	 *  them, e.g. `(o) => new ClaudeBackend({ ...tutorBackendOptions(o), configure: wrap(tutorBackendOptions(o).configure) })`,
 	 *  or a fake in tests. Default: createTutorBackend (the Claude-backed tutor). */
 	createTutor?: SessionDeps["createTutor"];
+	/** Writes the title of an author's lobby (course planning) session from its first message, or a fake in tests.
+	 *  Default: upstream's generateTitle, with a prompt for the course being planned. */
+	generateTitle?: SessionDeps["generateTitle"];
 	/** Added to the environment of every query of the tutor and its side chats, idle ones (model list) included, merged
 	 *  over process.env. A function is asked at each query with the session's owner (undefined in single-user use). */
 	env?: EnvOption;
@@ -295,6 +298,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			feedback,
 			...(authenticate && { feedbackFor: feedbackOf }),
 			createTutor: options.createTutor,
+			generateTitle: options.generateTitle,
 			env: options.env,
 			forceTutor: options.tutor,
 			onUsage: options.onUsage,

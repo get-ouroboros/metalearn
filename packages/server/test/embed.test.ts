@@ -365,6 +365,7 @@ test("with tutor fixed for a user, the server refuses their model and effort cha
 		home: join(base, "home"),
 		onWarning: () => {},
 		createTutor: (o) => new FakeTutor(o),
+		generateTitle: async () => undefined,
 		authenticate: (req) => req.headers.get("x-user") ?? undefined,
 		tutor: (owner) => (owner === "member" ? memberFix : undefined),
 	});
