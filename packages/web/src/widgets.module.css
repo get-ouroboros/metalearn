@@ -329,8 +329,10 @@ fieldset.question > legend + * { clear: both; }
 	background: transparent; color: var(--muted); font: 500 13px/1.4 var(--sans); white-space: nowrap; cursor: pointer;
 }
 .vmTab:focus-visible { outline: 2px solid var(--clay); outline-offset: -2px; }
-.vmTab:hover:not([aria-selected="true"]) { color: var(--text); }
-.vmTab[aria-selected="true"] { background: var(--raised); color: var(--text); box-shadow: 0 1px 2px rgba(31, 30, 29, 0.12); }
+/* scoped under .vmTabs to outrank upstream's `button:hover:not(:disabled) { background: var(--sunken) }` (global.css), which would
+   otherwise paint over the selected tab's raised background on hover */
+.vmTabs > .vmTab:hover:not([aria-selected="true"]) { background: transparent; color: var(--text); }
+.vmTabs > .vmTab[aria-selected="true"] { background: var(--raised); color: var(--text); box-shadow: 0 1px 2px rgba(31, 30, 29, 0.12); }
 .vmTab[data-exited="true"]::after { content: "stopped"; color: var(--danger); font-size: 11px; }
 .vmTabAddr { color: var(--muted); font: 400 11.5px/1 var(--mono); font-variant-numeric: tabular-nums; }
 .vmTabPanel { min-width: 0; }
