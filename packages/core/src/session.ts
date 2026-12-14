@@ -18,6 +18,7 @@ import {
 	SessionManager,
 	SessionStore,
 	type ApiUsage,
+	generateTitle as upstreamGenerateTitle,
 } from "@get-ouroboros/ouroboros-core";
 import type { Backend, Effort, FixedRole } from "@get-ouroboros/ouroboros-protocol";
 import { TUTOR } from "./defaults.ts";
@@ -28,6 +29,15 @@ import { type LearnStoreApi, openClosedBook } from "@get-ouroboros/metalearn-pro
 
 /** The title of a session outside any workspace. */
 export const LOBBY_TITLE = "Welcome";
+
+/** The system prompt for a lobby session's title: the first message is a learner's to the course Planner. Like
+ *  upstream's TITLE_PROMPT, but the title names the course being planned. */
+export const PLAN_TITLE_PROMPT =
+	"Write a 2–6 word title for the course being planned, from the message in <task> tags. The message is addressed to a course Planner: " +
+	"do not answer it or comment on it. The title names the subject of the course, such as \"Linear algebra basics\". " +
+	"Images sent with the message are part of it: use them to tell what the course is about. Files attached to it are listed by name. " +
+	"If the message names no subject (a greeting such as \"hi\"), reply with \"New course\". " +
+	"Reply with the title only, no quotes or trailing punctuation.";
 
 export interface TutorConfig {
 	/** `claude:<model id>`. */
@@ -77,6 +87,8 @@ export interface SessionDeps {
 	/** The most live sessions one owner may have in one workspace (lobby sessions never count); default: no cap.
 	 *  newWorkspaceChat and forks (sessionBuilder, assertCanFork) are refused at it; opening a workspace never exceeds it. */
 	maxChatsPerWorkspace?: number;
+	/** Writes a lobby planning session's title (tests). Default: upstream's generateTitle. */
+	generateTitle?: typeof upstreamGenerateTitle;
 }
 
 /** Makes live session `id`'s tutor fix what `forceTutor` says for its owner now (Session.setFixed), so a host that
@@ -245,8 +257,23 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 		features: { loop: false, questions: false, suggestions: false, research: false },
 		kinds: ["claude"],
 		yolo,
-		// The workspace's name, with no model call; the lobby is "Welcome".
-		generateTitle: async (_text, dir) => deps.store.workspaceByDir(dir)?.name ?? LOBBY_TITLE,
+		// A workspace's chat is titled with the workspace's name, with no model call. A lobby chat of an author is titled
+		// for the course being planned, from its first message; a learner's lobby (no planning) stays "Welcome".
+		generateTitle: async (text, dir, images, files) => {
+			const workspace = deps.store.workspaceByDir(dir);
+			if (workspace) return workspace.name;
+			if (!(deps.canAuthor?.(owner) ?? true)) return LOBBY_TITLE;
+			// Upstream's title query can't take the host's env or settingSources yet: a host that routes the tutor through
+			// `env` or keeps user settings out gets no title model call, so it isn't bypassed. A test's generateTitle runs anyway.
+			if (!deps.generateTitle && (deps.env || deps.userSettings === false)) return LOBBY_TITLE;
+			const title = await (deps.generateTitle ?? upstreamGenerateTitle)(
+				text,
+				{ prompt: PLAN_TITLE_PROMPT, ...(deps.onUsage && { onApiUsage: (u: ApiUsage) => deps.onUsage?.(owner, u) }) },
+				images,
+				files,
+			);
+			return title ?? LOBBY_TITLE;
+		},
 		restore: resume?.restore && { ...resume.restore, events: redactHistory(resume.restore.events) },
 		peers,
 	});

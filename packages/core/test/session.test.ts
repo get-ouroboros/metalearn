@@ -6,7 +6,7 @@ import { type ApiUsage, ClaudeBackend, loadSaved } from "@get-ouroboros/ouroboro
 import { LearnStore } from "../src/db.ts";
 import { TUTOR } from "../src/defaults.ts";
 import type { FixedRole } from "@get-ouroboros/ouroboros-protocol";
-import { assertCanFork, buildSession, LOBBY_TITLE, newWorkspaceChat, workspaceChats, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, pauseSideChatsOnClosedBook, SIDE_REFUSED, syncTutorFixed } from "../src/session.ts";
+import { assertCanFork, buildSession, LOBBY_TITLE, PLAN_TITLE_PROMPT, newWorkspaceChat, workspaceChats, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, pauseSideChatsOnClosedBook, SIDE_REFUSED, syncTutorFixed } from "../src/session.ts";
 import { FakeTutor } from "../src/testing.ts";
 
 const dirs: string[] = [];
@@ -33,6 +33,8 @@ function setup(over: Partial<SessionDeps> = {}) {
 			tutors.push(t);
 			return t;
 		},
+		// no title model in tests
+		generateTitle: async () => undefined,
 		...over,
 	};
 	const sessions = createSessionManager(deps);
@@ -40,8 +42,15 @@ function setup(over: Partial<SessionDeps> = {}) {
 	return { base, store, deps, sessions, tutors };
 }
 
-test("one agent, the Tutor; the loop is off; the title is the workspace's name, or Welcome", async () => {
-	const { deps, store, sessions } = setup();
+test("one agent, the Tutor; the loop is off; the title is the workspace's name; a lobby's is written for the course being planned", async () => {
+	const calls: { text: string; prompt?: string }[] = [];
+	let reply: string | undefined = "Linear algebra basics";
+	const { deps, store, sessions } = setup({
+		generateTitle: async (text, options) => {
+			calls.push({ text, prompt: typeof options === "string" ? undefined : options?.prompt });
+			return reply;
+		},
+	});
 	const ws = store.createWorkspace({ name: "Linear algebra" });
 	const { session } = sessions.add("s1", undefined, store.dirOf(ws.id));
 	expect(session.snapshot().agents).toEqual([{ id: TUTOR, label: "Tutor" }]);
@@ -50,13 +59,76 @@ test("one agent, the Tutor; the loop is off; the title is the workspace's name, 
 	await session.chat(TUTOR, "hello");
 	await Bun.sleep(20);
 	expect(session.title).toBe("Linear algebra");
+	expect(calls).toEqual([]);
 
 	const lobby = buildSession(deps, "lobby", () => undefined);
 	closers.push(() => lobby.close());
 	expect(lobby.cwd).toBe(store.workspacesRoot);
-	await lobby.chat(TUTOR, "hi");
+	await lobby.chat(TUTOR, "teach me linear algebra");
 	await Bun.sleep(20);
-	expect(lobby.title).toBe(LOBBY_TITLE);
+	expect(lobby.title).toBe("Linear algebra basics");
+	expect(calls).toEqual([{ text: "teach me linear algebra", prompt: PLAN_TITLE_PROMPT }]);
+
+	// no title from the model: the lobby's fixed one
+	reply = undefined;
+	const failed = buildSession(deps, "lobby2", () => undefined);
+	closers.push(() => failed.close());
+	await failed.chat(TUTOR, "hi");
+	await Bun.sleep(20);
+	expect(failed.title).toBe(LOBBY_TITLE);
+	expect(calls).toHaveLength(2);
+
+	// an owner who can't author courses has no planning: Welcome, with no model call
+	deps.canAuthor = () => false;
+	const learner = buildSession(deps, "lobby3", () => undefined, undefined, undefined, "u1");
+	closers.push(() => learner.close());
+	await learner.chat(TUTOR, "teach me linear algebra");
+	await Bun.sleep(20);
+	expect(learner.title).toBe(LOBBY_TITLE);
+	expect(calls).toHaveLength(2);
+});
+
+test("a lobby's title query gets the message's images and files, and its usage counts for the owner", async () => {
+	const seen: { images?: unknown; files?: readonly string[]; reports: boolean }[] = [];
+	const used = { model: "claude-haiku-5-5", input: 10, output: 3, cacheWrite: 0, cacheRead: 0 } as ApiUsage;
+	const got: [string | undefined, ApiUsage][] = [];
+	const { deps } = setup({
+		onUsage: (owner, u) => void got.push([owner, u]),
+		generateTitle: async (_text, options, images, files) => {
+			const o = typeof options === "string" ? {} : (options ?? {});
+			seen.push({ images, files, reports: !!o.onApiUsage });
+			o.onApiUsage?.(used);
+			return "Watercolour painting";
+		},
+	});
+	const image = { mimeType: "image/png" as const, data: "iVBORw0KGgo=" };
+	const lobby = buildSession(deps, "lobby", () => undefined, undefined, undefined, "u1");
+	closers.push(() => lobby.close());
+	await lobby.chat(TUTOR, "a course like this", [image], undefined, [{ name: "syllabus.txt", data: Buffer.from("week 1").toString("base64") }]);
+	await Bun.sleep(20);
+	expect(lobby.title).toBe("Watercolour painting");
+	expect(seen).toEqual([{ images: [image], files: ["syllabus.txt"], reports: true }]);
+	expect(got).toEqual([["u1", used]]);
+
+	// without onUsage, no usage callback is passed
+	delete deps.onUsage;
+	const other = buildSession(deps, "lobby2", () => undefined, undefined, undefined, "u1");
+	closers.push(() => other.close());
+	await other.chat(TUTOR, "teach me watercolour");
+	await Bun.sleep(20);
+	expect(seen[1]).toMatchObject({ reports: false });
+});
+
+test("a host that routes the tutor through env or keeps user settings out gets no title model call", async () => {
+	for (const over of [{ env: { ANTHROPIC_BASE_URL: "http://x" } }, { userSettings: false }] satisfies Partial<SessionDeps>[]) {
+		const { deps } = setup(over);
+		delete deps.generateTitle;
+		const lobby = buildSession(deps, "lobby", () => undefined);
+		closers.push(() => lobby.close());
+		await lobby.chat(TUTOR, "teach me linear algebra");
+		await Bun.sleep(20);
+		expect(lobby.title).toBe(LOBBY_TITLE);
+	}
 });
 
 test("the factory: the tutor gets the store and cwd, a side chat is side; only Claude models", () => {
