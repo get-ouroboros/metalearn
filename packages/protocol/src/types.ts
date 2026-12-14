@@ -660,6 +660,13 @@ export interface LevelEvidenceReport {
 	missing: string[];
 }
 
+/** How the tutor runs code: in the OS sandbox, without it, or not at all. */
+export type CodeMode = "sandbox" | "open" | "off";
+
+/** What the tutor's prompt says about running code and terminal exercises: how it runs code, whether terminal
+ *  exercises may run in the learner's browser VM, and on the learner's own computer (never without code running). */
+export type ExerciseSettings = { code: "off"; vm: boolean; hostTerminal: false } | { code: "sandbox" | "open"; vm: boolean; hostTerminal: boolean };
+
 export interface LearnStoreApi {
 	readonly home: string;
 	/** <home>/workspaces: the SessionManager root. */
@@ -686,6 +693,10 @@ export interface LearnStoreApi {
 	/** The ouroboros session last used for the workspace, to resume. */
 	lastSession(id: string): string | undefined;
 	setLastSession(id: string, sessionId: string): void;
+	/** The exercise settings the tutor's recorded system prompt (or its latest settings note) in that Claude conversation
+	 *  reflects; undefined when none was recorded (a chat from before this, a fork). */
+	promptSettings(claudeSessionId: string): ExerciseSettings | undefined;
+	setPromptSettings(claudeSessionId: string, settings: ExerciseSettings): void;
 
 	listReferences(id: string): Reference[];
 	addFile(id: string, input: { name: string; mimeType?: string; data: Uint8Array }): Reference;

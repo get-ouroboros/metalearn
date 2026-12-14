@@ -689,7 +689,7 @@ test("a database from before terminal exercises and plans migrates", () => {
 	const id = store.createWorkspace({ name: "Old" }).id;
 	store.close();
 	const raw = new Database(join(home, "metalearn.db"));
-	raw.exec("DROP TABLE plans; DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; PRAGMA user_version = 1");
+	raw.exec("DROP TABLE tutor_prompts; DROP TABLE plans; DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; PRAGMA user_version = 1");
 	raw.close();
 	const again = new LearnStore(home);
 	stores.push(again);
@@ -1085,7 +1085,7 @@ test("migration: a database created before owners gets the owner columns", () =>
 	first.close();
 	const raw = new Database(join(home, "metalearn.db"));
 	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
-	raw.exec(`ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE plans DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 3}`);
+	raw.exec(`DROP TABLE tutor_prompts; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE plans DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 4}`);
 	raw.close();
 	const store = new LearnStore(home);
 	stores.push(store);
@@ -1158,7 +1158,7 @@ test("migration: a database from before vm exercises gets the setup, verify and 
 	first.close();
 	const raw = new Database(join(home, "metalearn.db"));
 	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
-	raw.exec(`ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 2}`);
+	raw.exec(`DROP TABLE tutor_prompts; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 3}`);
 	raw.close();
 	const store = new LearnStore(home);
 	stores.push(store);
@@ -1191,4 +1191,23 @@ test("vmNodes: vm exercises only, 2 to 3 unique valid names; a terminal entry ke
 	expect(store.addTerminalEntry(id, w.id, entry("ls", { node: "b" })).node).toBe("b");
 	expect(store.terminalLog(id, w.id)[0]!.node).toBe("b");
 	expect(store.addTerminalEntry(id, w.id, entry("ls")).node).toBeUndefined();
+});
+
+test("promptSettings: round trip, upsert, and a database from before them migrates", () => {
+	const home = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-db-")));
+	homes.push(home);
+	const first = new LearnStore(home);
+	first.close();
+	const raw = new Database(join(home, "metalearn.db"));
+	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
+	raw.exec(`DROP TABLE tutor_prompts; PRAGMA user_version = ${v - 1}`);
+	raw.close();
+	const store = new LearnStore(home);
+	stores.push(store);
+	expect(store.promptSettings("c-1")).toBeUndefined();
+	store.setPromptSettings("c-1", { code: "open", vm: true, hostTerminal: false });
+	expect(store.promptSettings("c-1")).toEqual({ code: "open", vm: true, hostTerminal: false });
+	store.setPromptSettings("c-1", { code: "off", vm: false, hostTerminal: false });
+	expect(store.promptSettings("c-1")).toEqual({ code: "off", vm: false, hostTerminal: false });
+	expect(store.promptSettings("c-2")).toBeUndefined();
 });

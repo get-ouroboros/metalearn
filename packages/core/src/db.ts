@@ -6,7 +6,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { isPartsAnswer, ANSWER_FORMATS, CHOICE_FORMATS, type Answers, type Attempt, type CoursePlan, type DraftFile, MAX_PLAN_NOTES_CHARS, type PlanSnapshot, type PlannedSubskill, CHECKS, type Check, DEFAULT_TARGET, EXAM_PURPOSES, type ExamPayload, type Grade, LEVELS, type Level, type TargetLevel, type LearnStoreApi, isClosedBook, ITEM_FORMATS, MAX_CHOICES, MAX_ITEMS, MAX_NOTE_CHARS, MAX_PARTS, MIN_PARTS, PART_FORMATS, MAX_REFERENCE_BYTES, MAX_REFERENCES, DONT_KNOW, EXERCISE_FORMATS, isTerminalExercise, isVmExercise, MAX_VM_SCRIPT_CHARS, TERMINAL_ENVIRONMENTS, VM_FEATURES, VM_MAX_NODES, VM_MIN_NODES, VM_NODE_NAME, terminalEnvironment, type VmScriptResult, SCRATCH_DIR, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, type TerminalEntry, MAX_SUBSKILLS, MAX_SUGGESTIONS, MIN_SUGGESTIONS, SUGGESTION_FORMATS, MIN_CHOICES, MIN_ITEMS, MIN_SUBSKILLS, type Misconception, type Phase, PHASES, type QuestionSpec, type Reference, type SkillMap, type Subskill, UNPROMPTED_CHECKS, VERDICTS, type Verdict, type Widget, type WidgetPayload, type WidgetStatus, type LevelEvidenceReport, type WorkspaceContent, type WorkspaceContentReference, type WorkspaceSnapshot, type WorkspaceSummary } from "@get-ouroboros/metalearn-protocol";
+import { isPartsAnswer, ANSWER_FORMATS, CHOICE_FORMATS, type Answers, type Attempt, type CoursePlan, type DraftFile, MAX_PLAN_NOTES_CHARS, type PlanSnapshot, type PlannedSubskill, CHECKS, type Check, DEFAULT_TARGET, EXAM_PURPOSES, type ExamPayload, type Grade, LEVELS, type Level, type TargetLevel, type LearnStoreApi, type ExerciseSettings, isClosedBook, ITEM_FORMATS, MAX_CHOICES, MAX_ITEMS, MAX_NOTE_CHARS, MAX_PARTS, MIN_PARTS, PART_FORMATS, MAX_REFERENCE_BYTES, MAX_REFERENCES, DONT_KNOW, EXERCISE_FORMATS, isTerminalExercise, isVmExercise, MAX_VM_SCRIPT_CHARS, TERMINAL_ENVIRONMENTS, VM_FEATURES, VM_MAX_NODES, VM_MIN_NODES, VM_NODE_NAME, terminalEnvironment, type VmScriptResult, SCRATCH_DIR, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, type TerminalEntry, MAX_SUBSKILLS, MAX_SUGGESTIONS, MIN_SUGGESTIONS, SUGGESTION_FORMATS, MIN_CHOICES, MIN_ITEMS, MIN_SUBSKILLS, type Misconception, type Phase, PHASES, type QuestionSpec, type Reference, type SkillMap, type Subskill, UNPROMPTED_CHECKS, VERDICTS, type Verdict, type Widget, type WidgetPayload, type WidgetStatus, type LevelEvidenceReport, type WorkspaceContent, type WorkspaceContentReference, type WorkspaceSnapshot, type WorkspaceSummary } from "@get-ouroboros/metalearn-protocol";
 
 /** Thrown for a refused write; message is the problems as plain sentences. */
 /** The problems with a list of subskills (count, slugs, duplicates, names, descriptions); `noun` names the owner ("plan"). */
@@ -430,6 +430,16 @@ ALTER TABLE terminal_log ADD COLUMN vm_restarted INTEGER NOT NULL DEFAULT 0;
 	`
 ALTER TABLE terminal_log ADD COLUMN node TEXT;
 `,
+	// the exercise settings each Claude conversation's tutor prompt reflects
+	`
+CREATE TABLE tutor_prompts (
+	session_id TEXT PRIMARY KEY,
+	code TEXT NOT NULL,
+	vm INTEGER NOT NULL,
+	host_terminal INTEGER NOT NULL,
+	updated_at TEXT NOT NULL
+);
+`,
 ];
 
 /** Owner ids that are safe folder names stay as they are; any other is "~" + lowercase hex of its UTF-8, which cannot
@@ -730,6 +740,18 @@ export class LearnStore implements LearnStoreApi {
 		this.row(id);
 		this.db.query("UPDATE workspaces SET last_session = ? WHERE id = ?").run(sessionId, id);
 		this.emit(id);
+	}
+
+	promptSettings(claudeSessionId: string): ExerciseSettings | undefined {
+		const r = this.db.query("SELECT code, vm, host_terminal FROM tutor_prompts WHERE session_id = ?").get(claudeSessionId) as { code: ExerciseSettings["code"]; vm: number; host_terminal: number } | null;
+		if (!r) return undefined;
+		return r.code === "off" ? { code: "off", vm: !!r.vm, hostTerminal: false } : { code: r.code, vm: !!r.vm, hostTerminal: !!r.host_terminal };
+	}
+
+	setPromptSettings(claudeSessionId: string, s: ExerciseSettings): void {
+		this.db
+			.query("INSERT INTO tutor_prompts (session_id, code, vm, host_terminal, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET code = excluded.code, vm = excluded.vm, host_terminal = excluded.host_terminal, updated_at = excluded.updated_at")
+			.run(claudeSessionId, s.code, s.vm ? 1 : 0, s.hostTerminal ? 1 : 0, this.now());
 	}
 
 	// --- references ---
