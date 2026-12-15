@@ -5,6 +5,7 @@ import { MAX_TERMINAL_OUTPUT, VM_PROVISION_TIMEOUT_MS, type VmFeature, type VmSc
 import { GIT_PROVISION } from "./git.ts";
 import { k3sAgentKubeconfig, k3sProvision, k3sWaitNodes, type K3sRole } from "./k3s.ts";
 import { labGuestScript, type LabSwitch } from "./net.ts";
+import { APK_MAIN_REPOSITORIES } from "./apk.ts";
 import { INSTALL_SHELL } from "./shell.ts";
 
 /** What the preparation and provisioning of a VM need of one of its nodes (packages/vm/src/web/vm.ts's BrowserNode; the real-VM check's too). */
@@ -45,7 +46,9 @@ export function nodeEnvScript(node: string, nodes: readonly string[]): string {
 export function randomToken(): string {
 	return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
-/** Plain HTTP for fetchRoutes: https:// repositories become http://, and the community repository joins main. */
+/** Plain HTTP for fetchRoutes: https:// repositories become http://, and the community repository joins main. It also writes
+ *  the main-only list (APK_MAIN_REPOSITORIES) the boot's installs use, because every `apk` call reads all the indexes and the
+ *  community one makes each call ~1.5 s slower. */
 export const PREPARE_MIRROR = `set -e
 f=/etc/apk/repositories
 sed -i 's|^https://|http://|' "$f"
@@ -53,6 +56,7 @@ if ! grep -q '/community$' "$f"; then
   main=$(grep '/main$' "$f" | head -n 1 || true)
   if [ -n "$main" ]; then echo "\${main%/main}/community" >> "$f"; fi
 fi
+grep '/main$' "$f" > ${APK_MAIN_REPOSITORIES} || true
 `;
 
 /** The learner's shell (INSTALL_SHELL), once the repositories are usable, and the host name its prompt shows: "alpine",

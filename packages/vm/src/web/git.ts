@@ -5,6 +5,7 @@
 // VM_GIT_HELPER_USAGE). Keep `$` followed by a brace out of this file: it is a template string.
 
 import { VM_GIT_HELPER_USAGE } from "@get-ouroboros/metalearn-protocol";
+import { APK_MAIN_SH } from "./apk.ts";
 import { ML_STEP_SH } from "./steps.ts";
 
 /** The helper's source: run as root it re-runs itself as `user`, so what it makes belongs to the learner. */
@@ -85,10 +86,10 @@ case $sub in
 esac
 `;
 
-/** Run as root once per boot, before the tutor's setup. It reports its steps (see steps.ts). */
+/** Run as root once per boot, before the tutor's setup. It installs git from main. It reports its steps (see steps.ts). */
 export const GIT_PROVISION = `set -e
-${ML_STEP_SH}ml_step 5 "Installing git…"
-apk add --no-progress git
+${ML_STEP_SH}${APK_MAIN_SH}ml_step 5 "Installing git…"
+apk_main git
 
 ml_step 70 "Configuring git…"
 

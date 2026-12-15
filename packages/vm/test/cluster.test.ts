@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { combineNodeResults, nodeEnvScript, PREPARE_MIRROR, PREPARE_SHELL, prepareVm, randomToken, runOnNodes, type ClusterNode } from "../src/web/cluster.ts";
+import { APK_MAIN_REPOSITORIES, APK_MAIN_SH } from "../src/web/apk.ts";
 import { labNodes, LabSwitch } from "../src/web/net.ts";
 import { MAX_TERMINAL_OUTPUT, type VmScriptResult } from "@get-ouroboros/metalearn-protocol";
 
@@ -79,7 +83,11 @@ test("prepareVm: no features, nothing provisioned; the lab network joins every n
 	const nodes = [fake("control"), fake("worker")];
 	const provision = await prepareVm(nodes.map((node) => ({ node })), lab, [], () => {});
 	expect(provision).toBeUndefined();
-	for (const n of nodes) expect(n.scripts.findIndex((s) => s.includes(`hostname ${n.name}`))).toBeGreaterThan(n.scripts.indexOf(PREPARE_SHELL));
+	for (const n of nodes) {
+		const shell = n.scripts.indexOf(PREPARE_SHELL);
+		expect(shell).toBeGreaterThanOrEqual(0);
+		expect(n.scripts.findIndex((s) => s.includes(`hostname ${n.name}`))).toBeGreaterThan(shell);
+	}
 });
 
 test("prepareVm: git goes on every node, in one combined result", async () => {
@@ -87,7 +95,7 @@ test("prepareVm: git goes on every node, in one combined result", async () => {
 	const nodes = [fake("control"), fake("worker")];
 	const provision = await prepareVm(nodes.map((node) => ({ node })), lab, ["git"], () => {});
 	expect(provision?.ok).toBe(true);
-	for (const n of nodes) expect(n.scripts.some((s) => s.includes("apk add --no-progress git"))).toBe(true);
+	for (const n of nodes) expect(n.scripts.some((s) => s.includes("Installing git…"))).toBe(true);
 	expect(provision?.output).toContain("== node control (exit 0) ==\n[git] control ok");
 	expect(provision?.output).toContain("== node worker (exit 0) ==\n[git] worker ok");
 });
@@ -161,7 +169,8 @@ test("prepareVm progress: the mirror and the shell are separate scripts", async 
 	await prepareVm([{ node }], undefined, [], () => {});
 	expect(node.scripts).toEqual([PREPARE_MIRROR, PREPARE_SHELL]);
 	expect(PREPARE_MIRROR).toContain("/etc/apk/repositories");
-	expect(PREPARE_SHELL).toContain("apk add --no-progress bash");
+	expect(PREPARE_SHELL).toContain("apk_main bash\n");
+	expect(PREPARE_MIRROR).toContain("/etc/apk/repositories.main");
 	expect(PREPARE_SHELL).toContain("hostname alpine");
 });
 
@@ -170,7 +179,7 @@ function stepping(name: string, steps: [string, number][]): ClusterNode {
 	return {
 		name,
 		runScript: async (script, _timeout, onStep) => {
-			if (script.includes("apk add --no-progress git") || script.includes("k3s server")) for (const [text, f] of steps) onStep?.(text, f);
+			if (script.includes("Installing git…") || script.includes("k3s server")) for (const [text, f] of steps) onStep?.(text, f);
 			return result(true, `${name} ok\n`);
 		},
 	};
@@ -212,4 +221,26 @@ test("prepareVm progress: several nodes with k3s, including the wait for every n
 	p.check();
 	for (const node of [0, 1]) expect(p.calls.some((c) => c.node === node)).toBe(true);
 	expect(p.calls.find((c) => c.text === "Waiting for every node to be Ready…")).toEqual({ node: 0, text: "Waiting for every node to be Ready…", fraction: 0.95 });
+});
+
+test("PREPARE_MIRROR writes the main-only list, which the main-only install uses when it is there", () => {
+	const dir = mkdtempSync(join(tmpdir(), "ml-mirror-"));
+	try {
+		const repos = join(dir, "repositories");
+		writeFileSync(repos, "https://example.org/alpine/v3.24/main\nhttps://example.org/alpine/v3.24/community\n");
+		// (without the sed -i line: its flags differ between BSD and GNU, and this only checks the lines after it)
+		const script = PREPARE_MIRROR.replaceAll("/etc/apk/repositories.main", join(dir, "main")).replaceAll("/etc/apk/repositories", repos).replace(/^sed -i .*\n/m, "");
+		expect(Bun.spawnSync(["sh", "-c", script]).exitCode).toBe(0);
+		expect(readFileSync(join(dir, "main"), "utf8")).toBe("https://example.org/alpine/v3.24/main\n");
+		expect(readFileSync(repos, "utf8")).toContain("/community");
+		// apk_main, with a stub apk that prints its arguments: from the main-only list when it has lines, else as plain apk add.
+		const apkMain = () => Bun.spawnSync(["sh", "-c", `apk() { printf '%s\\n' "$*"; }\n${APK_MAIN_SH.replaceAll(APK_MAIN_REPOSITORIES, join(dir, "main"))}apk_main bash git`]).stdout.toString();
+		expect(apkMain()).toBe(`add --no-progress --repositories-file ${join(dir, "main")} bash git\n`);
+		writeFileSync(join(dir, "main"), "");
+		expect(apkMain()).toBe("add --no-progress bash git\n");
+		rmSync(join(dir, "main"));
+		expect(apkMain()).toBe("add --no-progress bash git\n");
+	} finally {
+		rmSync(dir, { recursive: true });
+	}
 });

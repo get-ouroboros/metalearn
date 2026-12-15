@@ -14,6 +14,7 @@
 // against real kernels under Bun, over the same vsock path.
 
 import type { Vsock, VsockConnection } from "unkernel/web";
+import { APK_MAIN_SH } from "./apk.ts";
 import { VM_LAB_SUBNET, vmNodeAddress } from "@get-ouroboros/metalearn-protocol";
 
 /** Link MTU of `lab0`: unkernel's tunnel size; leaves k3s's VXLAN (50 bytes of overhead) a Pod MTU of 1230. */
@@ -218,18 +219,18 @@ while True:
 `;
 
 /** The script (POSIX sh, as root) that makes a guest a lab node: its host name, /etc/hosts entries, the bridge, and `lab0`
- *  holding its lab address with the subnet routed through it (the bridge creates the device, which lives as long as it runs). Needs the package mirror (python3). Idempotent. */
+ *  holding its lab address with the subnet routed through it (the bridge creates the device, which lives as long as it runs). Needs the package mirror (python3, installed from main). Idempotent. */
 export function labGuestScript(self: LabNode, nodes: readonly LabNode[], subnet: string = VM_LAB_SUBNET): string {
 	const bits = subnet.split("/")[1] ?? "24";
 	return `set -e
-hostname ${self.name}
+${APK_MAIN_SH}hostname ${self.name}
 echo ${self.name} > /etc/hostname
 sed -i '/# metalearn lab$/d' /etc/hosts
 cat >> /etc/hosts <<'__ML_HOSTS__'
 ${nodes.map((n) => `${n.address} ${n.name} ${n.name}.lab # metalearn lab`).join("\n")}
 __ML_HOSTS__
 if [ ! -e /run/ml-lab.ready ]; then
-	apk add --no-progress python3
+	apk_main python3
 	cat > /usr/local/bin/ml-lab-bridge <<'__ML_BRIDGE__'
 ${LAB_BRIDGE}__ML_BRIDGE__
 	setsid python3 /usr/local/bin/ml-lab-bridge </dev/null >/var/log/ml-lab.log 2>&1 &

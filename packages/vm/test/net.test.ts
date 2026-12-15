@@ -122,6 +122,7 @@ test("the guest script names the node, its peers and its lab address, and is val
 	expect(script).toContain("10.88.0.11 control control.lab");
 	expect(script).toContain("10.88.0.12 worker worker.lab");
 	expect(script).toContain(`ip addr add 10.88.0.12/24 dev ${LAB_INTERFACE}`);
+	expect(script).toContain("apk_main python3");
 	expect(script).not.toContain("${");
 	const r = Bun.spawnSync(["sh", "-n"], { stdin: new TextEncoder().encode(script) });
 	expect(r.stderr.toString()).toBe("");

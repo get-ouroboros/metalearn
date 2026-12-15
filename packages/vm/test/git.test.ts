@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { APK_MAIN_SH } from "../src/web/apk.ts";
 import { GIT_PROVISION, ML_GIT } from "../src/web/git.ts";
 import { VM_GIT_HELPER_USAGE } from "@get-ouroboros/metalearn-protocol";
 
@@ -11,7 +12,8 @@ test("ml-git embeds the documented usage and every subcommand", () => {
 });
 
 test("the provisioning script installs git and the helper, and embeds it whole", () => {
-	expect(GIT_PROVISION).toContain("apk add --no-progress git");
+	expect(GIT_PROVISION).toContain("apk_main git");
+	expect(GIT_PROVISION).toContain(APK_MAIN_SH);
 	expect(GIT_PROVISION).toContain("chmod 755 /usr/local/bin/ml-git");
 	expect(GIT_PROVISION).toContain(ML_GIT);
 	expect(GIT_PROVISION).not.toContain("${");

@@ -3,6 +3,7 @@
 // browser's worker kernel). The pure parts are in vm-protocol.ts.
 
 import type { Pty, PtyOptions } from "unkernel/web";
+import { APK_MAIN_SH } from "./apk.ts";
 import { CommandRecorder, newNonce, SHELL_ARGS, SHELL_RC, SHELL_RC_PATH, shellEnv, ShellStream, VM_HOME, type CommandResult, type ShellEvent } from "./protocol.ts";
 
 /** What a terminal on the VM reports. */
@@ -30,8 +31,9 @@ export interface PtyKernel {
 }
 
 /** Run as root once per boot, after the package repositories are usable: bash and its rc file. Alpine's base has only
- *  busybox ash, which can't tell the page which command was typed (no history, no PS0); less, top and vi are busybox's. */
-export const INSTALL_SHELL = `apk add --no-progress bash
+ *  busybox ash, which can't tell the page which command was typed (no history, no PS0); less, top and vi are busybox's.
+ *  Installs from main only (see apk.ts). */
+export const INSTALL_SHELL = `${APK_MAIN_SH}apk_main bash
 cat > ${SHELL_RC_PATH} <<'__ML_RC__'
 ${SHELL_RC}__ML_RC__
 chmod 644 ${SHELL_RC_PATH}
