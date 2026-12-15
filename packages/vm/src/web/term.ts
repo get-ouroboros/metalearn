@@ -63,6 +63,15 @@ export async function openVmTerminal(vm: Pick<VmNode, "openShell">, hooks: VmTer
 		},
 	});
 	view.terminal.textarea?.setAttribute("aria-label", "Terminal (Shift+Tab leaves it)");
+	// A wheel over the terminal is the terminal's: xterm consumes it only while its scrollback moves, so at the top or bottom of
+	// the scrollback (or with none yet) it would bubble and scroll the chat along. Ctrl+wheel (pinch-zoom) and sideways scrolls pass.
+	element.addEventListener(
+		"wheel",
+		(e) => {
+			if (!e.ctrlKey && Math.abs(e.deltaY) >= Math.abs(e.deltaX)) e.preventDefault();
+		},
+		{ passive: false },
+	);
 
 	const open = async () => {
 		const next = await vm.openShell(
