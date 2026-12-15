@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { combineNodeResults, nodeEnvScript, PREPARE_MIRROR, PREPARE_SHELL, prepareVm, randomToken, runOnNodes, type ClusterNode } from "../src/web/cluster.ts";
+import { combineNodeResults, nodeEnvScript, PREPARE_MIRROR, PREPARE_SHELL, prepareShell, prepareVm, randomToken, runOnNodes, type ClusterNode } from "../src/web/cluster.ts";
 import { APK_MAIN_REPOSITORIES, APK_MAIN_SH } from "../src/web/apk.ts";
 import { labNodes, LabSwitch } from "../src/web/net.ts";
-import { MAX_TERMINAL_OUTPUT, type VmScriptResult } from "@get-ouroboros/metalearn-protocol";
+import { MAX_TERMINAL_OUTPUT, type VmFeature, type VmScriptResult } from "@get-ouroboros/metalearn-protocol";
 
 const result = (ok: boolean, output: string, exitCode: number | null = ok ? 0 : 1, durationMs = 10): VmScriptResult => ({ ok, output, exitCode, durationMs });
 
@@ -84,7 +84,7 @@ test("prepareVm: no features, nothing provisioned; the lab network joins every n
 	const provision = await prepareVm(nodes.map((node) => ({ node })), lab, [], () => {});
 	expect(provision).toBeUndefined();
 	for (const n of nodes) {
-		const shell = n.scripts.indexOf(PREPARE_SHELL);
+		const shell = n.scripts.indexOf(prepareShell(["python3"]));
 		expect(shell).toBeGreaterThanOrEqual(0);
 		expect(n.scripts.findIndex((s) => s.includes(`hostname ${n.name}`))).toBeGreaterThan(shell);
 	}
@@ -221,6 +221,23 @@ test("prepareVm progress: several nodes with k3s, including the wait for every n
 	p.check();
 	for (const node of [0, 1]) expect(p.calls.some((c) => c.node === node)).toBe(true);
 	expect(p.calls.find((c) => c.text === "Waiting for every node to be Ready…")).toEqual({ node: 0, text: "Waiting for every node to be Ready…", fraction: 0.95 });
+});
+
+/** The scripts of the (first) node that install bash, when prepareVm prepares `names` with `features`. */
+async function installsFor(names: string[], features: VmFeature[]): Promise<string[]> {
+	const nodes = names.map((n) => fake(n));
+	await prepareVm(nodes.map((node) => ({ node })), names.length > 1 ? new LabSwitch(labNodes(names)) : undefined, features, () => {});
+	return nodes[0]!.scripts.filter((s) => /^apk_main bash/m.test(s));
+}
+
+test("prepareVm: one apk call at the shell step installs bash and what the boot needs", async () => {
+	expect(await installsFor([""], [])).toEqual([PREPARE_SHELL]);
+	expect((await installsFor([""], ["git"]))[0]).toContain("apk_main bash git\n");
+	expect((await installsFor(["a", "b"], []))[0]).toContain("apk_main bash python3\n");
+	const all = await installsFor(["a", "b"], ["git", "k3s"]);
+	expect(all).toHaveLength(1);
+	expect(all[0]).toContain("apk_main bash git python3\n");
+	expect(prepareShell(["git"])).toContain("hostname alpine");
 });
 
 test("PREPARE_MIRROR writes the main-only list, which the main-only install uses when it is there", () => {

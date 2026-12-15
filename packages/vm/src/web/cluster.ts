@@ -6,7 +6,7 @@ import { GIT_PROVISION } from "./git.ts";
 import { k3sAgentKubeconfig, k3sProvision, k3sWaitNodes, type K3sRole } from "./k3s.ts";
 import { labGuestScript, type LabSwitch } from "./net.ts";
 import { APK_MAIN_REPOSITORIES } from "./apk.ts";
-import { INSTALL_SHELL } from "./shell.ts";
+import { installShell } from "./shell.ts";
 
 /** What the preparation and provisioning of a VM need of one of its nodes (packages/vm/src/web/vm.ts's BrowserNode; the real-VM check's too). */
 export interface ClusterNode {
@@ -59,12 +59,18 @@ fi
 grep '/main$' "$f" > ${APK_MAIN_REPOSITORIES} || true
 `;
 
-/** The learner's shell (INSTALL_SHELL), once the repositories are usable, and the host name its prompt shows: "alpine",
- *  which a multi-node exercise's lab script (labGuestScript) then replaces with the node's name. */
-export const PREPARE_SHELL = `set -e
+/** The learner's shell (installShell), once the repositories are usable, and the host name its prompt shows: "alpine",
+ *  which a multi-node exercise's lab script (labGuestScript) then replaces with the node's name. `packages` are installed
+ *  in the same `apk` call as bash (prepareVm passes what the boot needs: git, python3). */
+export function prepareShell(packages: readonly string[] = []): string {
+	return `set -e
 hostname alpine
 echo alpine > /etc/hostname
-${INSTALL_SHELL}`;
+${installShell(packages)}`;
+}
+
+/** prepareShell() for bash alone. */
+export const PREPARE_SHELL = prepareShell();
 
 /** Runs `script` as root on every node at the same time, with ML_NODE and ML_NODES set, and reports one result. A single VM
  *  runs it as it is. */
@@ -128,7 +134,8 @@ export async function prepareVm(nodes: readonly PreparedNode[], lab: LabSwitch |
 			const mirror = await node.runScript(PREPARE_MIRROR, 120_000);
 			if (!mirror.ok) throw unprepared(mirror);
 			onProgress(i, "Installing bash for the terminal…", SHELL_AT);
-			const shell = await node.runScript(PREPARE_SHELL, 120_000);
+			// One apk call for everything the boot needs: each call reads the package indexes, which is slow.
+			const shell = await node.runScript(prepareShell([...(features.includes("git") ? ["git"] : []), ...(lab ? ["python3"] : [])]), 120_000);
 			if (!shell.ok) throw unprepared(shell);
 			if (lab) {
 				onProgress(i, "Joining the lab network…", JOIN_AT);

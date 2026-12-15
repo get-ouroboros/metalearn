@@ -219,7 +219,7 @@ while True:
 `;
 
 /** The script (POSIX sh, as root) that makes a guest a lab node: its host name, /etc/hosts entries, the bridge, and `lab0`
- *  holding its lab address with the subnet routed through it (the bridge creates the device, which lives as long as it runs). Needs the package mirror (python3, installed from main). Idempotent. */
+ *  holding its lab address with the subnet routed through it (the bridge creates the device, which lives as long as it runs). Needs the package mirror (python3, installed from main unless prepareVm already did). Idempotent. */
 export function labGuestScript(self: LabNode, nodes: readonly LabNode[], subnet: string = VM_LAB_SUBNET): string {
 	const bits = subnet.split("/")[1] ?? "24";
 	return `set -e
@@ -230,7 +230,7 @@ cat >> /etc/hosts <<'__ML_HOSTS__'
 ${nodes.map((n) => `${n.address} ${n.name} ${n.name}.lab # metalearn lab`).join("\n")}
 __ML_HOSTS__
 if [ ! -e /run/ml-lab.ready ]; then
-	apk_main python3
+	command -v python3 >/dev/null 2>&1 || apk_main python3
 	cat > /usr/local/bin/ml-lab-bridge <<'__ML_BRIDGE__'
 ${LAB_BRIDGE}__ML_BRIDGE__
 	setsid python3 /usr/local/bin/ml-lab-bridge </dev/null >/var/log/ml-lab.log 2>&1 &

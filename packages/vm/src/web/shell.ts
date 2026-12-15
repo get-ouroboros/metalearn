@@ -30,14 +30,20 @@ export interface PtyKernel {
 	spawn(file?: string, args?: readonly string[], opts?: PtyOptions): Promise<Pty>;
 }
 
-/** Run as root once per boot, after the package repositories are usable: bash and its rc file. Alpine's base has only
- *  busybox ash, which can't tell the page which command was typed (no history, no PS0); less, top and vi are busybox's.
+/** Run as root once per boot, after the package repositories are usable: bash (plus `extra`, other packages the boot needs,
+ *  so that one `apk` call, with its slow read of the package indexes, installs them all) and its rc file. Alpine's base has
+ *  only busybox ash, which can't tell the page which command was typed (no history, no PS0); less, top and vi are busybox's.
  *  Installs from main only (see apk.ts). */
-export const INSTALL_SHELL = `${APK_MAIN_SH}apk_main bash
+export function installShell(extra: readonly string[] = []): string {
+	return `${APK_MAIN_SH}apk_main bash${extra.map((p) => ` ${p}`).join("")}
 cat > ${SHELL_RC_PATH} <<'__ML_RC__'
 ${SHELL_RC}__ML_RC__
 chmod 644 ${SHELL_RC_PATH}
 `;
+}
+
+/** installShell() with bash alone. */
+export const INSTALL_SHELL = installShell();
 
 /** Starts the learner's bash (as `user`, in their home, no time limit) and reports its output and each finished command. */
 export async function spawnShell(kernel: PtyKernel, size: { cols: number; rows: number }, hooks: VmShellHooks): Promise<VmShell> {

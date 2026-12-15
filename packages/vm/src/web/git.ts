@@ -86,10 +86,10 @@ case $sub in
 esac
 `;
 
-/** Run as root once per boot, before the tutor's setup. It installs git from main. It reports its steps (see steps.ts). */
+/** Run as root once per boot, before the tutor's setup. It installs git from main unless prepareVm already did. It reports its steps (see steps.ts). */
 export const GIT_PROVISION = `set -e
 ${ML_STEP_SH}${APK_MAIN_SH}ml_step 5 "Installing git…"
-apk_main git
+command -v git >/dev/null 2>&1 || apk_main git
 
 ml_step 70 "Configuring git…"
 

@@ -12,7 +12,7 @@ test("ml-git embeds the documented usage and every subcommand", () => {
 });
 
 test("the provisioning script installs git and the helper, and embeds it whole", () => {
-	expect(GIT_PROVISION).toContain("apk_main git");
+	expect(GIT_PROVISION).toContain("command -v git >/dev/null 2>&1 || apk_main git");
 	expect(GIT_PROVISION).toContain(APK_MAIN_SH);
 	expect(GIT_PROVISION).toContain("chmod 755 /usr/local/bin/ml-git");
 	expect(GIT_PROVISION).toContain(ML_GIT);
