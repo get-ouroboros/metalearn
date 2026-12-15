@@ -40,9 +40,9 @@
     "@get-ouroboros/metalearn-client": "workspace:*",
     "@get-ouroboros/metalearn-protocol": "workspace:*",
     "@get-ouroboros/metalearn-vm": "workspace:*",
-    "@get-ouroboros/ouroboros-client": "^7.6.0",
-    "@get-ouroboros/ouroboros-protocol": "^7.6.0",
-    "@get-ouroboros/ouroboros-web": "^7.6.0"
+    "@get-ouroboros/ouroboros-client": "^7.10.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.10.0",
+    "@get-ouroboros/ouroboros-web": "^7.10.0"
   },
   "devDependencies": {
     "vite": "^8.4.2"
