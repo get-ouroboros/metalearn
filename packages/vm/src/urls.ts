@@ -2,10 +2,16 @@
 // scripts/vm-k3s-check.ts). The server side of these routes is packages/vm/src/server.ts (proxyApk, proxyRegistry).
 
 import { VM_APK_PATH, VM_DISTRO_PATH, VM_REGISTRY_PATH } from "@get-ouroboros/metalearn-protocol";
+import unkernelPackage from "unkernel/package.json" with { type: "json" };
 
-/** The URL of the Alpine image to boot from: the token (when the page has one) goes in the query. */
+/** The bundled unkernel's version, which names the Alpine image it downloads (`distroUrl` sends it as `v`, and the server
+ *  answers a request with the matching `v` as immutable). */
+export const DISTRO_VERSION: string = unkernelPackage.version;
+
+/** The URL of the Alpine image to boot from: the bundled unkernel's version (`v`, so the browser's cached copy follows an
+ *  unkernel upgrade) and the token (when the page has one) go in the query. */
 export function distroUrl(origin: string, token: string | null | undefined): string {
-	return `${origin}${VM_DISTRO_PATH}${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+	return `${origin}${VM_DISTRO_PATH}?v=${encodeURIComponent(DISTRO_VERSION)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
 }
 
 /** The route base unkernel's `fetchRoutes` sends the guest's package requests to. unkernel builds each request URL by

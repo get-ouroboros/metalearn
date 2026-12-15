@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VmCache, proxyApk, proxyRegistry, serveDistro, vmHandler, vmPageCsp, vmPageHeaders } from "../src/server.ts";
-import { apkRouteBase, distroUrl, registryRouteBase } from "../src/urls.ts";
+import { DISTRO_VERSION, apkRouteBase, distroUrl, registryRouteBase } from "../src/urls.ts";
 import { VM_APK_PATH, VM_DISTRO_PATH, VM_REGISTRY_PATH } from "@get-ouroboros/metalearn-protocol";
 
 const dirs: string[] = [];
@@ -129,6 +129,60 @@ test("proxyApk: mirror errors", async () => {
 	expect((await proxyApk(get(path), (() => Promise.reject(new Error("offline"))) as unknown as typeof fetch)).status).toBe(502);
 });
 
+test("serveDistro: ETag and Last-Modified, 304 on If-None-Match, no-cache or immutable", async () => {
+	const path = image();
+	const plain = await serveDistro(get(VM_DISTRO_PATH), path);
+	const etag = plain.headers.get("etag") as string;
+	expect(etag).toMatch(/^"[0-9a-f]+-[0-9a-f]+"$/);
+	expect(plain.headers.get("last-modified")).toBeTruthy();
+	expect(plain.headers.get("cache-control")).toBe("no-cache");
+	const imm = await serveDistro(get(VM_DISTRO_PATH), path, { immutable: true });
+	expect(imm.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+	expect(imm.headers.get("etag")).toBe(etag);
+	for (const opts of [{}, { immutable: true }]) {
+		for (const value of [etag, `W/${etag}`, `"x", ${etag}`, "*"]) {
+			const res = await serveDistro(get(VM_DISTRO_PATH, { "if-none-match": value }), path, opts);
+			expect(res.status).toBe(304);
+			expect(await res.text()).toBe("");
+			expect(res.headers.get("etag")).toBe(etag);
+			expect(res.headers.get("cache-control")).toBe(opts.immutable ? "public, max-age=31536000, immutable" : "no-cache");
+		}
+	}
+	expect((await serveDistro(get(VM_DISTRO_PATH, { "if-none-match": '"other"' }), path)).status).toBe(200);
+	// ranges still work when immutable
+	const range = await serveDistro(get(VM_DISTRO_PATH, { range: "bytes=2-5" }), path, { immutable: true });
+	expect(range.status).toBe(206);
+	expect(await range.text()).toBe("2345");
+	expect(range.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+	expect((await serveDistro(get(VM_DISTRO_PATH, { range: "bytes=50-" }), path, { immutable: true })).status).toBe(416);
+	expect((await serveDistro(get(VM_DISTRO_PATH, {}, "HEAD"), path, { immutable: true })).status).toBe(200);
+});
+
+test("vmHandler: the image is immutable only for the bundled unkernel version", async () => {
+	const path = image();
+	const handler = vmHandler({ distro: async () => path, cacheDir: tmpCache() });
+	const cc = async (query: string, headers: Record<string, string> = {}) => {
+		const p = `${VM_DISTRO_PATH}${query}`;
+		return handler(get(p, headers), new URL(`http://localhost${p}`));
+	};
+	const immutable = "public, max-age=31536000, immutable";
+	const saved = process.env.UNKERNEL_RELEASE_URL;
+	delete process.env.UNKERNEL_RELEASE_URL;
+	try {
+		expect((await cc(`?v=${DISTRO_VERSION}`))?.headers.get("cache-control")).toBe(immutable);
+		expect((await cc(`?v=${DISTRO_VERSION}&token=t`, { range: "bytes=0-3" }))?.headers.get("cache-control")).toBe(immutable);
+		expect((await cc("?v=0.0.0"))?.headers.get("cache-control")).toBe("no-cache");
+		expect((await cc(""))?.headers.get("cache-control")).toBe("no-cache");
+		const first = await cc(`?v=${DISTRO_VERSION}`);
+		expect((await cc(`?v=${DISTRO_VERSION}`, { "if-none-match": first?.headers.get("etag") as string }))?.status).toBe(304);
+		process.env.UNKERNEL_RELEASE_URL = "http://example.test/";
+		expect((await cc(`?v=${DISTRO_VERSION}`))?.headers.get("cache-control")).toBe("no-cache");
+	} finally {
+		if (saved === undefined) delete process.env.UNKERNEL_RELEASE_URL;
+		else process.env.UNKERNEL_RELEASE_URL = saved;
+	}
+});
+
 test("vmHandler: the image, the mirror, and undefined for anything else", async () => {
 	const path = image();
 	const handler = vmHandler({ distro: async () => path, fetch: mirror(), cacheDir: tmpCache() });
@@ -147,8 +201,8 @@ test("vmHandler: the image, the mirror, and undefined for anything else", async 
 });
 
 test("apkRouteBase: the token is a path prefix, the guest path follows as path segments, + kept", () => {
-	expect(distroUrl("http://h", "a b")).toBe(`http://h${VM_DISTRO_PATH}?token=a%20b`);
-	expect(distroUrl("http://h", null)).toBe(`http://h${VM_DISTRO_PATH}`);
+	expect(distroUrl("http://h", "a b")).toBe(`http://h${VM_DISTRO_PATH}?v=${encodeURIComponent(DISTRO_VERSION)}&token=a%20b`);
+	expect(distroUrl("http://h", null)).toBe(`http://h${VM_DISTRO_PATH}?v=${encodeURIComponent(DISTRO_VERSION)}`);
 	expect(apkRouteBase("http://h", "t k")).toBe(`http://h/t/t%20k${VM_APK_PATH}`);
 	expect(apkRouteBase("http://h", null)).toBe(`http://h${VM_APK_PATH}`);
 	// unkernel: route.replace(/\/+$/, "") + req.path

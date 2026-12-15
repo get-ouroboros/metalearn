@@ -8,11 +8,16 @@
 // on the server's disk (VmCache, below), in a `metalearn/vm` directory next to unkernel's download cache, and are
 // answered with `cache-control: immutable` so the browser keeps them too. APKINDEX files and manifests fetched by tag
 // change, so they are always proxied (`no-cache`).
+//
+// The Alpine image carries an ETag and Last-Modified (a matching If-None-Match gets a 304). It is answered `immutable` too
+// when the request's `v` query is the bundled unkernel's version (distroUrl adds it; the image is named by that version)
+// and no UNKERNEL_RELEASE_URL could make another image of the same version; otherwise it is `no-cache`.
 
 import { mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import type { CspDirectives } from "@get-ouroboros/ouroboros-server";
 import { VM_APK_PATH, VM_DISTRO_PATH, VM_REGISTRY_IMAGES, VM_REGISTRY_PATH } from "@get-ouroboros/metalearn-protocol";
+import { DISTRO_VERSION } from "./urls.ts";
 
 /** Where the Alpine package mirror is. */
 export const APK_MIRROR = "https://dl-cdn.alpinelinux.org";
@@ -34,14 +39,10 @@ export function distroPath(): Promise<string> {
 }
 
 async function fetchAlpine(): Promise<string> {
-	const [{ fetchDistro, RELEASE_REPO }, { compiled }, pkg] = await Promise.all([
-		import("unkernel/node"),
-		import("@get-ouroboros/ouroboros-core/compiled"),
-		import("unkernel/package.json", { with: { type: "json" } }),
-	]);
+	const [{ fetchDistro, RELEASE_REPO }, { compiled }] = await Promise.all([import("unkernel/node"), import("@get-ouroboros/ouroboros-core/compiled")]);
 	// fetchDistro finds its release from unkernel's package.json next to its module, which the single-file executable
 	// doesn't have on disk: name the release of the bundled version instead (UNKERNEL_RELEASE_URL still wins).
-	const releaseUrl = compiled && !process.env.UNKERNEL_RELEASE_URL ? `https://github.com/${RELEASE_REPO}/releases/download/v${pkg.default.version}/` : undefined;
+	const releaseUrl = compiled && !process.env.UNKERNEL_RELEASE_URL ? `https://github.com/${RELEASE_REPO}/releases/download/v${DISTRO_VERSION}/` : undefined;
 	return fetchDistro("alpine", releaseUrl ? { releaseUrl } : {});
 }
 
@@ -236,13 +237,18 @@ function parseRange(header: string | null, size: number): [number, number] | "no
 }
 
 /** Serves the file at `path` (GET or HEAD) with `Range` support: 206 with Content-Range for a range, 416 for one outside
- *  the file, Accept-Ranges always. 404 when the file is missing. */
-export async function serveDistro(req: Request, path: string): Promise<Response> {
+ *  the file, Accept-Ranges always. 404 when the file is missing. It has an ETag (size and modification time) and
+ *  Last-Modified, and a matching `If-None-Match` gets a 304 (with the same ETag and cache-control, no body).
+ *  `cache-control` is `immutable` when `opts.immutable` is set (the URL names the image's version), else `no-cache`. */
+export async function serveDistro(req: Request, path: string, opts: { immutable?: boolean } = {}): Promise<Response> {
 	if (req.method !== "GET" && req.method !== "HEAD") return text(405, "Method not allowed", { allow: "GET, HEAD" });
 	const file = Bun.file(path);
 	if (!(await file.exists())) return text(404, "Not found");
 	const size = file.size;
-	const base = { "x-content-type-options": "nosniff", "accept-ranges": "bytes", "content-type": "application/octet-stream", "cache-control": "no-cache" };
+	const etag = `"${size.toString(16)}-${Math.floor(file.lastModified).toString(16)}"`;
+	const base = { "x-content-type-options": "nosniff", "accept-ranges": "bytes", "content-type": "application/octet-stream", "cache-control": opts.immutable ? IMMUTABLE : "no-cache", etag, "last-modified": new Date(file.lastModified).toUTCString() };
+	const match = req.headers.get("if-none-match");
+	if (match !== null && match.split(",").some((t) => t.trim() === "*" || t.trim().replace(/^W\//, "") === etag)) return new Response(null, { status: 304, headers: base });
 	const range = parseRange(req.headers.get("range"), size);
 	if (range === "unsatisfiable") return new Response(null, { status: 416, headers: { ...base, "content-range": `bytes */${size}` } });
 	const head = req.method === "HEAD";
@@ -411,7 +417,9 @@ export function vmHandler(opts: { distro?: () => Promise<string>; fetch?: typeof
 	return async (req, url) => {
 		if (url.pathname === VM_DISTRO_PATH) {
 			try {
-				return await serveDistro(req, await distro());
+				// the image is named by the bundled unkernel's version, unless a custom release URL could serve another under it
+				const immutable = url.searchParams.get("v") === DISTRO_VERSION && !process.env.UNKERNEL_RELEASE_URL;
+				return await serveDistro(req, await distro(), { immutable });
 			} catch (e) {
 				return text(503, `The Alpine image is not available: ${(e as Error).message}`);
 			}
