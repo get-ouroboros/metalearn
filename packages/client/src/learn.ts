@@ -379,7 +379,7 @@ export const PHASE_INFO: Record<Phase, string> = {
 	placement: "A short quiz shows the tutor where you are, so it starts at the right level.",
 	learning: "The tutor teaches one skill at a time with questions, and revisits old skills now and then.",
 	final: "Every skill reached your target. Take the final exam to finish.",
-	complete: "You passed the final exam. You can keep asking the tutor anything.",
+	complete: "You passed the final exam. You can keep asking the tutor anything, or ask it to keep practicing your weak spots.",
 };
 
 /** The open misconceptions. */
