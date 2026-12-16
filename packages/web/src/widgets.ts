@@ -22,6 +22,7 @@ import type { Role } from "@get-ouroboros/ouroboros-protocol";
 import { onConnection, storageKey } from "@get-ouroboros/ouroboros-client";
 import { panes, primaryPane, setPaneCutoff, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/extend";
 import { hideFoot, showFoot } from "./foot.ts";
+import { renderHighlighted } from "./highlight.ts";
 import { type Answers, DONT_KNOW, isClosedBook, MAX_TERMINAL_OUTPUT, openClosedBook, SUGGESTION_FORMATS, TERMINAL_TIMEOUT_MS, terminalEnvironment, widgetMarker, VM_SCRIPT_TIMEOUT_MS, vmNodeAddress, type ExamPurpose, type ExercisePayload, type Grade, type QuestionSpec, type TerminalEntry, type VmScriptResult, type Widget, type WidgetKind } from "@get-ouroboros/metalearn-protocol";
 import {
 	answerKey,
@@ -441,6 +442,66 @@ function autosize(area: HTMLTextAreaElement) {
 	area.style.height = `${Math.min(area.scrollHeight + 2, 480)}px`;
 }
 
+/** The line numbers "1\n2\n...n". */
+const lineNumbers = (n: number) => Array.from({ length: n }, (_, i) => i + 1).join("\n");
+
+/** Fills `pre` with the highlighted code; the trailing newline keeps the last empty line's height, as in a textarea. */
+function paintCode(pre: HTMLElement, text: string, language: string | undefined) {
+	pre.textContent = "";
+	renderHighlighted(pre, text.endsWith("\n") ? `${text} ` : text, language);
+}
+
+/**
+ * A code editor: line numbers and a highlighted layer under a real textarea whose text is transparent, so the caret,
+ * selection and input stay native. Returns the box and the textarea (still the one input).
+ */
+function codeEditor(area: HTMLTextAreaElement, language: string | undefined): HTMLElement {
+	const editor = el("div", s.editor);
+	const gutter = el("div", s.gutter);
+	gutter.setAttribute("aria-hidden", "true");
+	const nums = gutter.appendChild(el("pre", s.gutterNums));
+	const body = el("div", s.editorBody);
+	// The layer is clipped and moved, not scrolled: a pre without scrollbars would stop short of a textarea that has them.
+	const clip = el("div", s.codeClip);
+	clip.setAttribute("aria-hidden", "true");
+	const layer = clip.appendChild(el("pre", `${s.codeLayer} ${s.codeText}`));
+	area.wrap = "off";
+	body.append(clip, area);
+	editor.append(gutter, body);
+	let count = 0;
+	const follow = () => {
+		layer.style.transform = `translate(${-area.scrollLeft}px, ${-area.scrollTop}px)`;
+		nums.style.transform = `translateY(${-area.scrollTop}px)`;
+	};
+	const paint = () => {
+		paintCode(layer, area.value, language);
+		const n = area.value.split("\n").length;
+		if (n !== count) {
+			count = n;
+			nums.textContent = lineNumbers(n);
+			editor.style.setProperty("--digits", String(String(n).length));
+		}
+		follow();
+	};
+	area.addEventListener("input", paint);
+	area.addEventListener("scroll", follow);
+	paint();
+	return editor;
+}
+
+/** The read-only code of a submitted answer: line numbers and highlighting, scrolling sideways when wide. */
+function codeView(text: string, language: string | undefined): HTMLElement {
+	const view = el("div", s.codeView);
+	const n = text.split("\n").length;
+	view.style.setProperty("--digits", String(String(n).length));
+	const nums = el("pre", s.viewNums, lineNumbers(n));
+	nums.setAttribute("aria-hidden", "true");
+	const code = el("pre", `${s.viewCode} ${s.codeText}`);
+	renderHighlighted(code, text, language);
+	view.append(nums, code);
+	return view;
+}
+
 /** What a text question holds when nothing is typed: the starter of code and long answers, else "". */
 const emptyValue = (q: QuestionSpec) => (q.starter && !q.parts?.length && (q.format === "code" || q.format === "long_answer") ? q.starter : "");
 
@@ -512,7 +573,7 @@ function plainTextInput(q: QuestionSpec, label: string, values: Answers, onChang
 	const isShort = q.format === "short_answer";
 	const isCode = q.format === "code";
 	// A short answer is a one-line box that grows with its text; long answers and code start taller.
-	const area = el("textarea", isShort ? s.input : `${s.area}${isCode ? ` ${s.code}` : ""}`);
+	const area = el("textarea", isShort ? s.input : isCode ? s.codeInput! : s.area);
 	area.setAttribute("aria-label", label);
 	area.rows = isShort ? 1 : isCode ? 8 : 5;
 	area.value = shown;
@@ -563,7 +624,7 @@ function plainTextInput(q: QuestionSpec, label: string, values: Answers, onChang
 	const wrap = el("div");
 	const head = wrap.appendChild(el("div", s.codeHead));
 	head.append(el("span", s.lang, q.language || "code"), el("span", s.codeHint, "Tab types a tab; Esc, then Tab, moves on"));
-	wrap.append(area);
+	wrap.append(codeEditor(area, q.language));
 	return wrap;
 }
 
@@ -1681,7 +1742,8 @@ function answerView(q: QuestionSpec, value: string | undefined, note = false): H
 		}
 		return box;
 	}
-	box.append(el("pre", `${s.answerText}${q.format === "code" ? ` ${s.mono}` : ""}`, value));
+	if (q.format === "code") box.append(codeView(value, q.language));
+	else box.append(el("pre", s.answerText, value));
 	return box;
 }
 
