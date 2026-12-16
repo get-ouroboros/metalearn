@@ -238,7 +238,7 @@ const questionShape = {
 	format: z.enum(ANSWER_FORMATS).describe("How the learner answers: multiple_choice (one choice), multi_select (several), match (sort the items into the categories in choices), order (arrange the items into a sequence), short_answer, long_answer or code."),
 	choices: z.array(z.string()).optional().describe("2 to 8 choices; required for multiple_choice and multi_select, and for match, where they are the categories every item is sorted into; not allowed otherwise. Markdown."),
 	items: z.array(z.string()).optional().describe("2 to 10 items; required for match (the things to classify) and order (the things to arrange), not allowed otherwise. No labels like \"(a)\" or numbers in the item text: the page numbers them. For order, list them scrambled, never in the right order. Markdown."),
-	language: z.string().optional().describe("For code: the language, e.g. \"python\"."),
+	language: z.string().optional().describe("For code: the language, e.g. \"python\", \"yaml\" or \"bash\". The editor numbers its lines and highlights yaml (or yml) and bash (or sh) syntax."),
 	starter: z.string().optional().describe("For code or long_answer: text the answer box starts with."),
 	subskillIds: z.array(z.string()).describe("Ids of the subskills this question tests (at least one; an integrative question tests two or more)."),
 	difficulty: z.number().int().min(1).max(5).optional().describe("1 easy to 5 hard."),
@@ -379,7 +379,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 					.describe(
 						`What the submission is: code (editor), text, math (text with LaTeX-ish notation), or terminal (technical preparation only): the learner gets a shell and runs real commands; every command, its output and exit code is logged and sent to you with the submission. ${host ? `On host the shell is in your scratch folder: prepare any files the task needs there first with your own tools; non-interactive commands only (no TTY, stdin is empty), each limited to ${TERMINAL_TIMEOUT_MS / 1000} s. ` : ""}On vm the terminal is real (editors, pagers, top, kubectl exec -it work; no time limit). The shell keeps its cwd and variables between commands. A terminal exercise takes no language or starter.`,
 					),
-				language: z.string().optional().describe("For code: the language."),
+				language: z.string().optional().describe("For code: the language, e.g. \"python\", \"yaml\" or \"bash\". The editor numbers its lines and highlights yaml (or yml) and bash (or sh) syntax: use a code exercise for writing a YAML manifest or config, or a shell script."),
 				starter: z.string().optional().describe("Text the answer box starts with."),
 				hint: z.string().optional().describe("Shown to the learner as a collapsed hint."),
 				intro: introField,
