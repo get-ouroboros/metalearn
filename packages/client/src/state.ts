@@ -14,6 +14,8 @@ export const learn = {
 	root: undefined as string | undefined,
 	/** Whether this user may author courses, from the last learn.workspaces (absent there: true). */
 	canAuthor: true,
+	/** Whether this user may leave (delete) their courses, from the last learn.workspaces (absent there: true). */
+	canLeave: true,
 	snapshots: new Map<string, WorkspaceSnapshot>(),
 	/** The viewed session's working directory, once the first state arrived. */
 	cwd: undefined as string | undefined,
@@ -73,6 +75,30 @@ export async function newChat(workspaceId: string): Promise<void> {
 	await openSession(r.sessionId);
 }
 
+/**
+ * Leaves the course: the server deletes it with the learner's chats and progress (rejects when the host does not allow
+ * it). Leaving the course on show closes the chat this socket is on before the reply is sent: with a session in the URL
+ * upstream's sidebar switches to another at once and the reply is lost, so the course leaving the list counts as done;
+ * without one upstream stays on the closed chat, so the page moves to the first session itself.
+ */
+export async function leaveCourse(workspaceId: string): Promise<void> {
+	const wasCurrent = learn.currentId === workspaceId;
+	const gone = () => learn.listed && !learn.workspaces.some((w) => w.id === workspaceId);
+	const abort = new AbortController();
+	const off = subscribe(() => {
+		if (gone()) abort.abort();
+	});
+	try {
+		await ask({ type: "learn.deleteWorkspace", workspaceId }, { signal: abort.signal });
+	} catch (e) {
+		if (!gone()) throw e;
+	} finally {
+		off();
+	}
+	const first = learn.sessions[0]?.id;
+	if (wasCurrent && sessionId === undefined && first) switchSession(first);
+}
+
 /** Draft-file uploads in flight by lobby session id; creating a course from a plan waits for its session's. */
 const draftUploads = new Map<string, number>();
 /** How many draft-file uploads of the lobby session are in flight. */
@@ -126,7 +152,7 @@ function recompute(): boolean {
  * Sends a learn.* request and resolves with the server's reply (rejects with upstream's RequestRejected on a refusal).
  * Fails at once when the socket is not open: upstream's send then drops the message, and the request would only time out.
  */
-export function ask<R extends { type: string } = LearnServerMessage>(msg: LearnClientMessage, opts?: { timeoutMs?: number }) {
+export function ask<R extends { type: string } = LearnServerMessage>(msg: LearnClientMessage, opts?: { timeoutMs?: number; signal?: AbortSignal }) {
 	if (!isOnline()) return Promise.reject(new Error("Not connected."));
 	return request<R>(msg, opts);
 }
@@ -161,9 +187,12 @@ export function initState() {
 		learn.workspaces = m.workspaces;
 		learn.root = m.root;
 		learn.canAuthor = m.canAuthor !== false;
+		learn.canLeave = m.canLeave !== false;
 		learn.listed = true;
 		// A workspace that is gone loses its snapshot.
 		for (const id of learn.snapshots.keys()) if (!m.workspaces.some((w) => w.id === id)) learn.snapshots.delete(id);
+		// ...and may be asked for again: a new workspace can reuse its id (the same slug).
+		for (const id of asked) if (!m.workspaces.some((w) => w.id === id)) asked.delete(id);
 		recompute();
 		notify();
 	});

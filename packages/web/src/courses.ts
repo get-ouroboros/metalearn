@@ -7,17 +7,21 @@
 
 import { send } from "@get-ouroboros/ouroboros-client";
 import { refreshSessionGrouping, setSessionGrouping, type HostSessionGroup } from "@get-ouroboros/ouroboros-web/extend";
-import { courseGroups, excerpt, learn, newChat, subscribe } from "@get-ouroboros/metalearn-client";
+import { courseGroups, excerpt, leaveCourse, learn, newChat, subscribe } from "@get-ouroboros/metalearn-client";
+import { confirmDialog } from "@get-ouroboros/ouroboros-web/ui";
 import { failure } from "./parts.ts";
 
 /** Courses whose new chat is being started, so a second click does not start two. */
 const starting = new Set<string>();
 
+/** Courses being left, so a second click does not send a second request. */
+const leaving = new Set<string>();
+
 /** What the grouping reads, as one string: the sidebar is rendered again only when it changes. */
 function signature(): string {
 	const ws = learn.workspaces.map((w) => `${w.id}\u0001${w.name}\u0001${w.goal}`).join("\u0002");
 	const chats = Array.from(learn.chats, ([s, w]) => `${s}=${w}`).join(",");
-	return [ws, chats, learn.maxChatsPerWorkspace ?? "", learn.canAuthor, learn.root ?? ""].join("\u0003");
+	return [ws, chats, learn.maxChatsPerWorkspace ?? "", learn.canAuthor, learn.canLeave, learn.root ?? ""].join("\u0003");
 }
 
 /** Starts a chat in course `id` and switches to it; the button is disabled meanwhile. */
@@ -31,6 +35,26 @@ function startChat(id: string) {
 			starting.delete(id);
 			refreshSessionGrouping();
 		});
+}
+
+/** Asks for confirmation, then leaves course `id` (its chats and progress are deleted); the server switches the page elsewhere. */
+async function leave(id: string, name: string) {
+	if (leaving.has(id)) return;
+	leaving.add(id);
+	refreshSessionGrouping();
+	try {
+		const ok = await confirmDialog({
+			title: "Leave this course?",
+			body: `Leave "${name}"? Your chats and progress in this course will be deleted.`,
+			confirmLabel: "Leave course",
+		});
+		if (ok) await leaveCourse(id);
+	} catch (e) {
+		failure(e);
+	} finally {
+		leaving.delete(id);
+		refreshSessionGrouping();
+	}
 }
 
 /** Registers the course grouping on the sidebar and keeps it current as the store changes. Call once, after initMetalearn. */
@@ -63,6 +87,7 @@ export function initCourseSidebar(): void {
 							if (!atCap) startChat(w.id);
 						},
 					},
+					...(learn.canLeave ? [{ id: "leave-course", label: "Leave course", icon: "cross" as const, disabled: leaving.has(w.id), onClick: () => void leave(w.id, w.name) }] : []),
 				],
 			});
 		}

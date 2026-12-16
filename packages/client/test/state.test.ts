@@ -1,0 +1,90 @@
+// The store's handling of learn.workspaces (canLeave, canAuthor, a vanished workspace), with upstream's client stubbed.
+import { beforeAll, expect, mock, test } from "bun:test";
+
+const handlers = new Map<string, (m: any) => void>();
+const sent: any[] = [];
+const switched: string[] = [];
+/** How the next request is answered; default: learn.ok at once. */
+let answer: (msg: any, opts?: { signal?: AbortSignal }) => Promise<any> = async () => ({ type: "learn.ok" });
+mock.module("@get-ouroboros/ouroboros-client", () => ({
+	isOnline: () => true,
+	onConnection: () => () => {},
+	onServerMessage: (type: string, fn: (m: any) => void) => void handlers.set(type, fn),
+	onState: () => {},
+	request: (msg: any, opts?: { signal?: AbortSignal }) => {
+		sent.push(msg);
+		return answer(msg, opts);
+	},
+	sessionId: undefined,
+	switchSession: (id: string) => void switched.push(id),
+}));
+
+let state: typeof import("../src/state.ts");
+beforeAll(async () => {
+	state = await import("../src/state.ts");
+	state.initState();
+});
+const publish = (m: object) => handlers.get("learn.workspaces")!({ type: "learn.workspaces", workspaces: [], root: "/r", ...m });
+
+test("canLeave defaults to true and is false only when the server says so", () => {
+	expect(state.learn.canLeave).toBe(true);
+	publish({ canLeave: false });
+	expect(state.learn.canLeave).toBe(false);
+	publish({});
+	expect(state.learn.canLeave).toBe(true);
+	publish({ canLeave: true, canAuthor: false });
+	expect(state.learn.canLeave).toBe(true);
+	expect(state.learn.canAuthor).toBe(false);
+});
+
+test("leaveCourse sends learn.deleteWorkspace", async () => {
+	await state.leaveCourse("w1");
+	expect(sent.at(-1)).toEqual({ type: "learn.deleteWorkspace", workspaceId: "w1" });
+});
+
+test("a workspace that disappears loses its snapshot and is no longer current", () => {
+	publish({ workspaces: [{ id: "w1" }] });
+	state.learn.snapshots.set("w1", { dir: "/r/w1", workspace: { id: "w1" } } as never);
+	state.learn.cwd = "/r/w1";
+	publish({ workspaces: [{ id: "w1" }] });
+	expect(state.learn.currentId).toBe("w1");
+	publish({ workspaces: [] });
+	expect(state.learn.snapshots.has("w1")).toBe(false);
+	expect(state.learn.currentId).toBeUndefined();
+});
+
+const sessions = (...ids: string[]) => handlers.get("sessions")!({ type: "sessions", sessions: ids.map((id) => ({ id, cwd: "/r", busy: false })) });
+
+test("leaving the course on show moves the page to the first session when the URL names none", async () => {
+	switched.length = 0;
+	publish({ workspaces: [{ id: "w1" }] });
+	state.learn.cwd = "/r/w1";
+	publish({ workspaces: [{ id: "w1" }] });
+	expect(state.learn.currentId).toBe("w1");
+	answer = async () => {
+		sessions("lobby");
+		return { type: "learn.ok" };
+	};
+	await state.leaveCourse("w1");
+	expect(switched).toEqual(["lobby"]);
+	answer = async () => ({ type: "learn.ok" });
+});
+
+test("leaveCourse resolves when its reply is lost but the course left the list", async () => {
+	publish({ workspaces: [{ id: "w1" }] });
+	// upstream dropped the socket the reply would come on: the request only ends by its signal
+	answer = (_m, opts) => new Promise((_res, rej) => opts?.signal?.addEventListener("abort", () => rej(opts.signal!.reason)));
+	const done = state.leaveCourse("w1");
+	publish({ workspaces: [] });
+	await done;
+	answer = async () => ({ type: "learn.ok" });
+});
+
+test("leaveCourse rejects when refused and the course stays", async () => {
+	publish({ workspaces: [{ id: "w1" }] });
+	answer = async () => {
+		throw new Error("You can't leave courses here.");
+	};
+	await expect(state.leaveCourse("w1")).rejects.toThrow("can't leave");
+	answer = async () => ({ type: "learn.ok" });
+});
