@@ -6,7 +6,7 @@ import { type ApiUsage, ClaudeBackend, loadSaved } from "@get-ouroboros/ouroboro
 import { LearnStore } from "../src/db.ts";
 import { TUTOR } from "../src/defaults.ts";
 import type { FixedRole } from "@get-ouroboros/ouroboros-protocol";
-import { assertCanFork, buildSession, LOBBY_TITLE, PLAN_TITLE_PROMPT, newWorkspaceChat, workspaceChats, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, pauseSideChatsOnClosedBook, SIDE_REFUSED, syncTutorFixed } from "../src/session.ts";
+import { assertCanFork, deleteWorkspace, buildSession, LOBBY_TITLE, PLAN_TITLE_PROMPT, newWorkspaceChat, workspaceChats, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, pauseSideChatsOnClosedBook, SIDE_REFUSED, syncTutorFixed } from "../src/session.ts";
 import { FakeTutor } from "../src/testing.ts";
 
 const dirs: string[] = [];
@@ -778,4 +778,33 @@ test("forceTutor sets the tutor's RoleOption.fixed, so the Session refuses a cha
 	const s = buildSession(deps, "s2", () => undefined);
 	closers.push(() => s.close());
 	expect(s.snapshot().roles[TUTOR]!.fixed).toBeUndefined();
+});
+
+test("deleteWorkspace skips a chat of the workspace closed while it was closing another", async () => {
+	const { store, deps } = setup();
+	const ws = store.createWorkspace({ name: "Course" });
+	const dir = store.dirOf(ws.id);
+	const live = new Map([
+		["c1", dir],
+		["c2", dir],
+		["lobby", store.rootOf()],
+	]);
+	const entry = (id: string) => ({ id, owner: undefined, session: { cwd: live.get(id)! } });
+	const sessions = {
+		all: () => [...live.keys()].map(entry),
+		add: () => {
+			throw new Error("no replacement expected");
+		},
+		closeOwner: async () => [],
+		close: async (id: string) => {
+			if (!live.delete(id)) throw new Error(`No session ${id}.`);
+			// c2 is closed elsewhere while c1 closes
+			live.delete("c2");
+			return entry(id);
+		},
+	};
+	await deleteWorkspace(deps, sessions as never, ws.id, undefined, { replace: true });
+	expect(store.workspace(ws.id)).toBeUndefined();
+	expect([...live.keys()]).toEqual(["lobby"]);
+	expect(existsSync(dir)).toBe(false);
 });

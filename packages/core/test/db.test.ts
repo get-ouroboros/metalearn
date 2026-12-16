@@ -1221,3 +1221,45 @@ test("promptSettings: round trip, upsert, and a database from before them migrat
 	expect(store.promptSettings("c-1")).toEqual({ code: "off", vm: false, hostTerminal: false });
 	expect(store.promptSettings("c-2")).toBeUndefined();
 });
+
+test("deleteWorkspace removes the row, what hangs off it and the folder, and tells subscribers the owner", () => {
+	const { store } = makeStore();
+	const ws = fillWorkspace(store);
+	const mine = store.importWorkspace(store.exportWorkspace(ws.id), "u1");
+	const dir = store.dirOf(mine.id);
+	expect(existsSync(dir)).toBe(true);
+	const seen: [string | undefined, string | undefined][] = [];
+	store.subscribe((id, owner) => void seen.push([id, owner]));
+	store.deleteWorkspace(mine.id, "u1");
+	expect(store.workspace(mine.id)).toBeUndefined();
+	expect(store.listWorkspaces("u1")).toEqual([]);
+	expect(existsSync(dir)).toBe(false);
+	expect(seen).toEqual([[mine.id, "u1"]]);
+	for (const t of ["subskills", "refs", "widgets", "skill_maps"]) expect((store as any).db.query(`SELECT COUNT(*) AS n FROM ${t} WHERE workspace_id = ?`).get(mine.id)).toEqual({ n: 0 });
+	// the other workspace is untouched
+	expect(store.workspace(ws.id)).toBeDefined();
+	expect(store.listReferences(ws.id).length).toBeGreaterThan(0);
+});
+
+test("deleteWorkspace refuses an unknown id and another owner's workspace the same way", () => {
+	const { store } = makeStore();
+	const ws = store.createWorkspace({ name: "Mine", owner: "u1" });
+	expect(() => store.deleteWorkspace("nope", "u1")).toThrow('There is no workspace "nope"');
+	expect(() => store.deleteWorkspace(ws.id, "u2")).toThrow(`There is no workspace "${ws.id}"`);
+	expect(store.workspace(ws.id)).toBeDefined();
+	expect(existsSync(store.dirOf(ws.id))).toBe(true);
+	store.deleteWorkspace(ws.id);
+	expect(store.workspace(ws.id)).toBeUndefined();
+});
+
+test("deleteWorkspace unlinks the plan that made the workspace and tells the plan's subscribers", () => {
+	const { store } = makeStore();
+	store.savePlan("s1", plan(), "u1");
+	const ws = store.createFromPlan("s1");
+	expect(store.plan("s1")!.workspaceId).toBe(ws.id);
+	const seen: string[] = [];
+	store.subscribePlans((sid) => void seen.push(sid));
+	store.deleteWorkspace(ws.id, "u1");
+	expect(store.plan("s1")!.workspaceId).toBeUndefined();
+	expect(seen).toEqual(["s1"]);
+});

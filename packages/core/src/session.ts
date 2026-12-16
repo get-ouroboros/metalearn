@@ -1,7 +1,7 @@
 // How a metalearn session is put together from upstream's parts: one role (the Tutor) on upstream's Session with the
 // loop turned off, the backend factory, the saved-session store and transcript saving, and opening a workspace's session.
 
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import {
 	type BackendFactory,
 	type FeedbackStore,
@@ -382,6 +382,7 @@ export function pauseSideChatsOnClosedBook(store: LearnStoreApi, sessions: Pick<
 }
 
 type Sessions = Pick<SessionManager, "all" | "add">;
+type DeleteSessions = Pick<SessionManager, "all" | "add" | "close" | "closeOwner">;
 
 /** Re-adds saved session `id` for `owner` under `dir` (undefined: the owner's lobby) with its tutor's conversation and transcript restored. */
 function addSaved(deps: SessionDeps, sessions: Sessions, id: string, saved: SavedSession, dir: string | undefined, owner: string | undefined): { sessionId: string } {
@@ -436,6 +437,46 @@ export function openWorkspace(deps: SessionDeps, sessions: Sessions, workspaceId
 		}
 	}
 	return { sessionId: sessions.add(newSessionId(), undefined, dir, undefined, ws.owner).id };
+}
+
+/**
+ * Deletes workspace `workspaceId` of `principal`: closes the owner's live chats in its folder (their transcripts are
+ * saved as on any close and stay in sessions/), then removes the workspace, its folder and its progress. Throws a
+ * sentence when the workspace does not exist (or, with `principal`, is not theirs).
+ *
+ * `replace: true` keeps the owner a session (for a page that stays connected): when these chats are all they have, a
+ * fresh one opens in their lobby first. `replace: false` opens none: closeOwner closes all their sessions (and their
+ * sockets; their next connection starts afresh through onFirstSession).
+ *
+ * Chats are closed by session id, not with SessionManager.closeFolder: that needs a workspace root, which metalearn's
+ * manager does not have (it throws "Workspaces are not available."), and it would match the folder by cwd string
+ * while workspaceChats matches by realpath. Without a root the manager lists no folders, so there is none to drop.
+ */
+export async function deleteWorkspace(deps: SessionDeps, sessions: DeleteSessions, workspaceId: string, principal: string | undefined, opts: { replace: boolean }): Promise<void> {
+	const ws = deps.store.workspace(workspaceId);
+	if (!ws || (principal !== undefined && ws.owner !== principal)) throw new Error(`There is no workspace "${workspaceId}".`);
+	const dir = deps.store.dirOf(workspaceId);
+	const closeAll = async (chats: ManagedSession[]) => {
+		if (!chats.length) return;
+		if (chats.length === sessions.all().filter((e) => e.owner === ws.owner).length) {
+			// Everything they have is in this folder: close() would reopen one there, so end all or open a lobby one first.
+			if (!opts.replace && ws.owner !== undefined) {
+				await sessions.closeOwner(ws.owner);
+				return;
+			}
+			sessions.add(newSessionId(), undefined, undefined, undefined, ws.owner);
+		}
+		for (const e of chats) {
+			// Closed meanwhile (the learner closed it, or another delete did): close() would throw "No session".
+			if (!sessions.all().some((x) => x.id === e.id)) continue;
+			await sessions.close(e.id, ws.owner);
+		}
+	};
+	await closeAll(workspaceChats(deps.store, sessions, workspaceId, ws.owner));
+	deps.store.deleteWorkspace(workspaceId, ws.owner);
+	// A chat added during the awaits above is left in a folder that is gone: the row is gone too, so match by cwd.
+	await closeAll(sessions.all().filter((e) => e.owner === ws.owner && e.session.cwd.replace(/\/+$/, "") === dir));
+	rmSync(dir, { recursive: true, force: true });
 }
 
 /**

@@ -533,9 +533,10 @@ export class LearnStore implements LearnStoreApi {
 	/** While above 0 (buildWorkspace), emit and emitPlan stay silent: one broadcast at the end. */
 	private quiet = 0;
 
-	private emit(id: string | undefined): void {
+	/** `given`: the owner, when the row is already gone (deleteWorkspace). */
+	private emit(id: string | undefined, given?: string): void {
 		if (this.quiet) return;
-		const owner = id === undefined ? undefined : this.ownerOf(id);
+		const owner = given ?? (id === undefined ? undefined : this.ownerOf(id));
 		for (const fn of this.listeners) {
 			try {
 				fn(id, owner);
@@ -1048,6 +1049,22 @@ export class LearnStore implements LearnStoreApi {
 			this.quiet--;
 		}
 		return ws;
+	}
+
+	deleteWorkspace(id: string, owner?: string): void {
+		const ws = this.workspace(id);
+		// Someone else's workspace is reported like a missing one, so ids can't be probed.
+		if (!ws || (owner !== undefined && ws.owner !== owner)) return refuse(`There is no workspace "${id}"`);
+		const dir = this.dirOf(id); // before the row goes: the folder depends on the owner
+		let cleared: string[] = [];
+		this.db.transaction(() => {
+			cleared = (this.db.query("SELECT session_id FROM plans WHERE workspace_id = ?").all(id) as { session_id: string }[]).map((r) => r.session_id);
+			this.db.query("UPDATE plans SET workspace_id = NULL WHERE workspace_id = ?").run(id);
+			this.db.query("DELETE FROM workspaces WHERE id = ?").run(id);
+		})();
+		rmSync(dir, { recursive: true, force: true });
+		this.emit(id, ws.owner);
+		for (const sessionId of cleared) this.emitPlan(sessionId);
 	}
 
 	/**

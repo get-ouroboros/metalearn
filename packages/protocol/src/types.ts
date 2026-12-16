@@ -616,6 +616,10 @@ export type LearnClientMessage =
 	 *  the workspace's other chats); replies learn.opened. Refused with a sentence when the host's cap on open chats per
 	 *  workspace (`maxPerWorkspace` of learn.chats) is reached. */
 	| { type: "learn.newChat"; id?: string; workspaceId: string }
+	/** Deletes the principal's workspace (its folder, progress, references and widgets) and closes its chats; a fresh chat
+	 *  opens if those were their only ones. Replies learn.ok, and the page gets learn.workspaces and learn.chats without
+	 *  the course. Refused with a sentence when the host's `canLeave` says no, or when the page has no `deleteWorkspace`. */
+	| { type: "learn.deleteWorkspace"; id?: string; workspaceId: string }
 	/** data: base64 without a data: prefix. */
 	| { type: "learn.addFile"; id?: string; workspaceId: string; name: string; mimeType?: string; data: string }
 	| { type: "learn.addNote"; id?: string; workspaceId: string; title: string; text: string }
@@ -642,7 +646,7 @@ export type LearnServerMessage =
 	/** What the page may offer; sent first on connect. `demos`: the composer's /demo command is enabled (dev mode). */
 	| { type: "learn.config"; id?: string; demos: boolean }
 	/** Every workspace, most recently updated first; sent on connect and after any change. */
-	| { type: "learn.workspaces"; id?: string; workspaces: WorkspaceSummary[]; root: string; /** False when the host does not let this user author courses (LearnPageOptions.canAuthor): the page hides the plan card's attachments and create button. Absent: true. */ canAuthor?: boolean }
+	| { type: "learn.workspaces"; id?: string; workspaces: WorkspaceSummary[]; root: string; /** False when the host does not let this user author courses (LearnPageOptions.canAuthor): the page hides the plan card's attachments and create button. Absent: true. */ canAuthor?: boolean; /** False when the host does not let this user leave courses (LearnPageOptions.canLeave): the page hides the "Leave course" action. Absent: true. */ canLeave?: boolean }
 	/** One workspace in full; sent on learn.get (as the reply) and to every client after a change to it. */
 	| { type: "learn.workspace"; id?: string; snapshot: WorkspaceSnapshot }
 	/** Reply to learn.createFromPlan / learn.open / learn.newChat: the session to switch to. */
@@ -726,6 +730,9 @@ export interface LearnStoreApi {
 	exportWorkspace(id: string): WorkspaceContent;
 	/** Builds a new workspace for `owner` from exported content, all or nothing (phase setup, no plan). */
 	importWorkspace(content: WorkspaceContent, owner?: string): WorkspaceSummary;
+	/** Deletes a workspace with its folder, progress, references, widgets and terminal log; a plan that made it
+	 *  stays, no longer linked to it. Throws when there is no such workspace, or (with `owner`) it is not theirs. */
+	deleteWorkspace(id: string, owner?: string): void;
 
 	setPhase(id: string, phase: Phase, by: "learner" | "tutor"): void;
 
