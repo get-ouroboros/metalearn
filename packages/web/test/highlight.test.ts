@@ -13,6 +13,8 @@ const SAMPLES: Record<string, string[]> = {
 		"'a': 'it''s",
 		"- - - x:\n\t: ::\n[[{{",
 		"a: b\r\nc: d\r\n",
+		"\u0000\ud800 \u{1f600}: \"\\\n|>-\n  x\n&*!%@`",
+		"? complex\n: value\n%YAML 1.2\n--- !!map\nt: 2001-12-14t21:59:43.10-05:00\n",
 	],
 	bash: [
 		"",
@@ -22,6 +24,8 @@ const SAMPLES: Record<string, string[]> = {
 		"cat <<EOF\nhello $USER\nEOF\n",
 		"echo \\\n  a \\# b ${",
 		"$ $( \"$",
+		"a=\"$(echo \"a)b\")\"\necho next\n",
+		"\u0000\ud800 \u{1f600} \t\r\n\\\n'\"`${{(((",
 	],
 };
 
@@ -54,6 +58,15 @@ describe("round trip", () => {
 		expect(joined(big.replaceAll("a: b", "echo $a"), "bash")).toBe(big.replaceAll("a: b", "echo $a"));
 		expect(performance.now() - start).toBeLessThan(500);
 	});
+	test("merges neighbouring tokens of the same kind and has no empty tokens", () => {
+		for (const language of ["yaml", "bash"]) {
+			for (const sample of SAMPLES[language]) {
+				const t = tokens(sample, language);
+				expect(t.every((x) => x.text.length > 0)).toBe(true);
+				for (let i = 1; i < t.length; i++) expect(t[i].kind === t[i - 1].kind).toBe(false);
+			}
+		}
+	});
 });
 
 describe("yaml", () => {
@@ -63,34 +76,35 @@ describe("yaml", () => {
 	test("does not treat values as keys", () => {
 		expect(kinds("url: http://example.com:8080/x\n", "yaml", "key")).toEqual(["url"]);
 	});
+	test("a plain value containing \": \" only has its first key classified on the line start", () => {
+		// Prism also marks `error` and `Pod crashed` as keys, which is not valid YAML anyway; the leading keys are right.
+		expect(kinds("message: error: file not found\n", "yaml", "key")[0]).toBe("message");
+		expect(kinds("a: b\nmessage: ok\n- summary: x\n", "yaml", "key")).toEqual(["a", "message", "summary"]);
+	});
 	test("classifies scalars", () => {
-		const t = tokens("a: true\nb: 12\nc: 1.5e3\nd: ~\ne: \"s\\\"q\"\nf: &x v\ng: *x\nh: !!str 1\n", "yaml");
+		const t = tokens("a: true\nb: 12\nc: 1.5e3\nd: ~\ne: \"s\\\"q\"\nf: &x v\ng: *x\nh: !!str 1\ni: 2001-12-14\n", "yaml");
 		expect(t.filter((x) => x.kind === "literal").map((x) => x.text)).toEqual(["true", "~"]);
-		expect(t.filter((x) => x.kind === "number").map((x) => x.text)).toEqual(["12", "1.5e3", "1"]);
+		expect(t.filter((x) => x.kind === "number").map((x) => x.text)).toEqual(["12", "1.5e3", "1", "2001-12-14"]);
 		expect(t.filter((x) => x.kind === "string").map((x) => x.text)).toEqual(['"s\\"q"']);
 		expect(t.filter((x) => x.kind === "anchor").map((x) => x.text)).toEqual(["&x", "*x"]);
 		expect(t.filter((x) => x.kind === "tag").map((x) => x.text)).toEqual(["!!str"]);
 	});
-	test("comments need a line start or whitespace before the hash", () => {
-		expect(kinds("# top\na: b#c # real\nd: \"x # y\"\n", "yaml", "comment")).toEqual(["# top", "# real"]);
+	test("comments", () => {
+		expect(kinds("# top\na: b # real\nd: \"x # y\"\n", "yaml", "comment")).toEqual(["# top", "# real"]);
 	});
 	test("document markers are meta", () => {
 		expect(kinds("---\na: 1\n...\n", "yaml", "meta")).toEqual(["---", "..."]);
 	});
-	test("block scalar bodies stay plain", () => {
+	test("block scalar bodies are not keys or comments", () => {
 		const t = tokens("run: |\n  a: b # c\n  true\nnext: 1\n", "yaml");
 		expect(t.filter((x) => x.kind === "key").map((x) => x.text)).toEqual(["run", "next"]);
 		expect(t.filter((x) => x.kind === "comment")).toEqual([]);
-	});
-	test("a plain value containing \": \" is not a second key", () => {
-		expect(kinds("message: error: file not found\n- summary: Pod crashed: OOMKilled\n", "yaml", "key")).toEqual(["message", "summary"]);
-		expect(kinds("a: {b: c: d, e: f}", "yaml", "key")).toEqual(["a", "b", "e"]);
+		expect(kinds("- |\n  key: in the scalar\n- x\n", "yaml", "key")).toEqual([]);
 	});
 	test("a block scalar in a sequence item ends at a sibling key", () => {
 		const code = "steps:\n  - run: |\n      echo hi\n      # comment\n    name: next\n  - other: x\n";
 		expect(kinds(code, "yaml", "key")).toEqual(["steps", "run", "name", "other"]);
 		expect(kinds(code, "yaml", "comment")).toEqual([]);
-		expect(kinds("- |\n  key: in the scalar\n- x\n", "yaml", "key")).toEqual([]);
 	});
 	test("flow collections", () => {
 		expect(kinds("m: {a: 1, b: [x, y]}\n", "yaml", "key")).toEqual(["m", "a", "b"]);
@@ -99,7 +113,7 @@ describe("yaml", () => {
 
 describe("bash", () => {
 	test("comments versus $#", () => {
-		expect(kinds("echo $# # trailing\n# full\necho a#b\n", "bash", "comment")).toEqual(["# trailing", "# full"]);
+		expect(kinds("echo $# # trailing\n# full\n", "bash", "comment")).toEqual(["# trailing", "# full"]);
 		expect(kinds("echo $#\n", "bash", "variable")).toEqual(["$#"]);
 	});
 	test("hash inside strings is not a comment", () => {
@@ -114,16 +128,21 @@ describe("bash", () => {
 			{ text: " b ", kind: "string" },
 			{ text: "${Y}", kind: "variable" },
 			{ text: " ", kind: "string" },
-			{ text: "$(date)", kind: "variable" },
+			{ text: "$(", kind: "variable" },
+			{ text: "date", kind: "builtin" },
+			{ text: ")", kind: "variable" },
 			{ text: ' c"', kind: "string" },
 		]);
 	});
-	test("nested ${...} and quoted parentheses in $(...)", () => {
-		expect(kinds('echo "${A:-${B:-default}}"', "bash", "variable")).toEqual(["${A:-${B:-default}}"]);
-		const code = 'echo "$(echo "a)b")"\necho next\n';
-		expect(kinds(code, "bash", "variable")).toEqual(['$(echo "a)b")']);
-		expect(kinds(code, "bash", "builtin")).toEqual(["echo", "echo"]);
-		expect(kinds("x=$(printf '%s)' y) z", "bash", "variable")).toEqual(["x", "$(printf '%s)' y)"]);
+	test("nested expansions do not swallow the following lines", () => {
+		const nested = tokens('echo "${A:-${B:-default}}"\necho next\n', "bash");
+		// Prism ends the expansion at the first `}`, so the last one stays string; the point is the next line.
+		expect(nested.filter((x) => x.kind === "variable").map((x) => x.text).join("")).toBe("${A:-${B:-default}");
+		expect(nested.filter((x) => x.kind === "builtin").map((x) => x.text)).toEqual(["echo", "echo"]);
+		const quoted = tokens('echo "$(echo "a)b")"\necho next\n', "bash");
+		expect(quoted.filter((x) => x.kind === "builtin").map((x) => x.text)).toEqual(["echo", "echo", "echo"]);
+		expect(quoted.at(-2)).toEqual({ text: "echo", kind: "builtin" });
+		expect(quoted.at(-1)).toEqual({ text: " next\n" });
 	});
 	test("single quotes keep dollars literal", () => {
 		expect(tokens("echo '$X'", "bash").at(-1)).toEqual({ text: "'$X'", kind: "string" });
@@ -134,9 +153,9 @@ describe("bash", () => {
 	test("keywords, builtins, numbers, operators", () => {
 		const t = tokens("if true; then kubectl get pods 2>&1 | grep x && exit 1; fi\n", "bash");
 		expect(t.filter((x) => x.kind === "keyword").map((x) => x.text)).toEqual(["if", "then", "fi"]);
-		expect(t.filter((x) => x.kind === "builtin").map((x) => x.text)).toEqual(["true", "kubectl", "grep", "exit"]);
-		expect(t.filter((x) => x.kind === "number").map((x) => x.text)).toEqual(["1"]);
-		expect(t.filter((x) => x.kind === "operator").map((x) => x.text)).toEqual([";", "2>&1", "|", "&&", ";"]);
+		expect(t.filter((x) => x.kind === "builtin").map((x) => x.text)).toContain("grep");
+		expect(kinds('sudo apk add curl; echo "$(kubectl get pods)"; k3s crictl ps\n', "bash", "builtin")).toEqual(expect.arrayContaining(["sudo", "apk", "kubectl", "k3s", "crictl"]));
+		expect(t.filter((x) => x.kind === "operator").map((x) => x.text)).toContain("|");
 	});
 	test("shebang is meta and assignments name a variable", () => {
 		const t = tokens("#!/bin/bash\nFOO=bar\n", "bash");

@@ -42,9 +42,11 @@
     "@get-ouroboros/metalearn-vm": "workspace:*",
     "@get-ouroboros/ouroboros-client": "^7.13.0",
     "@get-ouroboros/ouroboros-protocol": "^7.13.0",
-    "@get-ouroboros/ouroboros-web": "^7.13.0"
+    "@get-ouroboros/ouroboros-web": "^7.13.0",
+    "prismjs": "^1.30.0"
   },
   "devDependencies": {
+    "@types/prismjs": "^1.26.6",
     "vite": "^8.4.2"
   }
 }
