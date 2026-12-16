@@ -3,13 +3,16 @@
 
 import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, sep } from "node:path";
-import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
+import type { HookCallback, McpSdkServerConfigWithInstance, Options } from "@anthropic-ai/claude-agent-sdk";
+import { AcpBackend, type AcpBackendOptions } from "@get-ouroboros/ouroboros-acp";
 import { ClaudeBackend, type ClaudeBackendOptions, FEEDBACK_LIST_NOTE, FEEDBACK_LIST_TOOL, FEEDBACK_SERVER, parseModelSpec } from "@get-ouroboros/ouroboros-core";
-import type { Effort } from "@get-ouroboros/ouroboros-protocol";
+import type { Backend, BackendOptions, Effort } from "@get-ouroboros/ouroboros-protocol";
+import type { AgyToolBridge } from "./agy-tools.ts";
 import { TASK_WAIT_MS } from "./defaults.ts";
 import { FEEDBACK_NOTE, lobbyLearnerPrompt, lobbySidePrompt, plannerPrompt, SIDE_APPEND, tutorPrompt } from "./prompts.ts";
 import { askInWidgets } from "./question-guard.ts";
-import { createLearnServer, createPlanServer, LEARN_SERVER, learnTool, PLAN_SERVER, PLAN_TOOLS, planTool, SIDE_TOOLS, TUTOR_TOOLS } from "./tools.ts";
+import { withMembers } from "./redact.ts";
+import { createLearnServer, createPlanServer, LEARN_SERVER, learnTool, type LearnToolName, PLAN_SERVER, PLAN_TOOLS, planTool, SIDE_TOOLS, TUTOR_TOOLS } from "./tools.ts";
 import { type CodeMode, type ExerciseSettings, type LearnStoreApi, SCRATCH_DIR } from "@get-ouroboros/metalearn-protocol";
 
 /** The tutor's built-in tools: read the references, fetch the links. No subagents, no questions; a shell and edits only
@@ -321,74 +324,159 @@ export function sandboxFor(dir: string, scratch: string, blocked: string[] = [])
 	};
 }
 
+/** What a query of the tutor is given, whichever backend runs it: the system prompt's text and the MCP servers. Chosen once
+ *  here so the Claude and agy backends cannot drift apart. Creates no folders. */
+export type TutorSetup =
+	/** A workspace tutor or side chat: its folders, the exercise settings in force and the learn tools it has. */
+	| { kind: "workspace"; prompt: string; servers: McpSdkServerConfigWithInstance[]; workspace: { id: string; dir: string; scratch: string; exercise: ExerciseSettings; tools: readonly LearnToolName[] } }
+	/** The lobby Planner: the chat's draft folder (as the store names it; it may not exist). */
+	| { kind: "planner"; prompt: string; servers: McpSdkServerConfigWithInstance[]; drafts: string }
+	/** A lobby side chat, or a chat that can't author: the lobby prompt and no servers. */
+	| { kind: "lobby"; prompt: string; servers: [] };
+
+/** The prompt and servers of a query: workspace tutor (tutorPrompt + learn server with TUTOR_TOOLS), workspace side chat
+ *  (SIDE_APPEND + learn server with SIDE_TOOLS), lobby Planner (plannerPrompt + plan server), and for a lobby side chat, a
+ *  chat without a session id or a learner who may not author courses, the lobby prompt and no servers.
+ *  `agy`: the backend can't write the scratch folder or run the host's terminal, so code is "off" and hostTerminal false
+ *  (vm as configured). */
+export function tutorSetup(o: TutorBackendConfig, side: boolean, agy = false): TutorSetup {
+	const workspace = o.workspaceId === undefined ? undefined : o.store.workspace(o.workspaceId);
+	if (!workspace) {
+		const author = o.canAuthor?.() ?? true;
+		if (side || !o.sessionId || !author) return { kind: "lobby", prompt: author ? lobbySidePrompt() : lobbyLearnerPrompt(), servers: [] };
+		return { kind: "planner", prompt: plannerPrompt(), servers: [createPlanServer(o.store, o.sessionId, o.owner)], drafts: o.store.draftDir(o.sessionId) };
+	}
+	// The backend's cwd is the scratch folder (the sandbox makes the cwd writable); the workspace folder is `dir`.
+	const dir = realDir(o.store.dirOf(workspace.id));
+	const scratch = scratchDir(dir);
+	// Side chats get no code and no exercise tools (SIDE_TOOLS has no show_exercise), so no vm either.
+	const exercise = agy ? ({ code: "off", vm: side ? false : !!o.vm, hostTerminal: false } satisfies ExerciseSettings) : currentExerciseSettings(o, side);
+	const tools = side ? SIDE_TOOLS : TUTOR_TOOLS;
+	// One server per query: an MCP server instance serves a single connection at a time.
+	const servers = [createLearnServer(o.store, workspace.id, { sessionId: o.sessionId, tools, hostTerminal: exercise.hostTerminal, vm: exercise.vm })];
+	const prompt = side ? SIDE_APPEND : tutorPrompt({ name: workspace.name, dir, scratch, canRun: exercise.code !== "off", sandbox: exercise.code === "sandbox", hostTerminal: exercise.hostTerminal, vm: exercise.vm });
+	return { kind: "workspace", prompt, servers, workspace: { id: workspace.id, dir, scratch, exercise, tools } };
+}
+
+const byName = (servers: McpSdkServerConfigWithInstance[]) => Object.fromEntries(servers.map((s) => [s.name, s]));
+
 /** Upstream's options for a turn (the tutor's, or a side chat's when `side`) with metalearn's tools and isolation in
  *  place of upstream's. Kept from upstream: cwd, model, fallback, effort, resume, abort, streaming, the
  *  permission mode with its canUseTool, and the feedback server and every hook (the feedback tool's, AskUserQuestion's).
  *  The workspace tutor (not a side chat) gets one more Stop hook, after upstream's: askInWidgets.
  *  Upstream's tools are replaced; it brings no agents, as tutorBackendOptions leaves the reviewers out.
  *  A session without a workspace (the lobby) gets the Planner: the `plan` tools (plan_get, plan_save), Read, Grep and Glob
- *  limited by rule to the chat's draft files, no shell, no edits. Its /btw side chat has no tools at all. */
+ *  limited by rule to the chat's draft files, no shell, no edits. Its /btw side chat has no tools at all.
+ *  The prompt and servers come from tutorSetup, shared with the agy backend. */
 export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean): Options {
 	const iso = isolation(o.userSettings);
 	const upPre = up.hooks?.PreToolUse ?? [];
 	const feedback = !side && FEEDBACK_SERVER in (up.mcpServers ?? {});
 	const listFeedback = feedback && upPre.some((m) => m.matcher === FEEDBACK_LIST_TOOL);
 	const withFeedback = (prompt: string) => (feedback ? `${prompt}\n\n${FEEDBACK_NOTE}${listFeedback ? ` ${FEEDBACK_LIST_NOTE}` : ""}` : prompt);
-	const workspace = o.workspaceId === undefined ? undefined : o.store.workspace(o.workspaceId);
+	const setup = tutorSetup(o, side);
 
 	// Thinking stays adaptive but is never summarized: the page would show the tutor's reasoning, answers included.
 	const options: Options = { ...up, ...iso, thinking: { type: "adaptive", display: "omitted" } };
 	// Upstream's hooks stay as given (options spreads them); metalearn's are appended below.
+	if (setup.servers.length) options.mcpServers = { ...up.mcpServers, ...byName(setup.servers) };
 
-	if (!workspace) {
-		const author = o.canAuthor?.() ?? true;
-		if (side || !o.sessionId || !author) {
+	if (setup.kind !== "workspace") {
+		if (setup.kind === "lobby") {
 			// A lobby side chat (or one without a session id, or the chat of a user who may not author courses): nothing to
 			// read, nothing to call.
 			options.tools = [];
-			const chat = author ? lobbySidePrompt() : lobbyLearnerPrompt();
-			options.systemPrompt = { type: "preset", preset: "claude_code", append: side ? chat : withFeedback(chat), ...(side && { snapshot: false }) };
+			options.systemPrompt = { type: "preset", preset: "claude_code", append: side ? setup.prompt : withFeedback(setup.prompt), ...(side && { snapshot: false }) };
 			options.settings = { ...iso.settings, permissions: { allow: [] } };
 			return options;
 		}
 		// The Planner: its tools read and save the course plan, Read/Grep/Glob reach only the chat's attached files.
 		// The folder may not exist (nothing attached, or the course was created): it is never created here.
-		const drafts = realTarget(o.store.draftDir(o.sessionId)) ?? o.store.draftDir(o.sessionId);
-		options.mcpServers = { ...up.mcpServers, [PLAN_SERVER]: createPlanServer(o.store, o.sessionId, o.owner) };
+		const drafts = realTarget(setup.drafts) ?? setup.drafts;
 		options.tools = [...PLANNER_BUILTIN_TOOLS];
 		options.settings = { ...iso.settings, permissions: { allow: [...PLAN_TOOLS.map(planTool), readRule(drafts)] } };
-		options.hooks = { ...options.hooks, PreToolUse: [...upPre, { matcher: "Read|Grep|Glob", hooks: [draftsOnly(o.store.draftDir(o.sessionId))] }] };
-		options.systemPrompt = { type: "preset", preset: "claude_code", append: withFeedback(plannerPrompt()) };
+		options.hooks = { ...options.hooks, PreToolUse: [...upPre, { matcher: "Read|Grep|Glob", hooks: [draftsOnly(setup.drafts)] }] };
+		options.systemPrompt = { type: "preset", preset: "claude_code", append: withFeedback(setup.prompt) };
 		return options;
 	}
 
-	// The backend's cwd is the scratch folder (the sandbox makes the cwd writable); the workspace folder is `dir`.
-	const dir = realDir(o.store.dirOf(workspace.id));
-	// Side chats get no code and no exercise tools (SIDE_TOOLS has no show_exercise), so no vm either.
-	const { code, vm, hostTerminal } = currentExerciseSettings(o, side);
-	const scratch = scratchDir(dir);
+	const { id, dir, scratch, exercise, tools } = setup.workspace;
+	const code = exercise.code;
 	if (code !== "off") {
 		mkdirSync(scratch, { recursive: true });
 		options.hooks = { ...options.hooks, PreToolUse: [...(options.hooks?.PreToolUse ?? []), { matcher: "Write|Edit", hooks: [scratchOnly(realDir(scratch))] }] };
-		if (code === "sandbox") options.sandbox = sandboxFor(dir, realDir(scratch), linkHosts(o.store, workspace.id));
+		if (code === "sandbox") options.sandbox = sandboxFor(dir, realDir(scratch), linkHosts(o.store, id));
 	}
 	if (!side) {
 		options.hooks = {
 			...options.hooks,
-			PreToolUse: [...(options.hooks?.PreToolUse ?? []), { matcher: "WebFetch", hooks: [linkFetchAllowed(o.store, workspace.id)] }],
+			PreToolUse: [...(options.hooks?.PreToolUse ?? []), { matcher: "WebFetch", hooks: [linkFetchAllowed(o.store, id)] }],
 			// Sends the tutor back once when its turn ends on a plain-chat question with no widget open.
-			Stop: [...(options.hooks?.Stop ?? []), { hooks: [askInWidgets(o.store, workspace.id)] }],
+			Stop: [...(options.hooks?.Stop ?? []), { hooks: [askInWidgets(o.store, id)] }],
 		};
 	}
-	const tools = side ? SIDE_TOOLS : TUTOR_TOOLS;
-	// One server per query: an MCP server instance serves a single connection at a time.
-	options.mcpServers = { ...up.mcpServers, [LEARN_SERVER]: createLearnServer(o.store, workspace.id, { sessionId: o.sessionId, tools, hostTerminal, vm }) };
 	options.tools = side ? [...SIDE_BUILTIN_TOOLS] : [...TUTOR_BUILTIN_TOOLS, ...(code === "off" ? [] : RUN_BUILTIN_TOOLS)];
 	// SDK servers' tools need an allow rule (their own permission policy is ignored) or they would prompt. As flag
 	// settings rather than allowedTools, which makes the SDK warn on every query that canUseTool is bypassed. No
 	// WebFetch(domain:) rules: the Bash sandbox merges those into its network allowlist (see linkFetchAllowed).
 	options.settings = { ...iso.settings, permissions: { allow: [...tools.map(learnTool), readRule(dir)] } };
-	if (side) options.systemPrompt = { type: "preset", preset: "claude_code", append: SIDE_APPEND, snapshot: false };
-	else options.systemPrompt = { type: "preset", preset: "claude_code", append: withFeedback(tutorPrompt({ name: workspace.name, dir, scratch, canRun: code !== "off", sandbox: code === "sandbox", hostTerminal, vm })) };
+	options.systemPrompt = side ? { type: "preset", preset: "claude_code", append: setup.prompt, snapshot: false } : { type: "preset", preset: "claude_code", append: withFeedback(setup.prompt) };
 	return options;
+}
+
+/** What the agy tutor backend needs: upstream's BackendOptions (readOnly is always on) and metalearn's config. The
+ *  Claude-only options (env, forced, userSettings, onApiUsage, configure, preToolText, the feedback and question tools,
+ *  hooks such as askInWidgets) have no agy counterpart and are not taken. */
+export interface AgyTutorBackendOptions extends Omit<BackendOptions, "readOnly" | "onFeedback" | "listFeedback" | "outstandingQuestions" | "suggestSessions">, Omit<TutorBackendConfig, "env" | "forced" | "userSettings" | "code" | "hostTerminal"> {
+	/** Whether this is a /btw side chat: no code, vm or terminal; its tools are SIDE_TOOLS. */
+	side?: boolean;
+	/** Serves the tutor's tools to agy over HTTP. */
+	bridge: AgyToolBridge;
+	/** Names this backend's servers in the bridge: stable across the backend's life (and across a restart of the same
+	 *  conversation, so agy's saved MCP URLs keep working). */
+	key: string;
+}
+
+/** Options for the tutor on agy (Google Antigravity, over ACP). agy runs read-only, always (side chats too): sandboxed,
+ *  it writes nothing and reaches only Google's APIs and the MCP hosts, so it has no code, no scratch folder and no host
+ *  terminal; VM exercises need nothing from the tutor's own tools. Its tools are the same servers the Claude tutor has,
+ *  served by the bridge; calls to them are allowed without a prompt, anything else goes to askPermission. The prompt and
+ *  servers are read when a conversation starts, so canAuthor is read then. */
+export function agyTutorBackendOptions(opts: AgyTutorBackendOptions): AcpBackendOptions {
+	const { store, sessionId, workspaceId, vm, owner, canAuthor, permissionPrompts, side, bridge, key, askPermission, ...upstream } = opts;
+	const config: TutorBackendConfig = { store, sessionId, workspaceId, vm, owner, canAuthor };
+	const own = [LEARN_SERVER, PLAN_SERVER].map((name) => `mcp__${name}__`);
+	return {
+		...upstream,
+		readOnly: true,
+		askPermission: async (req) => {
+			if (own.some((prefix) => req.tool.startsWith(prefix))) return true;
+			if (permissionPrompts === false || !askPermission) return { allow: false as const, message: NO_PERMISSION_PROMPTS };
+			return askPermission(req);
+		},
+		instructions: () => tutorSetup(config, !!side, true).prompt,
+		mcpServers: () => bridge.servers(key, () => tutorSetup(config, !!side, true).servers),
+	};
+}
+
+/** The tutor's (or its side chat's) backend on agy: upstream's AcpBackend, configured by agyTutorBackendOptions. */
+export const createAgyTutorBackend = (opts: AgyTutorBackendOptions): AcpBackend => new AcpBackend(agyTutorBackendOptions(opts));
+
+/** How an agy-kind model that runs on OpenCode is spelled (`opencode:<provider>/<model>`). */
+export const OPENCODE_PREFIX = "opencode:";
+/** Why OpenCode models are refused: upstream's AcpBackend lets only agy call the host's MCP tools (a read-only OpenCode
+ *  refuses them), and the tutor can't work without its tools. */
+export const OPENCODE_REFUSED = "metalearn can't run OpenCode models yet: OpenCode can't call the tutor's tools.";
+export const isOpenCodeModel = (model: string) => model.trim().startsWith(OPENCODE_PREFIX);
+
+/** The agy backend without OpenCode: upstream's Session switches between models of one kind with the backend's own
+ *  setModel (never asking the backend factory), so the refusal must be here too, and the model list leaves them out. */
+export function noOpenCode<B extends Backend>(backend: B): B {
+	return withMembers(backend, {
+		setModel: async (id: string) => {
+			if (isOpenCodeModel(id)) throw new Error(OPENCODE_REFUSED);
+			return backend.setModel(id);
+		},
+		listModels: async () => (await backend.listModels()).filter((m) => !isOpenCodeModel(m.id)),
+	});
 }

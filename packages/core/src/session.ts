@@ -23,8 +23,9 @@ import {
 import type { Backend, Effort, FixedRole } from "@get-ouroboros/ouroboros-protocol";
 import { TUTOR } from "./defaults.ts";
 import { noteExerciseSettings } from "./exercise-note.ts";
+import { type AgyToolBridge, agyKey } from "./agy-tools.ts";
 import { redactHistory, redacting } from "./redact.ts";
-import { type CodeMode, createTutorBackend, forcedModelId, scratchDir, type TutorBackendOptions } from "./tutor-backend.ts";
+import { type AgyTutorBackendOptions, type CodeMode, createAgyTutorBackend, createTutorBackend, forcedModelId, isOpenCodeModel, noOpenCode, OPENCODE_REFUSED, scratchDir, type TutorBackendOptions } from "./tutor-backend.ts";
 import { type LearnStoreApi, openClosedBook } from "@get-ouroboros/metalearn-protocol";
 
 /** The title of a session outside any workspace. */
@@ -40,7 +41,7 @@ export const PLAN_TITLE_PROMPT =
 	"Reply with the title only, no quotes or trailing punctuation.";
 
 export interface TutorConfig {
-	/** `claude:<model id>`. */
+	/** `claude:<model id>` (or a bare id), or `agy:<model id>` where the host sets `SessionDeps.agy`. */
 	spec: string;
 	effort: Effort;
 }
@@ -76,6 +77,11 @@ export interface SessionDeps {
 	feedbackFor?: (owner: string) => Pick<FeedbackStore, "add" | "list">;
 	/** Makes the tutor's backends (tests). Default: createTutorBackend. */
 	createTutor?: (opts: TutorBackendOptions) => Backend;
+	/** Serves the tutor's tools to agy over HTTP (the server sets its base once it listens). When set, `agy:<id>` models
+	 *  may run the tutor, its /btw side chats and the lobby Planner; without it only Claude models can. */
+	agy?: AgyToolBridge;
+	/** Makes the tutor's agy backends (tests). Default: createAgyTutorBackend. */
+	createAgyTutor?: (opts: AgyTutorBackendOptions) => Backend;
 	/** Added to the environment of every query of the tutor and its side chats. A function is asked at each query, with
 	 *  the session's owner (undefined in single-user use). */
 	env?: Record<string, string> | ((owner: string | undefined) => Record<string, string> | undefined);
@@ -157,10 +163,12 @@ export function save(deps: Pick<SessionDeps, "onSaveError">, fn: () => void) {
 	}
 }
 
-/** The tutor role from the config, or from a saved session's role when it is a Claude model; a forced model or effort
- *  wins over both, so the page shows what the tutor will use. */
-export function tutorRole(config: TutorConfig, saved?: ResumeState["role"], forced?: { model?: string; effort?: Effort }): RoleOption {
-	const useSaved = saved && parseModelSpec(saved.spec).kind === "claude";
+/** The tutor role from the config, or from a saved session's role when it is a Claude model (or an agy one, with
+ *  `agy`: the host serves agy models); a forced model or effort (Claude only) wins over both, so the page shows what the
+ *  tutor will use. */
+export function tutorRole(config: TutorConfig, saved?: ResumeState["role"], forced?: { model?: string; effort?: Effort }, agy = false): RoleOption {
+	const savedKind = saved && parseModelSpec(saved.spec).kind;
+	const useSaved = saved && (savedKind === "claude" || (agy && savedKind === "agy" && !isOpenCodeModel(saved.spec)));
 	const model = forcedModelId(forced?.model);
 	const fixed = tutorFixed(forced);
 	return {
@@ -187,9 +195,14 @@ function tutorFixed(forced?: { model?: string; effort?: Effort }): FixedRole | u
 export const SIDE_REFUSED = 'Side questions are paused during a closed-book test. Submit it (or choose "I don\'t know") and ask again.';
 
 /** The backend factory upstream's Session calls for the tutor and its side chats. The resumed session (id and cost) goes to the first
- *  tutor backend only; the tutor's cumulative cost is saved as it changes (a side chat's is not). Other kinds are refused; the session declares kinds: ["claude"], so the model list never asks. */
+ *  tutor backend only; the tutor's cumulative cost is saved as it changes (a side chat's is not). Claude models run on
+ *  createTutorBackend. With `deps.agy`, agy models run on createAgyTutorBackend: read-only, with the tutor's tools served
+ *  through the bridge (key `<id>:tutor`, or `<id>:side` for a side chat); the session then declares kinds ["claude", "agy"],
+ *  and upstream's model list probes agy with a side backend. Without it other kinds are refused, and the session declares
+ *  kinds: ["claude"], so the model list never asks. */
 export function backendFactory(deps: SessionDeps, id: string, cwd: string, store: SessionStore, resume?: Pick<ResumeState, "sessionId" | "costUsd">, owner?: string): BackendFactory {
 	const make = deps.createTutor ?? createTutorBackend;
+	const makeAgy = deps.createAgyTutor ?? createAgyTutorBackend;
 	// A workspace session's tutor runs in <workspace>/scratch (the sandbox makes its cwd writable), whatever the code
 	// mode, so the Claude transcript folder stays the same when flags change. The lobby keeps the session's cwd.
 	const workspaceId = deps.store.workspaceByDir(cwd)?.id;
@@ -212,30 +225,41 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 	};
 	let first = true;
 	return (kind, { side, ...o }) => {
-		if (kind !== "claude") throw new Error(`metalearn runs Claude models only, so "${kind}:${o.model}" can't be used for the tutor.`);
+		const bridge = deps.agy;
+		if (kind !== "claude" && !(kind === "agy" && bridge)) throw new Error(`metalearn runs Claude${deps.agy ? " and agy" : ""} models only, so "${kind}:${o.model}" can't be used for the tutor.`);
+		// Upstream treats host MCP tools for agy only, so OpenCode can't call the tutor's tools. (The model list's probe uses
+		// an agy model, so it is not affected.)
+		if (kind === "agy" && isOpenCodeModel(o.model)) throw new Error(OPENCODE_REFUSED);
 		if (workspaceId) mkdirSync(backendCwd, { recursive: true });
 		const common = { ...o, cwd: backendCwd, workspaceId, owner, store: deps.store, sessionId: id, onNotice: deps.onNotice, ...host };
-		if (side) return redacting(make({ ...common, side: true }));
+		// agy has no Claude-only options (env, forced, userSettings, onApiUsage), so it gets the shared ones only.
+		const agyCommon = () => {
+			const { env: _env, forced: _forced, userSettings: _userSettings, onApiUsage: _onApiUsage, hostTerminal: _hostTerminal, ...agyHost } = host;
+			return { ...o, cwd: backendCwd, workspaceId, owner, store: deps.store, sessionId: id, onNotice: deps.onNotice, ...agyHost, bridge: bridge! };
+		};
+		if (side) {
+			if (kind === "agy" && bridge) return redacting(noOpenCode(makeAgy({ ...agyCommon(), side: true, key: agyKey(id, true) })));
+			return redacting(make({ ...common, side: true }));
+		}
 		const resumed = first ? resume : undefined;
 		first = false;
-		// A workspace's tutor learns of a change in the exercise settings through a note before its next turn.
-		const noter = workspaceId ? noteExerciseSettings({ store: deps.store, workspaceId, code: deps.code, vm: deps.vm, hostTerminal: host.hostTerminal }, resumed?.sessionId, deps.onNotice) : undefined;
-		const backend = make({
-			...common,
-			code: deps.code,
+		const isAgy = kind === "agy" && !!bridge;
+		// A workspace's tutor learns of a change in the exercise settings through a note before its next turn. The tutor on
+		// agy has no code and no host terminal, so its noter sees code off and hostTerminal false.
+		const noter = workspaceId ? noteExerciseSettings({ store: deps.store, workspaceId, code: isAgy ? "off" : deps.code, vm: deps.vm, hostTerminal: isAgy ? () => false : host.hostTerminal }, resumed?.sessionId, deps.onNotice) : undefined;
+		const tutor = {
 			vm: deps.vm,
 			resumeSessionId: resumed?.sessionId,
 			resumeCostUsd: resumed?.costUsd,
-			onSessionCost: (usd) => save(deps, () => store.setSessionCost(TUTOR, usd)),
-			onSessionId: (sid) => {
+			onSessionCost: (usd: number) => save(deps, () => store.setSessionCost(TUTOR, usd)),
+			onSessionId: (sid: string | undefined) => {
 				noter?.onSessionId(sid);
 				save(deps, () => store.setSessionId(TUTOR, sid));
 				// A workspace session that has a conversation is the one to reopen.
 				if (sid) save(deps, () => ((w) => w && deps.store.setLastSession(w.id, id))(deps.store.workspaceByDir(cwd)));
 			},
-			...(onFeedback && { onFeedback }),
-			...(listFeedback && { listFeedback }),
-		});
+		};
+		const backend = isAgy ? noOpenCode(makeAgy({ ...agyCommon(), ...tutor, key: agyKey(id, false) })) : make({ ...common, ...tutor, code: deps.code, ...(onFeedback && { onFeedback }), ...(listFeedback && { listFeedback }) });
 		return redacting(noter ? noter.wrap(backend) : backend);
 	};
 }
@@ -248,7 +272,10 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 export function buildSession(deps: SessionDeps, id: string, peers: () => string | undefined, cwd?: string, resume?: ResumeState, owner?: string): Session {
 	// The lobby is the owner's own folder, so users never share a cwd.
 	cwd ??= deps.store.rootOf(owner);
-	const role = tutorRole(deps.tutor, resume?.role, deps.forceTutor?.(owner));
+	const role = tutorRole(deps.tutor, resume?.role, deps.forceTutor?.(owner), !!deps.agy);
+	// A saved backend conversation continues only on the kind that made it: across kinds it starts afresh (the transcript,
+	// yolo and the page's history stay).
+	if (resume?.role && parseModelSpec(resume.role.spec).kind !== parseModelSpec(role.spec).kind) resume = { ...resume, sessionId: undefined, costUsd: undefined };
 	// --yolo for every session, or a resumed session's own /yolo.
 	const yolo = deps.permissionPrompts === false ? false : deps.yolo || !!resume?.yolo;
 	const store = new SessionStore({ id, cwd, yolo, roles: { [TUTOR]: { spec: role.spec, effort: role.effort, sessionId: resume?.sessionId, costUsd: resume?.costUsd } } }, deps.sessionsDir);
@@ -258,7 +285,7 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 		cwd,
 		roles: [role],
 		features: { loop: false, questions: false, suggestions: false, research: false },
-		kinds: ["claude"],
+		kinds: deps.agy ? ["claude", "agy"] : ["claude"],
 		yolo,
 		// A workspace's chat is titled with the workspace's name, with no model call. A lobby chat of an author is titled
 		// for the course being planned, from its first message; a learner's lobby (no planning) stays "Welcome".
@@ -330,7 +357,12 @@ export function sessionBuilder(deps: SessionDeps, sessions: () => SessionManager
 export function createSessionManager(deps: SessionDeps): SessionManager {
 	const sessions: SessionManager = new SessionManager(sessionBuilder(deps, () => sessions), newSessionId);
 	sessions.subscribe((e) => {
-		if (e.type === "removed") deps.stores.flushHistory(e.id);
+		if (e.type === "removed") {
+			deps.stores.flushHistory(e.id);
+			// A closed session's tool URLs stop working.
+			deps.agy?.remove(agyKey(e.id, false));
+			deps.agy?.remove(agyKey(e.id, true));
+		}
 	});
 	pauseSideChatsOnClosedBook(deps.store, sessions);
 	return sessions;

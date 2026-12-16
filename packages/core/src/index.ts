@@ -2,6 +2,7 @@
 // Claude-backed tutor backend, sessions and their manager, the redaction of what the tutor must not see, the learner's
 // terminal runner and the defaults. The wire contract these share with the page is @get-ouroboros/metalearn-protocol.
 
+export * from "./agy-tools.ts";
 export * from "./db.ts";
 export * from "./demos.ts";
 export * from "./defaults.ts";
