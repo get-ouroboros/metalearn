@@ -48,6 +48,9 @@ function isolation(userSettings = true) {
 
 /** What the tutor's backend needs besides upstream's options. */
 export interface TutorBackendConfig {
+	/** Whether the Planner's thinking is summarized (so the page can show it), read at each query. Only the lobby Planner's
+	 *  turns use it: a workspace tutor's and a side chat's thinking is never produced. */
+	showWork?: () => boolean;
 	/** The store its tools read and write. */
 	store: LearnStoreApi;
 	/** The ouroboros session it belongs to, recorded with the widgets it shows. */
@@ -157,8 +160,8 @@ export interface TutorBackendOptions extends Omit<ClaudeBackendOptions, "readOnl
  *  outstandingQuestions, suggestSessions or research: they would add the submit_question and suggest_new_session tools and
  *  coding-oriented prompts the replaced system prompt does not mention. readOnly leaves setResearch off anyway. */
 export function tutorBackendOptions(opts: TutorBackendOptions): ClaudeBackendOptions {
-	const { store, sessionId, workspaceId, code, vm, owner, env, forced, permissionPrompts, userSettings, canAuthor, hostTerminal, ...upstream } = opts;
-	const config: TutorBackendConfig = { store, sessionId, workspaceId, code, vm, owner, userSettings, canAuthor, hostTerminal };
+	const { store, sessionId, workspaceId, code, vm, owner, env, forced, permissionPrompts, userSettings, canAuthor, hostTerminal, showWork, ...upstream } = opts;
+	const config: TutorBackendConfig = { store, sessionId, workspaceId, code, vm, owner, userSettings, canAuthor, hostTerminal, showWork };
 	const prompts = permissionPrompts !== false;
 	return {
 		...upstream,
@@ -376,8 +379,10 @@ export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean):
 	const withFeedback = (prompt: string) => (feedback ? `${prompt}\n\n${FEEDBACK_NOTE}${listFeedback ? ` ${FEEDBACK_LIST_NOTE}` : ""}` : prompt);
 	const setup = tutorSetup(o, side);
 
-	// Thinking stays adaptive but is never summarized: the page would show the tutor's reasoning, answers included.
-	const options: Options = { ...up, ...iso, thinking: { type: "adaptive", display: "omitted" } };
+	// Thinking stays adaptive but is not summarized: the page would show the tutor's reasoning, answers included. The
+	// Planner has no answer keys, so when the host asks for it (showWork) its thinking is summarized for the page.
+	const display = !side && setup.kind === "planner" && o.showWork?.() ? "summarized" : "omitted";
+	const options: Options = { ...up, ...iso, thinking: { type: "adaptive", display } };
 	// Upstream's hooks stay as given (options spreads them); metalearn's are appended below.
 	if (setup.servers.length) options.mcpServers = { ...up.mcpServers, ...byName(setup.servers) };
 

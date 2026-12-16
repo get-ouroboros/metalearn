@@ -11,6 +11,7 @@
 // in a widget). So top-level text is also held until the turn settles, and dropped when the tutor made a tool call
 // after it or once a widget is out (nothing is shown under a widget). What stays is the chat text that ends a turn with
 // no widget; it is not streamed live.
+// Exception: the host may show the lobby Planner's work (redacting's `show`, redactHistory's `show`): it has no answer keys.
 // The messages the harness sends the tutor for the learner go hidden; saved transcripts that predate that are marked too.
 
 import type { AgentEvent, Backend, SessionEvent } from "@get-ouroboros/ouroboros-protocol";
@@ -106,10 +107,13 @@ export function withMembers<B extends Backend>(backend: B, over: Partial<Record<
 
 /** The backend with its events redacted before anything sees them (the session, the page, the saved history). Top-level
  *  text is held back until `send` settles, then flushed unless a tool call followed it or a widget came before it (a
- *  later response of the same turn may call one, e.g. after the askInWidgets Stop hook). A steer the backend takes mid-turn starts a new stretch of the turn: the reply to it is shown. */
-export function redacting<B extends Backend>(backend: B): B {
+ *  later response of the same turn may call one, e.g. after the askInWidgets Stop hook). With `opts.show` (asked at each
+ *  `send`) true, nothing is redacted or held back: only the lobby Planner's backend gets it. A steer the backend takes mid-turn starts a new stretch of the turn: the reply to it is shown. */
+export function redacting<B extends Backend>(backend: B, opts?: { show?: () => boolean }): B {
 	let current: { widget: boolean } | undefined;
 	const send: Backend["send"] = async (prompt, onEvent, images) => {
+		// The Planner's work, when the host shows it: every event goes through as it is (no answer keys in a course plan).
+		if (opts?.show?.()) return backend.send(prompt, onEvent, images);
 		let held: AgentEvent[] = [];
 		const state = { widget: false };
 		current = state;
@@ -159,9 +163,15 @@ const isMidTurnSteer = (s: SessionEvent) =>
 	(s.type === "steer-delivered" && s.turn === undefined) ||
 	(s.type === "user" && s.source === "steer" && !s.queued && !s.hidden && !("tracked" in s && s.tracked));
 
+/** A harness message not yet hidden, marked hidden; any other event as it is. */
+const markHarness = (s: SessionEvent): SessionEvent =>
+	s.type === "user" && (s.source === "chat" || s.source === "steer") && !s.hidden && isHarnessMessage(s.text) ? { ...s, hidden: true } : s;
+
 /** A saved transcript with the same redaction, for sessions saved before it existed. Also marks the harness's own
  *  messages hidden (see isHarnessMessage), for sessions saved before they were sent hidden. */
-export function redactHistory(events: SessionEvent[]): SessionEvent[] {
+export function redactHistory(events: SessionEvent[], opts?: { show?: boolean }): SessionEvent[] {
+	// The Planner's transcript, when the host shows its work: only the harness's messages are marked hidden.
+	if (opts?.show) return events.map(markHarness);
 	// Per turn: the index of the last top-level tool call and of the first widget call, from the raw events.
 	const lastTool = new Map<string, number>();
 	const firstWidget = new Map<string, number>();
@@ -183,8 +193,9 @@ export function redactHistory(events: SessionEvent[]): SessionEvent[] {
 	});
 	const out: SessionEvent[] = [];
 	events.forEach((s, i) => {
-		if (s.type === "user" && (s.source === "chat" || s.source === "steer") && !s.hidden && isHarnessMessage(s.text)) {
-			out.push({ ...s, hidden: true });
+		const marked = markHarness(s);
+		if (marked !== s) {
+			out.push(marked);
 			return;
 		}
 		if (s.type !== "agent") {

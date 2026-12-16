@@ -553,3 +553,16 @@ test("canAuthor false: the lobby gets no tools, no plan server and no draft read
 	const w = store.createWorkspace({ name: "x" });
 	expect(tutorOptions({ store, workspaceId: w.id, sessionId: "s", canAuthor: () => false }, upstream(scratchDir(store.dirOf(w.id))), false).tools).toContain("WebFetch");
 });
+
+test("showWork summarizes the Planner's thinking only: not a workspace tutor's, a side chat's or a chat that can't author", () => {
+	const { store, ws, dir } = setup();
+	const showWork = () => true;
+	const think = (o: Options) => (o.thinking as { display: string }).display;
+	expect(think(tutorOptions({ store, sessionId: "l", showWork }, upstream(store.workspacesRoot), false))).toBe("summarized");
+	expect(think(tutorOptions({ store, sessionId: "l" }, upstream(store.workspacesRoot), false))).toBe("omitted");
+	expect(think(tutorOptions({ store, sessionId: "l", showWork: () => false }, upstream(store.workspacesRoot), false))).toBe("omitted");
+	expect(think(tutorOptions({ store, sessionId: "l", showWork }, upstream(store.workspacesRoot), true))).toBe("omitted");
+	expect(think(tutorOptions({ store, sessionId: "l", showWork, canAuthor: () => false }, upstream(store.workspacesRoot), false))).toBe("omitted");
+	expect(think(tutorOptions({ store, workspaceId: ws.id, sessionId: "s", showWork }, upstream(scratchDir(dir)), false))).toBe("omitted");
+	expect(think(tutorOptions({ store, workspaceId: ws.id, sessionId: "s", showWork }, upstream(scratchDir(dir)), true))).toBe("omitted");
+});

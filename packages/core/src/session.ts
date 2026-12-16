@@ -57,6 +57,10 @@ export interface SessionDeps {
 	userSettings?: boolean;
 	/** Whether `owner` (undefined in single-user use) may author courses, asked at each query; default: everyone may. */
 	canAuthor?: (owner: string | undefined) => boolean;
+	/** Whether the lobby Planner's work shows for `owner`: its summarized thinking, narration and full tool calls (inputs and
+	 *  outputs) on the page and in its replayed transcript. Asked at each query; only for an owner who may author (canAuthor);
+	 *  default: off. Workspace tutors and side chats are always redacted. The Planner has no answer keys. */
+	showPlannerWork?: (owner: string | undefined) => boolean;
 	/** Whether host terminal exercises are on for the owner, asked at each query (default: yes). A chat that is already
 	 *  running keeps the system prompt it started with, so its tutor learns of a change through a note in front of its next turn. */
 	hostTerminal?: (owner: string | undefined) => boolean;
@@ -194,6 +198,11 @@ function tutorFixed(forced?: { model?: string; effort?: Effort }): FixedRole | u
 /** Sent as the error of a /btw question asked during a closed-book test. */
 export const SIDE_REFUSED = 'Side questions are paused during a closed-book test. Submit it (or choose "I don\'t know") and ask again.';
 
+/** Whether the Planner's work shows for this owner: the lobby only (no workspace), when the host asks for it and the owner may author. */
+function showsPlannerWork(deps: Pick<SessionDeps, "showPlannerWork" | "canAuthor">, owner: string | undefined, workspaceId: string | undefined): boolean {
+	return !workspaceId && !!deps.showPlannerWork?.(owner) && (deps.canAuthor?.(owner) ?? true);
+}
+
 /** The backend factory upstream's Session calls for the tutor and its side chats. The resumed session (id and cost) goes to the first
  *  tutor backend only; the tutor's cumulative cost is saved as it changes (a side chat's is not). Claude models run on
  *  createTutorBackend. With `deps.agy`, agy models run on createAgyTutorBackend: read-only, with the tutor's tools served
@@ -223,6 +232,8 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 		...(forceTutor && { forced: () => forceTutor(owner) }),
 		...(onUsage && { onApiUsage: (u: ApiUsage) => onUsage(owner, u) }),
 	};
+	// The lobby Planner only, asked at each query.
+	const plannerWork = deps.showPlannerWork && !workspaceId ? () => showsPlannerWork(deps, owner, workspaceId) : undefined;
 	let first = true;
 	return (kind, { side, ...o }) => {
 		const bridge = deps.agy;
@@ -259,8 +270,8 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 				if (sid) save(deps, () => ((w) => w && deps.store.setLastSession(w.id, id))(deps.store.workspaceByDir(cwd)));
 			},
 		};
-		const backend = isAgy ? noOpenCode(makeAgy({ ...agyCommon(), ...tutor, key: agyKey(id, false) })) : make({ ...common, ...tutor, code: deps.code, ...(onFeedback && { onFeedback }), ...(listFeedback && { listFeedback }) });
-		return redacting(noter ? noter.wrap(backend) : backend);
+		const backend = isAgy ? noOpenCode(makeAgy({ ...agyCommon(), ...tutor, key: agyKey(id, false) })) : make({ ...common, ...tutor, code: deps.code, ...(plannerWork && { showWork: plannerWork }), ...(onFeedback && { onFeedback }), ...(listFeedback && { listFeedback }) });
+		return redacting(noter ? noter.wrap(backend) : backend, { show: plannerWork });
 	};
 }
 
@@ -304,7 +315,7 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 			);
 			return title ?? LOBBY_TITLE;
 		},
-		restore: resume?.restore && { ...resume.restore, events: redactHistory(resume.restore.events) },
+		restore: resume?.restore && { ...resume.restore, events: redactHistory(resume.restore.events, { show: showsPlannerWork(deps, owner, deps.store.workspaceByDir(cwd)?.id) }) },
 		peers,
 		...(deps.maxFileBytes && { maxFileBytes: () => deps.maxFileBytes!(owner) }),
 	});

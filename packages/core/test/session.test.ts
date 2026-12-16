@@ -546,6 +546,75 @@ test("a /btw side chat's thinking and tool details never reach the btw stream", 
 	expect(json).toContain("read a file");
 });
 
+const plannerEvents = [
+	{ type: "thinking", text: "PLANNER_THOUGHT" },
+	{ type: "tool", id: "t1", name: "Read", summary: "draft.md", status: "started", input: { file_path: "draft.md" } },
+	{ type: "tool", id: "t1", name: "Read", summary: "draft.md", status: "completed", output: "DRAFT_BODY" },
+	{ type: "tool", id: "t2", name: "mcp__plan__plan_save", summary: "save", status: "completed", input: { title: "PLAN_INPUT" }, output: "PLAN_OUTPUT" },
+] as never[];
+
+test("showPlannerWork shows the lobby Planner's thinking and tool calls, live and restored, for an owner who may author", async () => {
+	const { deps, sessions, tutors } = setup({ showPlannerWork: (o) => o === "admin" });
+	const lobby = sessions.add("lobby", undefined, undefined, undefined, "admin");
+	tutors[0]!.extra = plannerEvents;
+	await lobby.session.chat(TUTOR, "hi");
+	const json = JSON.stringify(lobby.session.history());
+	for (const s of ["PLANNER_THOUGHT", "draft.md", "DRAFT_BODY", "PLAN_INPUT", "PLAN_OUTPUT", "mcp__plan__plan_save"]) expect(json).toContain(s);
+
+	const saved = [
+		{ type: "agent", role: TUTOR, turn: 1, event: { type: "thinking", text: "PLANNER_THOUGHT" } },
+		{ type: "agent", role: TUTOR, turn: 1, event: { type: "text", text: "ok" } },
+	] as never[];
+	const restore = (owner: string | undefined) => JSON.stringify(buildSession(deps, `r-${owner}`, () => undefined, undefined, { restore: { title: "t", events: saved } } as never, owner).history());
+	expect(restore("admin")).toContain("PLANNER_THOUGHT");
+	expect(restore("learner")).not.toContain("PLANNER_THOUGHT");
+	expect(restore(undefined)).not.toContain("PLANNER_THOUGHT");
+});
+
+test("showPlannerWork leaves workspace tutors, lobby side chats, non-authors and owners it refuses redacted", async () => {
+	const { deps, store, sessions, tutors } = setup({ showPlannerWork: () => true });
+	const ws = store.createWorkspace({ name: "A" });
+	const w = sessions.add("w", undefined, store.dirOf(ws.id), undefined, "admin");
+	tutors[0]!.extra = plannerEvents;
+	await w.session.chat(TUTOR, "hi");
+	const wj = JSON.stringify(w.session.history());
+	for (const s of ["PLANNER_THOUGHT", "DRAFT_BODY", "PLAN_INPUT"]) expect(wj).not.toContain(s);
+	expect(wj).toContain("read a file");
+	expect(tutors[0]!.opts.showWork).toBeUndefined();
+	const saved = [{ type: "agent", role: TUTOR, turn: 1, event: { type: "thinking", text: "PLANNER_THOUGHT" } }] as never[];
+	const back = buildSession(deps, "wr", () => undefined, store.dirOf(ws.id), { restore: { title: "t", events: saved } } as never, "admin");
+	expect(JSON.stringify(back.history())).not.toContain("PLANNER_THOUGHT");
+
+	// the lobby's side chat
+	const lobby = sessions.add("lobby", undefined, undefined, undefined, "admin");
+	const tutor = tutors.at(-1)!;
+	tutor.extra = plannerEvents;
+	await lobby.session.chat(TUTOR, "hi");
+	expect(tutor.opts.showWork?.()).toBe(true);
+	const seen: unknown[] = [];
+	lobby.session.subscribeBtw((e) => seen.push(e));
+	const before = tutors.length;
+	await lobby.session.btw(TUTOR, "why?");
+	const side = tutors.slice(before).find((t) => t.opts.side);
+	expect(side).toBeDefined();
+	expect(side!.opts.showWork).toBeUndefined();
+	side!.extra = plannerEvents;
+	await lobby.session.btw(TUTOR, "again");
+	expect(JSON.stringify(seen)).not.toContain("PLANNER_THOUGHT");
+	expect(JSON.stringify(seen)).not.toContain("DRAFT_BODY");
+
+	// an owner who may not author, and an owner the option refuses
+	for (const over of [{ canAuthor: () => false }, { showPlannerWork: () => false }] satisfies Partial<SessionDeps>[]) {
+		const s = setup(over);
+		const l = s.sessions.add("lobby", undefined, undefined, undefined, "u1");
+		s.tutors[0]!.extra = plannerEvents;
+		await l.session.chat(TUTOR, "hi");
+		expect(JSON.stringify(l.session.history())).not.toContain("PLANNER_THOUGHT");
+		expect(JSON.stringify(l.session.history())).not.toContain("DRAFT_BODY");
+		expect(s.tutors[0]!.opts.showWork?.() ?? false).toBe(false);
+	}
+});
+
 test("a session built while a closed-book widget is open has its side chat off, and it is on again after the test", async () => {
 	const { deps, store, sessions } = setup();
 	const ws = store.createWorkspace({ name: "A" });

@@ -254,3 +254,32 @@ test("the Planner's calls: plan_save stays, for the plan card to replace, once c
 		expect(r(tool(name, { id: "p1", status: "completed", input, description: "d", summary: "s", output: "Saved. [metalearn-plan:3]" }))).toEqual({ type: "tool", id: "p1", name, summary: "", status: "completed", output: "Saved. [metalearn-plan:3]" });
 	}
 });
+
+test("redacting() with show on passes every event through unchanged, held text included; off redacts as before", async () => {
+	let show = true;
+	const events: AgentEvent[] = [
+		{ type: "thinking", text: "plan it" },
+		{ type: "text", text: "Let me look." },
+		tool("Read", { input: { file_path: "a.md" }, output: "body" }),
+		tool("mcp__plan__plan_save", { status: "completed", input: { x: 1 }, output: "saved" }),
+	];
+	const inner = { send: async (_p: string, on: (e: AgentEvent) => void) => (events.forEach(on), { text: "", stopReason: "end_turn" }) } as unknown as Backend;
+	const b = redacting(inner, { show: () => show });
+	const seen: AgentEvent[] = [];
+	await b.send("hi", (e) => seen.push(e));
+	expect(seen).toEqual(events);
+	show = false;
+	const hidden: AgentEvent[] = [];
+	await b.send("hi", (e) => hidden.push(e));
+	expect(JSON.stringify(hidden)).not.toContain("thinking");
+	expect(JSON.stringify(hidden)).not.toContain("a.md");
+});
+
+test("redactHistory() with show keeps every event and still hides harness messages", () => {
+	const ev = (event: AgentEvent): SessionEvent => ({ type: "agent", role: "tutor", turn: 1, event }) as SessionEvent;
+	const events = [ev({ type: "thinking", text: "t" }), ev(tool("Read", { input: { file_path: "a.md" } })), ev({ type: "text", text: "hi" })];
+	expect(redactHistory(events, { show: true })).toEqual(events);
+	expect(JSON.stringify(redactHistory(events))).not.toContain("a.md");
+	const harness = { type: "user", source: "chat", text: PLACEMENT_REQUEST } as SessionEvent;
+	expect(redactHistory([harness], { show: true })).toEqual([{ ...harness, hidden: true } as SessionEvent]);
+});
