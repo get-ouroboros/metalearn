@@ -352,6 +352,23 @@ test("terminal: a function is asked per query; host off leaves only VM exercises
 	expect(made[f]!.opts.hostTerminal!()).toBe(false);
 });
 
+test("showPlannerWork reaches only the lobby tutor's backend options", async () => {
+	const made: FakeTutor[] = [];
+	const { m } = await start({ showPlannerWork: true, createTutor: (o) => (made.push(new FakeTutor(o)), made.at(-1)!) });
+	expect(made[0]!.opts.showWork?.()).toBe(true);
+	const ws = m.store.createWorkspace({ name: "Algebra" });
+	const before = made.length;
+	await m.newChat(ws.id);
+	expect(made.length).toBeGreaterThan(before);
+	for (const t of made.slice(before)) expect(t.opts.showWork?.() ?? false).toBe(false);
+	const fn = made.length;
+	await start({ showPlannerWork: (o) => o === undefined, createTutor: (x) => (made.push(new FakeTutor(x)), made.at(-1)!) });
+	expect(made[fn]!.opts.showWork?.()).toBe(true);
+	const off = made.length;
+	await start({ createTutor: (x) => (made.push(new FakeTutor(x)), made.at(-1)!) });
+	expect(made[off]!.opts.showWork?.() ?? false).toBe(false);
+});
+
 test("permissionPrompts, userSettings and canAuthor reach the tutor's backend options", async () => {
 	const made: FakeTutor[] = [];
 	const { m } = await start({ permissionPrompts: false, userSettings: false, canAuthor: (o) => o === "x", createTutor: (o) => (made.push(new FakeTutor(o)), made.at(-1)!) });

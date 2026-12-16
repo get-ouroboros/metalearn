@@ -113,6 +113,14 @@ export interface MetalearnOptions {
 	 *  course" action. A host that lets only some users leave, e.g. admins, passes `(u) => isAdmin(u)`. The host's own
 	 *  `deleteWorkspace` is unaffected. */
 	canLeave?: (owner: string | undefined) => boolean;
+	/** Whether the page shows `owner`'s lobby Planner's work: its summarized thinking, its narration, and its tool calls
+	 *  with their inputs and outputs (plan_get, plan_save, Read/Grep/Glob on the draft files). Default: false. `true`, or
+	 *  a function returning true for an owner (the principal from `authenticate`; undefined in single-user use), shows it
+	 *  live and when that owner reopens the planning chat; plan_save still shows as the plan card. Only an owner who
+	 *  passes `canAuthor` has a Planner. Workspace tutors and /btw side chats are always redacted, so learners never see
+	 *  reasoning or answer keys. Asked at each query. A host that shows it to admins only passes
+	 *  `(u) => !!u && isAdmin(u)`. */
+	showPlannerWork?: boolean | ((owner: string | undefined) => boolean);
 	/** The most chats (live sessions) one user may have open in one course (workspace) at a time: a whole number of at
 	 *  least 1. Default: no cap. A chat is open while its session is live (a lobby chat is not in a workspace and never
 	 *  counts); closing a chat frees its slot, and each user's chats are counted separately. `learn.newChat` and `newChat`
@@ -316,6 +324,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			permissionPrompts: options.permissionPrompts,
 			userSettings: options.userSettings,
 			canAuthor: options.canAuthor,
+			...(options.showPlannerWork && { showPlannerWork: options.showPlannerWork === true ? () => true : options.showPlannerWork }),
 			...(hostTerminal && { hostTerminal }),
 			code,
 			vm,
