@@ -36,25 +36,23 @@ test("the bridge serves a server's tools over MCP and answers unknown methods wi
 	const bridge = new AgyToolBridge();
 	const make = () => [createLearnServer(store, ws.id, { tools: SIDE_TOOLS })];
 	expect(() => bridge.servers("k", make)).toThrow();
-	bridge.setBase("http://127.0.0.1:4318/t/tok/");
+	bridge.setBase("http://127.0.0.1:4318/");
 	const [server] = bridge.servers("k", make);
 	expect(server).toMatchObject({ type: "http", name: LEARN_SERVER, headers: [] });
-	const url = new URL((server as { url: string }).url);
-	expect(url.href.startsWith(`http://127.0.0.1:4318/t/tok${AGY_MCP_PATH}`)).toBe(true);
-	// upstream strips the /t/<token> prefix before the bridge sees the path
-	const local = new URL(url.pathname.replace("/t/tok", ""), url.origin);
+	const local = new URL((server as { url: string }).url);
+	expect(local.href.startsWith(`http://127.0.0.1:4318${AGY_MCP_PATH}`)).toBe(true);
 
-	const list = await bridge.handle(new Request(url, rpc({ jsonrpc: "2.0", id: 1, method: "tools/list" })), local);
+	const list = await bridge.handle(new Request(local, rpc({ jsonrpc: "2.0", id: 1, method: "tools/list" })), local);
 	expect(list!.status).toBe(200);
 	const tools = ((await list!.json()) as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name);
 	expect(tools.toSorted()).toEqual(SIDE_TOOLS.toSorted());
 
-	const unknown = await bridge.handle(new Request(url, rpc({ jsonrpc: "2.0", id: 2, method: "server/discover" })), local);
+	const unknown = await bridge.handle(new Request(local, rpc({ jsonrpc: "2.0", id: 2, method: "server/discover" })), local);
 	const body = (await unknown!.json()) as { error?: { code: number } };
 	expect(body.error?.code).toBeDefined();
 
 	// a second request works on a fresh server instance
-	const again = await bridge.handle(new Request(url, rpc({ jsonrpc: "2.0", id: 3, method: "tools/list" })), local);
+	const again = await bridge.handle(new Request(local, rpc({ jsonrpc: "2.0", id: 3, method: "tools/list" })), local);
 	expect(again!.status).toBe(200);
 });
 

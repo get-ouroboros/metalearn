@@ -7,7 +7,7 @@ import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { McpServer } from "@get-ouroboros/ouroboros-acp";
 
-/** Path prefix (after the /t/<token> prefix upstream strips) under which the bridge serves. */
+/** Path prefix under which the bridge serves: a public route of the "learn" extension, since the secret is the credential. */
 export const AGY_MCP_PATH = "/ext/learn/mcp/";
 
 interface Entry {
@@ -33,7 +33,7 @@ export class AgyToolBridge {
 	private base?: string;
 	private readonly entries = new Map<string, Entry>();
 
-	/** Base the URLs start with, e.g. `http://127.0.0.1:4318/t/<token>` (no trailing slash). Set once the server listens;
+	/** Base the URLs start with, e.g. `http://127.0.0.1:4318` (no trailing slash). Set once the server listens;
 	 *  may be set again (restart/port fallback). */
 	setBase(base: string): void {
 		this.base = base.replace(/\/+$/, "");

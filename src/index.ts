@@ -261,8 +261,9 @@ try {
 	fail(isPortTaken(e) ? `port ${cfg.port} is already in use; pick another with --port` : (e as Error).message);
 }
 
-// agy runs locally: it reaches the tools on the server's own 127.0.0.1 origin (the actual port, after any fallback).
-agyBridge.setBase(`http://127.0.0.1:${server.port}/t/${server.token}`);
+// agy runs locally: it reaches the tools on the server's own 127.0.0.1 origin (the actual port, after any fallback). The
+// routes are public (the secret in each URL is the credential), so the URLs carry no token.
+agyBridge.setBase(`http://127.0.0.1:${server.port}`);
 
 // Ctrl+C or a kill while remote control is still starting must stop the `tailscale serve` child too.
 process.on("SIGINT", quit);

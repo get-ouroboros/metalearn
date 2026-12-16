@@ -811,6 +811,11 @@ test("the learn extension tries agyTools first, then the vm routes", async () =>
 	const alone = learnPage(store, { sessions: { all: () => [] }, openWorkspace: () => ({ sessionId: "s" }), newChat: () => ({ sessionId: "c" }), agyTools }).extension({ sessions: {} as never, publish: () => {} });
 	expect(alone.onRequest).toBeDefined();
 	expect(await alone.onRequest?.(new Request(vmUrl), vmUrl, {})).toBeUndefined();
+	// Only the MCP routes skip the token and authenticate (the bridge checks its own secret); without agyTools, none do.
+	expect(h.publicRoutes?.(mcp)).toBe(true);
+	expect(h.publicRoutes?.(vmUrl)).toBe(false);
+	const noAgy = learnPage(store, { sessions: { all: () => [] }, openWorkspace: () => ({ sessionId: "s" }), newChat: () => ({ sessionId: "c" }), vm: true }).extension({ sessions: {} as never, publish: () => {} });
+	expect(noAgy.publicRoutes).toBeUndefined();
 });
 
 test("canAuthor: a user who may not author courses is refused the authoring messages and told so", () => {
