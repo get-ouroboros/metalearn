@@ -31,15 +31,15 @@
   },
   "dependencies": {
     "@get-ouroboros/metalearn-protocol": "workspace:*",
-    "@get-ouroboros/ouroboros-server": "^7.12.1",
-    "@get-ouroboros/ouroboros-terminal": "^7.12.1",
+    "@get-ouroboros/ouroboros-server": "^7.13.0",
+    "@get-ouroboros/ouroboros-terminal": "^7.13.0",
     "unkernel": "0.3.0-261211-8c60aa6"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@get-ouroboros/ouroboros-web": "^7.12.1",
+    "@get-ouroboros/ouroboros-web": "^7.13.0",
     "vite": "^8.4.2"
   }
 }
