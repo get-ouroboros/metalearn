@@ -1,6 +1,6 @@
 # Handoff: what the ouroboros packages still need for clean reuse
 
-metalearn is built on `@get-ouroboros/ouroboros-core`, `@get-ouroboros/ouroboros-server`, `@get-ouroboros/ouroboros-client`, `@get-ouroboros/ouroboros-web` and `@get-ouroboros/ouroboros-terminal` **7.10.0**. This lists only what needs a change in the upstream ouroboros packages.
+metalearn is built on `@get-ouroboros/ouroboros-core`, `@get-ouroboros/ouroboros-server`, `@get-ouroboros/ouroboros-client`, `@get-ouroboros/ouroboros-web` and `@get-ouroboros/ouroboros-terminal` **7.11.0**. This lists only what needs a change in the upstream ouroboros packages.
 
 ## Still open
 

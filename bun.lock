@@ -8,9 +8,9 @@
         "@get-ouroboros/metalearn-core": "workspace:*",
         "@get-ouroboros/metalearn-server": "workspace:*",
         "@get-ouroboros/metalearn-vm": "workspace:*",
-        "@get-ouroboros/ouroboros-core": "^7.10.0",
-        "@get-ouroboros/ouroboros-protocol": "^7.10.0",
-        "@get-ouroboros/ouroboros-server": "^7.10.0",
+        "@get-ouroboros/ouroboros-core": "^7.11.0",
+        "@get-ouroboros/ouroboros-protocol": "^7.11.0",
+        "@get-ouroboros/ouroboros-server": "^7.11.0",
       },
       "devDependencies": {
         "@types/bun": "^1.4.5",
@@ -24,8 +24,8 @@
       "version": "0.1.0",
       "dependencies": {
         "@get-ouroboros/metalearn-protocol": "workspace:*",
-        "@get-ouroboros/ouroboros-client": "^7.10.0",
-        "@get-ouroboros/ouroboros-protocol": "^7.10.0",
+        "@get-ouroboros/ouroboros-client": "^7.11.0",
+        "@get-ouroboros/ouroboros-protocol": "^7.11.0",
       },
     },
     "packages/core": {
@@ -34,8 +34,10 @@
       "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "^0.3.346",
         "@get-ouroboros/metalearn-protocol": "workspace:*",
-        "@get-ouroboros/ouroboros-core": "^7.10.0",
-        "@get-ouroboros/ouroboros-protocol": "^7.10.0",
+        "@get-ouroboros/ouroboros-acp": "^7.11.0",
+        "@get-ouroboros/ouroboros-core": "^7.11.0",
+        "@get-ouroboros/ouroboros-protocol": "^7.11.0",
+        "@modelcontextprotocol/sdk": "^1.32.0",
         "zod": "^4.6.7",
       },
     },
@@ -51,9 +53,9 @@
         "@get-ouroboros/metalearn-protocol": "workspace:*",
         "@get-ouroboros/metalearn-vm": "workspace:*",
         "@get-ouroboros/metalearn-web": "workspace:*",
-        "@get-ouroboros/ouroboros-core": "^7.10.0",
-        "@get-ouroboros/ouroboros-protocol": "^7.10.0",
-        "@get-ouroboros/ouroboros-server": "^7.10.0",
+        "@get-ouroboros/ouroboros-core": "^7.11.0",
+        "@get-ouroboros/ouroboros-protocol": "^7.11.0",
+        "@get-ouroboros/ouroboros-server": "^7.11.0",
       },
     },
     "packages/vm": {
@@ -61,12 +63,12 @@
       "version": "0.1.0",
       "dependencies": {
         "@get-ouroboros/metalearn-protocol": "workspace:*",
-        "@get-ouroboros/ouroboros-server": "^7.10.0",
-        "@get-ouroboros/ouroboros-terminal": "^7.10.0",
+        "@get-ouroboros/ouroboros-server": "^7.11.0",
+        "@get-ouroboros/ouroboros-terminal": "^7.11.0",
         "unkernel": "0.3.0-261211-8c60aa6",
       },
       "devDependencies": {
-        "@get-ouroboros/ouroboros-web": "^7.10.0",
+        "@get-ouroboros/ouroboros-web": "^7.11.0",
         "vite": "^8.4.2",
       },
     },
@@ -77,9 +79,9 @@
         "@get-ouroboros/metalearn-client": "workspace:*",
         "@get-ouroboros/metalearn-protocol": "workspace:*",
         "@get-ouroboros/metalearn-vm": "workspace:*",
-        "@get-ouroboros/ouroboros-client": "^7.10.0",
-        "@get-ouroboros/ouroboros-protocol": "^7.10.0",
-        "@get-ouroboros/ouroboros-web": "^7.10.0",
+        "@get-ouroboros/ouroboros-client": "^7.11.0",
+        "@get-ouroboros/ouroboros-protocol": "^7.11.0",
+        "@get-ouroboros/ouroboros-web": "^7.11.0",
       },
       "devDependencies": {
         "vite": "^8.4.2",
@@ -87,6 +89,8 @@
     },
   },
   "packages": {
+    "@agentclientprotocol/sdk": ["@agentclientprotocol/sdk@2.15.0", "", { "peerDependencies": { "@modelcontextprotocol/server": "^2.4.0", "zod": "^3.25.76 || ^4.0.0" }, "optionalPeers": ["@modelcontextprotocol/server"] }, "sha512-mB6TH8bRutv8sIO6/nfUzPbTGU+8wYgrK/YCl77CZppBw+LJngYIWVqho5W5ZdkUc7gApjw973HrRIAwfu6Cbg=="],
+
     "@anthropic-ai/claude-agent-sdk": ["@anthropic-ai/claude-agent-sdk@0.3.346", "", { "optionalDependencies": { "@anthropic-ai/claude-agent-sdk-darwin-arm64": "0.3.346", "@anthropic-ai/claude-agent-sdk-darwin-x64": "0.3.346", "@anthropic-ai/claude-agent-sdk-linux-arm64": "0.3.346", "@anthropic-ai/claude-agent-sdk-linux-arm64-musl": "0.3.346", "@anthropic-ai/claude-agent-sdk-linux-x64": "0.3.346", "@anthropic-ai/claude-agent-sdk-linux-x64-musl": "0.3.346", "@anthropic-ai/claude-agent-sdk-win32-arm64": "0.3.346", "@anthropic-ai/claude-agent-sdk-win32-x64": "0.3.346" }, "peerDependencies": { "@anthropic-ai/sdk": ">=0.93.0", "@modelcontextprotocol/sdk": "^1.29.0", "zod": "^4.0.0" } }, "sha512-WLrQu0V0WxareDXVlzk352Cv7Vmuri4GGyUIf1doTs9PfdIuk4zhbN6XzVbrNMJ0KIVIx6te/Fk0QcmPkCx0AQ=="],
 
     "@anthropic-ai/claude-agent-sdk-darwin-arm64": ["@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.346", "", { "os": "darwin", "cpu": "arm64" }, "sha512-dgpZvJPNB1QwztBSXsibH6nCFCc/XqT5+VI+GFxXle87+dU3HsWCSfA4aRPDkZnNxNBP1JQgnYJPfcNAjhmxLA=="],
@@ -105,6 +109,8 @@
 
     "@anthropic-ai/claude-agent-sdk-win32-x64": ["@anthropic-ai/claude-agent-sdk-win32-x64@0.3.346", "", { "os": "win32", "cpu": "x64" }, "sha512-tYSWg3jXclYsZMFszL03jt7MqnF4wRnu4tdqLoeAfJ7x+zLMZbR8QHkbU2I61vppWgAFRnDCb9O989C+zb8paQ=="],
 
+    "@anthropic-ai/sandbox-runtime": ["@anthropic-ai/sandbox-runtime@0.0.83", "", { "dependencies": { "@pondwader/socks5-server": "^1.0.10", "commander": "^12.1.0", "node-forge": "^1.4.0", "zod": "^3.25.0" }, "peerDependencies": { "@microsoft/mxc-sdk": "^1.0.1" }, "optionalPeers": ["@microsoft/mxc-sdk"], "bin": { "srt": "dist/cli.js" } }, "sha512-yEusORnVJrNseF/9fvjVYyk6tr79/aFbIB3T/X8p2puLZdaaiGNeYN50v0CE+1DT70v7XuzKOAnTivh1f5cksA=="],
+
     "@anthropic-ai/sdk": ["@anthropic-ai/sdk@1.17.0", "", { "dependencies": { "@opentelemetry/api": "^1.4.1", "json-schema-to-ts": "^3.1.1", "standardwebhooks": ">=1.0.0 <1.4.0" }, "peerDependencies": { "zod": "^3.25.0 || ^4.0.0" }, "optionalPeers": ["zod"], "bin": { "anthropic-ai-sdk": "bin/cli" } }, "sha512-5rVmx+2NYKv1UBMyG0kmPsG3IBcxeynpXfQexIZYiWeZZRsE2fP0/S9LQy/yCJ97yVkyj4r3sAheQ0WQHd8NjQ=="],
 
     "@babel/runtime": ["@babel/runtime@7.29.17", "", {}, "sha512-CvlZdpED5dsu21yK0DfpXksJWt1zeW09lY49hp7P9cA5Qedx/QkwEs1PfluSJjijH9i94oT9LmtgGWlPY8ISzw=="],
@@ -121,17 +127,19 @@
 
     "@get-ouroboros/metalearn-web": ["@get-ouroboros/metalearn-web@workspace:packages/web"],
 
-    "@get-ouroboros/ouroboros-client": ["@get-ouroboros/ouroboros-client@7.10.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-client/7.10.0/78d2b858acbeea158e3fd43f8b4f3c0137cfc1ca", { "dependencies": { "@get-ouroboros/ouroboros-protocol": "7.10.0" } }, "sha512-byW/sR7iVqjs+3Vu6L0s1vIndtwdJkgQ/6tnVARiFT4rGD5ii8ewilhyZRm63RjcErJ05d3mT9pv80kggO1bug=="],
+    "@get-ouroboros/ouroboros-acp": ["@get-ouroboros/ouroboros-acp@7.11.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-acp/7.11.0/7750fcbd4069ff573ff127c0f8534b28838c8cd9", { "dependencies": { "@agentclientprotocol/sdk": "^2.14.0", "@anthropic-ai/sandbox-runtime": "^0.0.83", "@get-ouroboros/ouroboros-core": "7.11.0", "@get-ouroboros/ouroboros-protocol": "7.11.0", "graphql": "^17.1.0" } }, "sha512-JfLBOsnhV/MHcdyiz+x5aHsw/34/hjarvPxK6eUrZN6YmF07YDFEOr8SqW4mu4c1PMVyKL1Fm5r3O+GeuhxXag=="],
 
-    "@get-ouroboros/ouroboros-core": ["@get-ouroboros/ouroboros-core@7.10.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-core/7.10.0/7558e11fe1620fe2b965b0e7600669055382b7b2", { "dependencies": { "@anthropic-ai/claude-agent-sdk": "^0.3.341", "@get-ouroboros/ouroboros-protocol": "7.10.0", "zod": "^4.6.7" } }, "sha512-RnQkFfY38FEjfUTEoIrHairU/2SkwQFVnU9J1u8BdRw3eKKkukogGLLfZTSW8HIugjcBT0vyTGorLY4ugw/cdA=="],
+    "@get-ouroboros/ouroboros-client": ["@get-ouroboros/ouroboros-client@7.11.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-client/7.11.0/5afd4b444532c23bd7675c2e707c6e5136d21ebf", { "dependencies": { "@get-ouroboros/ouroboros-protocol": "7.11.0" } }, "sha512-RlhdJzcA6UNmSzjNYE5R/PUK8J5YymtNDQ0Jeh7Jw//bMT697PSz2W3pk1eTp7jhPC+XSeV3nAlQZasQQ5IJSg=="],
 
-    "@get-ouroboros/ouroboros-protocol": ["@get-ouroboros/ouroboros-protocol@7.10.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-protocol/7.10.0/29c700ef0442b0d0d6b48ccf1bad5538a4004810", {}, "sha512-ZY53PDmMa1+woafHLm5wJekmLnUGfI+EvFiG0Ko2nYX4j4zG7R0bW8qeHgYcbLhBQtyTbhLsLiu+jvqyPR8iIg=="],
+    "@get-ouroboros/ouroboros-core": ["@get-ouroboros/ouroboros-core@7.11.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-core/7.11.0/b8af3b2d3c8c03b87fb855cdc4ed40b9bef720c6", { "dependencies": { "@anthropic-ai/claude-agent-sdk": "^0.3.347", "@get-ouroboros/ouroboros-protocol": "7.11.0", "zod": "^4.6.7" } }, "sha512-NzifdwxKYabsODeZ733oGbNiRgE9RVha9tODR4LSrQZIxglx+dO6VBtpXN+8knRPpbc6H9co0S0cvKvVdsvOrA=="],
 
-    "@get-ouroboros/ouroboros-server": ["@get-ouroboros/ouroboros-server@7.10.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-server/7.10.0/22a60e22ed9e5748255d58c29f383933d6ff2d67", { "dependencies": { "@get-ouroboros/ouroboros-core": "7.10.0", "@get-ouroboros/ouroboros-protocol": "7.10.0", "uqr": "^0.1.3" } }, "sha512-3ZmU7YS6boPGVQr3GQt6SQKQwu8iYSLH0PzE6YqokcviJg7z2Pjpqzlazi+zqIiigAmr4Kl7FoQ54gRgvODSNA=="],
+    "@get-ouroboros/ouroboros-protocol": ["@get-ouroboros/ouroboros-protocol@7.11.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-protocol/7.11.0/e4dc93c49a71e43d8fde01045661ecb95ec456ac", {}, "sha512-ZlTUvenDgktriiCEbkgQ+p5nZjpFdQPX184w8Y9nxHRvVaa+GsCqaVKbaZDwONc7xT0BfG2JpIDOi+BobAUN2g=="],
 
-    "@get-ouroboros/ouroboros-terminal": ["@get-ouroboros/ouroboros-terminal@7.10.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-terminal/7.10.0/045baa688a750cc44776831fe9b5fa90f9cd4f3a", { "dependencies": { "@get-ouroboros/ouroboros-client": "7.10.0", "@get-ouroboros/ouroboros-core": "7.10.0", "@get-ouroboros/ouroboros-protocol": "7.10.0", "@get-ouroboros/ouroboros-server": "7.10.0", "@get-ouroboros/ouroboros-web": "7.10.0", "@xterm/addon-fit": "^0.11.0", "@xterm/xterm": "^6.0.0" } }, "sha512-E+CZ3Sh4r8WH9mDpT9PsE98REzc7UkbCiHlAzwJV+WnvRH4Uh/TxAlYybhUsD4lp3ozkSnCEAayA7SYjRNvjvg=="],
+    "@get-ouroboros/ouroboros-server": ["@get-ouroboros/ouroboros-server@7.11.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-server/7.11.0/69082fa621b07b15ddcdc962411e6d6dbf3794a5", { "dependencies": { "@get-ouroboros/ouroboros-core": "7.11.0", "@get-ouroboros/ouroboros-protocol": "7.11.0", "uqr": "^0.1.3" } }, "sha512-v/GGUsvVFEfPhHTtEB8Ccg1k3v5IOMSiAE9blrIFki+4rRg5Zi0ncadA4+2lhyE0wtby5Uf4ujg9QJKEMxsaaQ=="],
 
-    "@get-ouroboros/ouroboros-web": ["@get-ouroboros/ouroboros-web@7.10.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-web/7.10.0/93b154b6c937d51da38346cc5c6cca588d66ee93", { "dependencies": { "@get-ouroboros/ouroboros-client": "7.10.0", "@get-ouroboros/ouroboros-protocol": "7.10.0", "markdown-it": "^15.0.3", "uqr": "^0.1.3" } }, "sha512-3/9b4+OP/XmyK2Y93+OKTYcBU5RKWlnVMk55mnqZzSAhv2CSmPj27GEBJazCDs0g5PBrf6Zu2aBbqTesG+eBQg=="],
+    "@get-ouroboros/ouroboros-terminal": ["@get-ouroboros/ouroboros-terminal@7.11.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-terminal/7.11.0/3e5942ed1fb696a4f8283e1c2056aefc340ca495", { "dependencies": { "@get-ouroboros/ouroboros-client": "7.11.0", "@get-ouroboros/ouroboros-core": "7.11.0", "@get-ouroboros/ouroboros-protocol": "7.11.0", "@get-ouroboros/ouroboros-server": "7.11.0", "@get-ouroboros/ouroboros-web": "7.11.0", "@xterm/addon-fit": "^0.11.0", "@xterm/xterm": "^6.0.0" } }, "sha512-GIE2tzeila1O8LhNtFgZidvlMgj1ldADl9OjC1stXqn10nD5LoyeF9WTnLTV931HUbL/Kd+ZOE0ORvyhm9B5mA=="],
+
+    "@get-ouroboros/ouroboros-web": ["@get-ouroboros/ouroboros-web@7.11.0", "https://npm.pkg.github.com/download/@get-ouroboros/ouroboros-web/7.11.0/eefd759c365b8f9505e0f68f41fa2c54cd2e2564", { "dependencies": { "@get-ouroboros/ouroboros-client": "7.11.0", "@get-ouroboros/ouroboros-protocol": "7.11.0", "markdown-it": "^15.0.3", "uqr": "^0.1.3" } }, "sha512-417RUgbPFZVHV1O1IAXCHE3IhoIB1XxEkvTIY3tYCAoalGfuw8cDDT4xb3i+etErZS98ug3iwK0bIr+CHPNyNw=="],
 
     "@hono/node-server": ["@hono/node-server@2.1.11", "", { "peerDependencies": { "hono": "^4 || ^5.0.0-0" } }, "sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog=="],
 
@@ -178,6 +186,8 @@
     "@oxlint/binding-win32-ia32-msvc": ["@oxlint/binding-win32-ia32-msvc@1.97.0", "", { "os": "win32", "cpu": "ia32" }, "sha512-uSAHZTXDi9/PWAdXmzcChAb+3LzJmj3PVAH5BS5atfAbPl5aElUHPoSUVppNi43uhDZnfDuM4klF0aZ2RBX65A=="],
 
     "@oxlint/binding-win32-x64-msvc": ["@oxlint/binding-win32-x64-msvc@1.97.0", "", { "os": "win32", "cpu": "x64" }, "sha512-zLJxu29XS+qosbfcKiwCap8tuHmSpGAWY3HYKSg60rd4xaEOucVqqlJaU6Ee60zPivahQGOHrfKxro5n5p59ww=="],
+
+    "@pondwader/socks5-server": ["@pondwader/socks5-server@1.0.10", "", {}, "sha512-bQY06wzzR8D2+vVCUoBsr5QS2U6UgPUQRmErNwtsuI6vLcyRKkafjkr3KxbtGFf9aBBIV2mcvlsKD1UYaIV+sg=="],
 
     "@rolldown/binding-android-arm-eabi": ["@rolldown/binding-android-arm-eabi@1.4.0", "", { "os": "android", "cpu": "arm" }, "sha512-XvouOmCwiV6erLhn4u3gtzT3RE/tXmtG+0HS4r7t1sbUmSLzK4ZUsi8/dexfb/jGEgmjdh+9vWjsOz6pjpHw0Q=="],
 
@@ -281,6 +291,8 @@
 
     "call-bound": ["call-bound@1.0.4", "", { "dependencies": { "call-bind-apply-helpers": "^1.0.2", "get-intrinsic": "^1.3.0" } }, "sha512-+ys997U96po4Kx/ABpBCqhA9EuxJaQWDQg7295H4hBphv3IZg0boBKuwYpt4YXp6MZ5AmZQnU/tyMTlRpaSejg=="],
 
+    "commander": ["commander@12.1.0", "", {}, "sha512-Vw8qHK3bZM9y/P10u3Vib8o/DdkvA2OtPtZvD871QKjy74Wj1WSKFILMPRPSdUSx5RFK1arlJzEtA4PkFgnbuA=="],
+
     "content-disposition": ["content-disposition@2.0.1", "", {}, "sha512-e+H0ZXHSWYrENhQzw1LPuP4oF5MzVKmDU6d3hxlvaPEYLLg62MxtQNPRx4SYSuYJSBUgnQIG4HIN2tEtNv7Dog=="],
 
     "content-type": ["content-type@1.0.5", "", {}, "sha512-nTjqfcBFEipKdXCv4YDQWCfmcLZKm81ldF0pAopTvyrFGVbcR6P/VAAd5G7N+0tTr8QqiU0tFadD6FK4NtJwOA=="],
@@ -348,6 +360,8 @@
     "get-proto": ["get-proto@1.0.1", "", { "dependencies": { "dunder-proto": "^1.0.1", "es-object-atoms": "^1.0.0" } }, "sha512-sTSfBjoXBp89JvIKIefqw7U2CCebsc74kiY6awiGogKtoSGbgjYE/G/+l9sF3MWFPNc9IcoOC4ODfKHfxFmp0g=="],
 
     "gopd": ["gopd@1.2.0", "", {}, "sha512-ZUKRh6/kUFoAiTAtTYPZJ3hw9wNxx+BIBOijnlG9PnrJsCcSjs1wyyD6vJpaYtgnzDrKYRSqf3OO6Rfa93xsRg=="],
+
+    "graphql": ["graphql@17.1.0", "", {}, "sha512-JKCOa7rSQNrket/JFhuua86hljUO+IIpyUHfKxlKD6FEfbrLX8jc1FDrA0KPKI+s8OspBCF/5npYccAICHXPpQ=="],
 
     "has-symbols": ["has-symbols@1.1.0", "", {}, "sha512-1cDNdwJ2Jaohmb3sg4OmKaMBwuC48sYni5HUw2DvsC8LjGTLK9h+eb1X6RyuOHe4hT0ULCW68iomhjUoKUqlPQ=="],
 
@@ -424,6 +438,8 @@
     "napi-windows-process-start-time": ["napi-windows-process-start-time@0.1.0", "", { "os": "win32", "cpu": [ "x64", "arm64", ] }, "sha512-zHxhzKsIFu3elch3eFw69WEUGc79DFhbc3nD/WEOzWL/pFFLZRW13EHnuO0c+0YjncE5uCaS9ICHxOBXkb6vPw=="],
 
     "negotiator": ["negotiator@1.1.0", "", { "dependencies": { "content-type": "^2.1.0" } }, "sha512-NMPBRMJgiQHjbd8phG3Vebdx4kZ1H121rbl5IkMqeOsahptB9BKo/d7oJ3zTXqTgagn2bWlNSXkh0QUGM31RYg=="],
+
+    "node-forge": ["node-forge@1.4.5", "", {}, "sha512-z5BfO63F15VDXH2JaidFCClCyILPNIKoy1IewBTLXecAmQGNsSGbepQR+jOpam3QXvs94vj1VP6j6i4QtOojmA=="],
 
     "object-assign": ["object-assign@4.1.1", "", {}, "sha512-rJgTQnkUnH1sFw8yT6VSU3zD3sWmu6sZhIseY8VX+GRu3P6F7Fu+JNDoXfklElbLJSnc3FUQHVe4cU5hj+BcUg=="],
 
@@ -523,6 +539,10 @@
 
     "zod-to-json-schema": ["zod-to-json-schema@3.25.2", "", { "peerDependencies": { "zod": "^3.25.28 || ^4" } }, "sha512-O/PgfnpT1xKSDeQYSCfRI5Gy3hPf91mKVDuYLUHZJMiDFptvP41MSnWofm8dnCm0256ZNfZIM7DSzuSMAFnjHA=="],
 
+    "@anthropic-ai/sandbox-runtime/zod": ["zod@3.25.76", "", {}, "sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ=="],
+
+    "@get-ouroboros/ouroboros-core/@anthropic-ai/claude-agent-sdk": ["@anthropic-ai/claude-agent-sdk@0.3.348", "", { "optionalDependencies": { "@anthropic-ai/claude-agent-sdk-darwin-arm64": "0.3.348", "@anthropic-ai/claude-agent-sdk-darwin-x64": "0.3.348", "@anthropic-ai/claude-agent-sdk-linux-arm64": "0.3.348", "@anthropic-ai/claude-agent-sdk-linux-arm64-musl": "0.3.348", "@anthropic-ai/claude-agent-sdk-linux-x64": "0.3.348", "@anthropic-ai/claude-agent-sdk-linux-x64-musl": "0.3.348", "@anthropic-ai/claude-agent-sdk-win32-arm64": "0.3.348", "@anthropic-ai/claude-agent-sdk-win32-x64": "0.3.348" }, "peerDependencies": { "@anthropic-ai/sdk": ">=0.93.0", "@modelcontextprotocol/sdk": "^1.29.0", "zod": "^4.0.0" } }, "sha512-AAZP9mU9n9QK+OxT2EOkEke7tpShD+Bo/S7TA+/+7BADBv4EQw6Co5eFPvqrUNQVZjN0TZhB4+XCaZpE9Dp4zw=="],
+
     "@types/node/undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
 
     "body-parser/content-type": ["content-type@2.1.0", "", {}, "sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag=="],
@@ -532,5 +552,21 @@
     "negotiator/content-type": ["content-type@2.1.0", "", {}, "sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag=="],
 
     "type-is/content-type": ["content-type@2.1.0", "", {}, "sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag=="],
+
+    "@get-ouroboros/ouroboros-core/@anthropic-ai/claude-agent-sdk/@anthropic-ai/claude-agent-sdk-darwin-arm64": ["@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.348", "", { "os": "darwin", "cpu": "arm64" }, "sha512-gfjtGlYeAXv1lqM7T3cSC0GWC3qVFdOd3nj66zCjRBo2PG40WdPZPS6aV+fJD6JdE+e8zKseI57qfVtotC1XYg=="],
+
+    "@get-ouroboros/ouroboros-core/@anthropic-ai/claude-agent-sdk/@anthropic-ai/claude-agent-sdk-darwin-x64": ["@anthropic-ai/claude-agent-sdk-darwin-x64@0.3.348", "", { "os": "darwin", "cpu": "x64" }, "sha512-j+m6tNuhySpu+90anpq6txDGwB/q/FpAuWheEzsoDPEhT35qCpwlop+ba9elhlfhbm5kluhdYqQ4Rvy6rDZs0g=="],
+
+    "@get-ouroboros/ouroboros-core/@anthropic-ai/claude-agent-sdk/@anthropic-ai/claude-agent-sdk-linux-arm64": ["@anthropic-ai/claude-agent-sdk-linux-arm64@0.3.348", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-4nRvsKowPJDvvJd93L8K8IR/nySN5IROp2LGZyflRz2TEs2PEY2MAs50yL5VdsibQ9eXQ0Z7FV+moRCeZMw5UQ=="],
+
+    "@get-ouroboros/ouroboros-core/@anthropic-ai/claude-agent-sdk/@anthropic-ai/claude-agent-sdk-linux-arm64-musl": ["@anthropic-ai/claude-agent-sdk-linux-arm64-musl@0.3.348", "", { "os": "linux", "cpu": "arm64", "libc": "musl" }, "sha512-K9dTNnzc4b/8SKtJUNFtzT5dwTASoLl5Q2WF1ZbKm828hFkgfIY07KW74hKnYjh1a1n2WUTbWPMAJnXnk129sw=="],
+
+    "@get-ouroboros/ouroboros-core/@anthropic-ai/claude-agent-sdk/@anthropic-ai/claude-agent-sdk-linux-x64": ["@anthropic-ai/claude-agent-sdk-linux-x64@0.3.348", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-+ZI80H9r/FPMHdvYJXFK4pEUUFJYoiOPZoQTRuS1X5YailQn7FzvcFvdu5fHJw6OVHduPw3HE8QEPtU8a8nGZA=="],
+
+    "@get-ouroboros/ouroboros-core/@anthropic-ai/claude-agent-sdk/@anthropic-ai/claude-agent-sdk-linux-x64-musl": ["@anthropic-ai/claude-agent-sdk-linux-x64-musl@0.3.348", "", { "os": "linux", "cpu": "x64", "libc": "musl" }, "sha512-/fSM7kmyWh+JmmVICleP5YEy+yJh7RgOdTATrMaprwqYSzj2tJy8kIC+Urvg6r9BtwAC2NGqspq9F/qEmrsneA=="],
+
+    "@get-ouroboros/ouroboros-core/@anthropic-ai/claude-agent-sdk/@anthropic-ai/claude-agent-sdk-win32-arm64": ["@anthropic-ai/claude-agent-sdk-win32-arm64@0.3.348", "", { "os": "win32", "cpu": "arm64" }, "sha512-jpmQ84yA5og0zkHvMpP6kgGBI9Cr9jRBEHon5BGvdZlIp0avYg5sPhOk2HQPLKAbBtT/WRmfr55G8G5UdabYqA=="],
+
+    "@get-ouroboros/ouroboros-core/@anthropic-ai/claude-agent-sdk/@anthropic-ai/claude-agent-sdk-win32-x64": ["@anthropic-ai/claude-agent-sdk-win32-x64@0.3.348", "", { "os": "win32", "cpu": "x64" }, "sha512-Tp8BH91H4lX7ss6PL2S0gundpRDTcohi8E/Hyae3xIWFA/0pFACF2FrNzg0VsLdKVJb4zcL9QBJfOHLTtQbfBA=="],
   }
 }
