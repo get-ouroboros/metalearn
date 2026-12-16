@@ -5,7 +5,7 @@
 
 import type { Session } from "@get-ouroboros/ouroboros-core";
 import type { CustomMessage, MessageContext, ServerExtension } from "@get-ouroboros/ouroboros-server";
-import { DEMOS, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, demoExercise, formatSubmission, isDemo, setupFailedNotice, type TerminalRunner } from "@get-ouroboros/metalearn-core";
+import { type AgyToolBridge, DEMOS, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, demoExercise, formatSubmission, isDemo, setupFailedNotice, type TerminalRunner } from "@get-ouroboros/metalearn-core";
 import { vmHandler } from "@get-ouroboros/metalearn-vm/server";
 import {
 	type LearnClientMessage,
@@ -77,6 +77,8 @@ export interface LearnPageOptions {
 	 *  `learn.createFromPlan`, `learn.addDraftFile` and `learn.removeDraftFile` are refused, and the page is told
 	 *  (`canAuthor: false` in learn.workspaces) to hide the plan card's controls. */
 	canAuthor?: (principal: string | undefined) => boolean;
+	/** Serves the agy tutor's HTTP MCP tools under /ext/learn/mcp/ (core's AgyToolBridge); tried before the VM routes. */
+	agyTools?: Pick<AgyToolBridge, "handle">;
 }
 
 export interface LearnPage {
@@ -331,8 +333,10 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 		});
 
 	const vmRoutes = opts.vm ? vmHandler() : undefined;
+	const agyTools = opts.agyTools;
+	const onRequest = agyTools || vmRoutes ? async (req: Request, url: URL) => (await agyTools?.handle(req, url)) ?? (await vmRoutes?.(req, url)) : undefined;
 	return {
-		extension: () => ({ name: "learn", onRequest: vmRoutes }),
+		extension: () => ({ name: "learn", onRequest }),
 		onConnect: (send, ctx) => {
 			send({ type: "learn.config", demos: !!opts.demos } satisfies LearnServerMessage);
 			send(workspacesMessage(ctx.principal));

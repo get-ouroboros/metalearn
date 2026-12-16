@@ -796,6 +796,23 @@ test("the learn extension serves /ext/learn/vm/ only with vm on", async () => {
 	expect(off.onRequest).toBeUndefined();
 });
 
+test("the learn extension tries agyTools first, then the vm routes", async () => {
+	const seen: string[] = [];
+	const agyTools = { handle: async (_req: Request, url: URL) => (url.pathname.startsWith("/ext/learn/mcp/") ? (seen.push(url.pathname), new Response("agy")) : undefined) };
+	const { store } = setup();
+	const page = learnPage(store, { sessions: { all: () => [] }, openWorkspace: () => ({ sessionId: "s" }), newChat: () => ({ sessionId: "c" }), vm: true, agyTools });
+	const h = page.extension({ sessions: {} as never, publish: () => {} });
+	const mcp = new URL("http://localhost/ext/learn/mcp/secret/tools");
+	expect(await (await h.onRequest?.(new Request(mcp), mcp, {}))?.text()).toBe("agy");
+	expect(seen).toEqual(["/ext/learn/mcp/secret/tools"]);
+	const vmUrl = new URL("http://localhost/ext/learn/vm/apk/nope");
+	expect((await h.onRequest?.(new Request(vmUrl), vmUrl, {}))?.status).toBe(404);
+	// agyTools alone (no vm): onRequest still exists; other paths fall through to undefined
+	const alone = learnPage(store, { sessions: { all: () => [] }, openWorkspace: () => ({ sessionId: "s" }), newChat: () => ({ sessionId: "c" }), agyTools }).extension({ sessions: {} as never, publish: () => {} });
+	expect(alone.onRequest).toBeDefined();
+	expect(await alone.onRequest?.(new Request(vmUrl), vmUrl, {})).toBeUndefined();
+});
+
 test("canAuthor: a user who may not author courses is refused the authoring messages and told so", () => {
 	const { as, replies, store, page } = multiSetup(true, (p) => p === "alice");
 	// bob may not: every authoring request is refused with a sentence, nothing is stored

@@ -28,7 +28,7 @@ import { compiled } from "@get-ouroboros/ouroboros-core/compiled";
 import pkg from "../package.json" with { type: "json" };
 import { banner, fitSize, formatHelp, formatRemote, formatRunning, printError, printStatus, printWarning } from "./banner.ts";
 import { type CliCommand, type CliConfig, CliError, HELP, parseCli, relaunchArgs } from "./cli.ts";
-import { APP_NAME, createSessionManager, createTerminalRunner, LearnStore, newWorkspaceChat, openWorkspace, resumeSession, SessionStores, type SessionDeps } from "@get-ouroboros/metalearn-core";
+import { AgyToolBridge, APP_NAME, createSessionManager, createTerminalRunner, LearnStore, newWorkspaceChat, openWorkspace, resumeSession, SessionStores, type SessionDeps } from "@get-ouroboros/metalearn-core";
 import { learnPage } from "@get-ouroboros/metalearn-server";
 import { vmPageCsp, vmPageHeaders } from "@get-ouroboros/metalearn-vm/server";
 
@@ -131,7 +131,10 @@ const feedback = new FeedbackStore(feedbackPath(APP_NAME));
 const onSaveError = (e: Error) => printWarning(`could not save the session: ${e.message}`);
 const stores = new SessionStores(onSaveError);
 const settings = new SettingsStore(settingsPath(APP_NAME));
+// The agy tutor reaches the tutor's tools over HTTP MCP on this server; the base is set once it is listening.
+const agyBridge = new AgyToolBridge();
 const deps: SessionDeps = {
+	agy: agyBridge,
 	store,
 	tutor: { spec: cfg.model, effort: cfg.effort },
 	yolo: cfg.yolo,
@@ -198,7 +201,7 @@ process.on("unhandledRejection", crash);
 // The learner's shells for terminal exercises; --no-run-code turns them off.
 const terminal = cfg.code === "off" ? undefined : createTerminalRunner();
 process.on("exit", () => terminal?.closeAll());
-const page = learnPage(store, { sessions, terminal, vm: cfg.vm, demos: !compiled, openWorkspace: (id) => openWorkspace(deps, sessions, id), newChat: (id) => newWorkspaceChat(deps, sessions, id), onError: (e) => printWarning(e.message) });
+const page = learnPage(store, { sessions, agyTools: agyBridge, terminal, vm: cfg.vm, demos: !compiled, openWorkspace: (id) => openWorkspace(deps, sessions, id), newChat: (id) => newWorkspaceChat(deps, sessions, id), onError: (e) => printWarning(e.message) });
 const isPortTaken = (e: unknown) => (e as { code?: string }).code === "EADDRINUSE";
 // Set when a /restart or a quit begins; the key handler, rebuild and restart check it.
 let quitting = false;
@@ -257,6 +260,9 @@ try {
 	await sessions.closeAll();
 	fail(isPortTaken(e) ? `port ${cfg.port} is already in use; pick another with --port` : (e as Error).message);
 }
+
+// agy runs locally: it reaches the tools on the server's own 127.0.0.1 origin (the actual port, after any fallback).
+agyBridge.setBase(`http://127.0.0.1:${server.port}/t/${server.token}`);
 
 // Ctrl+C or a kill while remote control is still starting must stop the `tailscale serve` child too.
 process.on("SIGINT", quit);

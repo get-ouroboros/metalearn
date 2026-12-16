@@ -21,8 +21,9 @@ Commands:
                       commits instead); with --check, only check
 
 Options:
-  --model <spec>      tutor model (default claude:${DEFAULTS.tutor.model})
-  --effort <level>    ${EFFORTS.join("|")} (default ${DEFAULTS.tutor.effort})
+  --model <spec>      tutor model: claude:<id> (default claude:${DEFAULTS.tutor.model}) or agy:<id> (Google
+                      Antigravity; needs the agy CLI 1.5.5+, signed in; "agy models" lists the ids)
+  --effort <level>    ${EFFORTS.join("|")} (default ${DEFAULTS.tutor.effort}); not used by agy models, whose id carries the effort
   --port <n>          port on 127.0.0.1 (default ${DEFAULT_PORT}, or a free port if taken)
   --yolo              skip permission prompts
   --no-run-code       the tutor cannot run code (no shell, no file writes)
@@ -38,13 +39,13 @@ Options:
   -v, --version       print the version and exit
   -h, --help          show this help
 
-Model specs: claude:<id> or a bare id.
+Model specs: claude:<id>, agy:<id> or a bare id (gemini-* ids run on agy).
 `;
 
 export class CliError extends Error {}
 
 export interface CliConfig {
-	/** `claude:<model id>`. */
+	/** The model spec to pass on: `claude:<model id>` or `agy:<model id>`. */
 	model: string;
 	effort: Effort;
 	port: number;
@@ -90,12 +91,18 @@ export function parseCli(argv: string[]): CliCommand {
 	const positionals = command ? parsed.positionals.slice(1) : parsed.positionals;
 	if (positionals.length) throw new CliError(`unexpected argument "${positionals[0]}"; metalearn takes only options (and rc, remote-control or update first)\n\n${HELP}`);
 	const { kind, model } = parseModelSpec(((v.model as string | undefined) ?? DEFAULTS.tutor.model).trim());
-	if (kind !== "claude" || !model) throw new CliError(`--model: "${v.model}" is not a Claude model; use claude:<model id> or a bare Claude model id`);
+	// parseModelSpec reads "agy:" (no id) as a bare Claude id; refuse it like an empty model.
+	if (/^(claude|agy):\s*$/.test(((v.model as string | undefined) ?? "").trim())) throw new CliError(`--model: "${v.model}" has no model id; use claude:<id> or agy:<id>`);
+	if (!model) throw new CliError(`--model: "${v.model}" has no model id; use claude:<id> or agy:<id>`);
+	// Upstream's AcpBackend lets only agy (not OpenCode) call the host's MCP tools, which the tutor needs.
+	if (model.startsWith("opencode:")) throw new CliError(`--model: OpenCode models can't run the tutor yet (they can't call its tools); use claude:<id> or agy:<id>`);
+	// A bare gemini-* id becomes agy:<id>.
+	const spec = kind === "claude" ? `claude:${model}` : `agy:${model}`;
 	const effort = (v.effort as string | undefined) ?? DEFAULTS.tutor.effort;
 	if (!EFFORTS.includes(effort as Effort)) throw new CliError(`--effort must be one of ${EFFORTS.join(", ")}`);
 	const port = Number((v.port as string | undefined) ?? DEFAULT_PORT);
 	if (!Number.isInteger(port) || port < 0 || port > 65535) throw new CliError("--port must be a port number");
-	return { kind: "run", model: `claude:${model}`, effort: effort as Effort, port, portExplicit: v.port !== undefined, yolo: !!v.yolo, code: v["no-run-code"] ? "off" : v["no-sandbox"] ? "open" : "sandbox", vm: !v["no-vm"], open: !!v.open, remote: !!v.remote || command };
+	return { kind: "run", model: spec, effort: effort as Effort, port, portExplicit: v.port !== undefined, yolo: !!v.yolo, code: v["no-run-code"] ? "off" : v["no-sandbox"] ? "open" : "sandbox", vm: !v["no-vm"], open: !!v.open, remote: !!v.remote || command };
 }
 
 /** The arguments for the relaunched server after /restart: the same ones minus --open (the page is already open) and

@@ -16,6 +16,25 @@ test("code running: sandboxed by default, --no-sandbox, --no-run-code (which win
 	expect(HELP).toContain("--no-sandbox");
 });
 
+const model = (...argv: string[]) => {
+	const c = parseCli(argv);
+	if (c.kind !== "run") throw new Error(c.kind);
+	return c.model;
+};
+
+test("--model: claude by default; agy specs are kept; opencode is refused; bare ids are classified; empty fails", () => {
+	expect(model()).toBe("claude:claude-opus-5-5");
+	expect(model("--model", "claude:claude-sonnet-5")).toBe("claude:claude-sonnet-5");
+	expect(model("--model", "claude-sonnet-5")).toBe("claude:claude-sonnet-5");
+	expect(model("--model", "agy:gemini-4-neon-high")).toBe("agy:gemini-4-neon-high");
+	expect(model("--model", "gemini-4-neon-high")).toBe("agy:gemini-4-neon-high");
+	expect(() => parseCli(["--model", "opencode:google-ai-plan/gemini-4-neon-high"])).toThrow("OpenCode");
+	expect(() => parseCli(["--model", " "])).toThrow("--model");
+	for (const m of ["agy:", "claude:"]) expect(() => parseCli(["--model", m])).toThrow("has no model id");
+	expect(parseCli(["--model", "agy:x", "--effort", "high"])).toMatchObject({ model: "agy:x", effort: "high" });
+	expect(HELP).toContain("agy:<id>");
+});
+
 const vm = (...argv: string[]) => {
 	const c = parseCli(argv);
 	if (c.kind !== "run") throw new Error(c.kind);

@@ -287,6 +287,8 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 		const userDir = options.userDir ?? ((p: string) => join(home, "users", encodeOwner(p)));
 		const settingsOf = perUser((p) => new SettingsStore(join(userDir(p), "settings.json")));
 		const feedbackOf = perUser((p) => new FeedbackStore(join(userDir(p), "feedback.jsonl")));
+		// No `agy` here: with `authenticate`, upstream refuses extension requests without a session cookie, so agy's
+		// MCP calls to the tools would get 401. agy models are offered by the metalearn command only.
 		const deps: SessionDeps = {
 			store,
 			tutor: { spec: `claude:${spec}`, effort: options.effort ?? DEFAULTS.tutor.effort },
