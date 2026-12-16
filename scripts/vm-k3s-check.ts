@@ -48,6 +48,11 @@ try {
 	await expectOut("kubectl as root: node Ready", "root", "kubectl get nodes", /\sReady\s/);
 	await expectOut("kubeconfig owned by user, mode 600", "root", "stat -c '%U %a' /home/user/.kube/config", "user 600");
 	await expectOut("CoreDNS running", "user", "kubectl -n kube-system get pods", /coredns\S*\s+1\/1\s+Running/);
+	await expectOut("sudo crictl ps shows CoreDNS, without endpoint warnings", "user", "sudo crictl ps", /^CONTAINER[^\n]*\n[\s\S]*coredns/);
+	await expectOut("sudo k3s crictl images", "user", "sudo k3s crictl images", /^IMAGE[^\n]*\n[\s\S]*coredns/);
+	await expectOut("sudo k3s ctr lists the containers", "user", "sudo k3s ctr -n k8s.io containers ls", /mirrored-coredns/);
+	await expectOut("sudo ctr lists the containers", "user", "sudo ctr -n k8s.io containers ls", /mirrored-coredns/);
+	await expectOut("k3s still runs its own commands", "user", "k3s --version && k3s kubectl get nodes", /\sReady\s/);
 
 	await expectOut("run nginx", "user", "kubectl run web --image=nginx --port=80 && kubectl wait --for=condition=Ready pod/web --timeout=240s", "pod/web condition met", 300_000);
 	await expectOut("expose as ClusterIP and reach it by DNS name from a busybox pod", "user", "kubectl expose pod web --port=80 && kubectl run probe --image=busybox --restart=Never --command -- sh -c 'sleep 3; wget -q -O- http://web.default.svc.cluster.local | head -n 4' && kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/probe --timeout=240s && kubectl logs probe", /Welcome to nginx/, 300_000);

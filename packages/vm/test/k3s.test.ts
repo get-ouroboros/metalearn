@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { cpuShortfall, K3S_AGENT_KERNEL_OPTIONS, K3S_KERNEL_OPTIONS, K3S_PROVISION, k3sAgentKubeconfig, k3sCommand, k3sProvision, k3sWaitNodes, REGISTRY_HOST } from "../src/web/k3s.ts";
+import { CRICTL_ENDPOINT, cpuShortfall, K3S_AGENT_KERNEL_OPTIONS, K3S_KERNEL_OPTIONS, K3S_PROVISION, k3sAgentKubeconfig, k3sCommand, k3sProvision, k3sWaitNodes, K3S_WRAPPER, REGISTRY_HOST } from "../src/web/k3s.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { VM_K3S_AGENT_MEMORY_MIB, VM_K3S_CPUS, VM_K3S_MEMORY_MIB } from "@get-ouroboros/metalearn-protocol";
 
 // The behaviour in a real VM is checked by scripts/vm-k3s-check.ts; these are the parts that need no VM.
@@ -8,6 +11,41 @@ test("the provisioning script is valid POSIX sh", () => {
 	const r = Bun.spawnSync(["sh", "-n"], { stdin: new TextEncoder().encode(K3S_PROVISION) });
 	expect(r.stderr.toString()).toBe("");
 	expect(r.exitCode).toBe(0);
+});
+
+test("crictl, ctr and kubectl are linked, crictl is pointed at k3s's containerd, and the k3s wrapper is installed", () => {
+	expect(K3S_PROVISION).toContain("for tool in kubectl crictl ctr; do");
+	expect(CRICTL_ENDPOINT).toBe("unix:///run/k3s/containerd/containerd.sock");
+	expect(K3S_PROVISION).toContain(`cat > /etc/crictl.yaml <<'__ML_CRICTL__'\nruntime-endpoint: ${CRICTL_ENDPOINT}\nimage-endpoint: ${CRICTL_ENDPOINT}\n__ML_CRICTL__\n`);
+	expect(K3S_PROVISION).toContain(`cat > /usr/local/bin/k3s <<'__ML_K3S__'\n${K3S_WRAPPER}__ML_K3S__\nchmod 755 /usr/local/bin/k3s\n`);
+	// installed after the k3s package, before k3s starts
+	expect(K3S_PROVISION.indexOf("/usr/local/bin/k3s")).toBeGreaterThan(K3S_PROVISION.indexOf("apk add --no-progress k3s\n"));
+	expect(K3S_PROVISION.indexOf("/usr/local/bin/k3s")).toBeLessThan(K3S_PROVISION.indexOf("setsid k3s"));
+});
+
+test("the k3s wrapper is valid POSIX sh", () => {
+	expect(K3S_WRAPPER.startsWith("#!/bin/sh\n")).toBe(true);
+	const r = Bun.spawnSync(["sh", "-n"], { stdin: new TextEncoder().encode(K3S_WRAPPER) });
+	expect(r.stderr.toString()).toBe("");
+	expect(r.exitCode).toBe(0);
+});
+
+test("the k3s wrapper sends crictl, ctr and kubectl to their links and everything else to k3s", () => {
+	const dir = mkdtempSync(join(tmpdir(), "k3s-wrapper-"));
+	try {
+		for (const name of ["k3s", "crictl", "ctr", "kubectl"]) writeFileSync(join(dir, name), `#!/bin/sh\necho ${name} "$@"\n`, { mode: 0o755 });
+		const wrapper = join(dir, "wrapper");
+		writeFileSync(wrapper, K3S_WRAPPER.replaceAll("/usr/bin/", `${dir}/`), { mode: 0o755 });
+		const run = (...args: string[]) => Bun.spawnSync([wrapper, ...args]).stdout.toString();
+		expect(run("ctr", "-n", "k8s.io", "containers", "ls")).toBe("ctr -n k8s.io containers ls\n");
+		expect(run("crictl", "ps", "-a")).toBe("crictl ps -a\n");
+		expect(run("kubectl", "get", "nodes")).toBe("kubectl get nodes\n");
+		expect(run("--version")).toBe("k3s --version\n");
+		expect(run("server", "--flannel-backend=host-gw")).toBe("k3s server --flannel-backend=host-gw\n");
+		expect(run("check-config", "a b")).toBe("k3s check-config a b\n");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("the template leaves no `$` and brace for the string to swallow", () => {

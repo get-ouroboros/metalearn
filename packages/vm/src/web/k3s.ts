@@ -44,6 +44,18 @@ const K3S_READY_TIMEOUT_S = 420;
 /** How long an agent waits to join the server, and the cluster to show all its nodes Ready. */
 const K3S_JOIN_TIMEOUT_S = 300;
 
+/** /usr/local/bin/k3s, ahead of Alpine's /usr/bin/k3s in PATH: that build has no crictl, ctr and kubectl subcommands, so this
+ *  sends `k3s crictl`, `k3s ctr` and `k3s kubectl` to the links of those names, and everything else to k3s. */
+export const K3S_WRAPPER = `#!/bin/sh
+case "$1" in
+crictl|ctr|kubectl) tool=$1; shift; exec "/usr/bin/$tool" "$@" ;;
+esac
+exec /usr/bin/k3s "$@"
+`;
+
+/** crictl's config: k3s's containerd, so crictl does not try (and warn about) its five default sockets. */
+export const CRICTL_ENDPOINT = "unix:///run/k3s/containerd/containerd.sock";
+
 /** Which part of a cluster a VM is. A single VM is its own cluster (flannel host-gw, the address k3s picks). */
 export type K3sRole = { role: "single" } | { role: "server"; address: string; token: string } | { role: "agent"; address: string; serverAddress: string; token: string };
 
@@ -98,7 +110,17 @@ ml_step 8 "Installing iptables…"
 apk add --no-progress iptables
 ml_step 15 "Downloading Kubernetes (k3s)…"
 apk add --no-progress k3s
-command -v kubectl >/dev/null 2>&1 || ln -s /usr/bin/k3s /usr/bin/kubectl
+for tool in kubectl crictl ctr; do command -v $tool >/dev/null 2>&1 || ln -s /usr/bin/k3s /usr/bin/$tool; done
+# Alpine's k3s has no crictl, ctr and kubectl subcommands (\`k3s ctr\` says "No help topic"), but its links of those names work: this
+# wrapper, ahead of /usr/bin in PATH (sudo's too), sends \`k3s crictl\`, \`k3s ctr\` and \`k3s kubectl\` to them.
+cat > /usr/local/bin/k3s <<'__ML_K3S__'
+${K3S_WRAPPER}__ML_K3S__
+chmod 755 /usr/local/bin/k3s
+# crictl reads its endpoint from /etc/crictl.yaml; without it, it tries five default sockets and warns (or errors) about each.
+cat > /etc/crictl.yaml <<'__ML_CRICTL__'
+runtime-endpoint: ${CRICTL_ENDPOINT}
+image-endpoint: ${CRICTL_ENDPOINT}
+__ML_CRICTL__
 
 # 3. Images come from docker.io through the page's registry route: plain HTTP to ${REGISTRY_HOST}, nothing else. Pods in this VM
 # can run only ${VM_REGISTRY_IMAGES.map((i) => i.replace(/^library\//, "")).join(", ")}.
