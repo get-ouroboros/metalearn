@@ -156,7 +156,7 @@ fieldset.question > legend + * { clear: both; }
 }
 .input { display: block; resize: none; overflow-y: auto; }
 .area { display: block; resize: vertical; min-height: 6.5em; max-width: 100%; }
-.input:focus-visible, .area:focus-visible { outline: 2px solid var(--clay); outline-offset: 1px; border-color: var(--clay); }
+.input:focus-visible, .area:focus-visible { outline: 2px solid var(--clay); outline-offset: -1px; border-color: var(--clay); }
 .codeHead { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
 .lang { font-family: var(--mono); }
 .codeHint { opacity: 0.85; }
@@ -196,7 +196,7 @@ fieldset.question > legend + * { clear: both; }
 .codeText :global(.hl-tag) { color: var(--hl-tag); }
 .codeText :global(.hl-meta) { color: var(--hl-meta); }
 .editor { position: relative; display: block; width: 100%; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--sunken); overflow: hidden; }
-.editor:focus-within { outline: 2px solid var(--clay); outline-offset: 1px; border-color: var(--clay); }
+.editor:focus-within { outline: 2px solid var(--clay); outline-offset: -1px; border-color: var(--clay); }
 .editor:has(textarea:disabled) { opacity: 0.6; }
 .gutter { position: absolute; inset: 0 auto 0 0; width: var(--gutter); overflow: hidden; border-right: 1px solid var(--line); user-select: none; pointer-events: none; }
 .gutterNums, .viewNums { margin: 0; padding: 8px 10px 8px 0; text-align: right; font: inherit; font-variant-numeric: tabular-nums; color: var(--muted); user-select: none; }
@@ -354,7 +354,7 @@ fieldset.question > legend + * { clear: both; }
 	display: flex; flex-direction: column; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--t-bg); color: var(--t-text);
 	font: 400 13px/1.55 var(--mono); overflow: hidden; cursor: text;
 }
-.term:focus-within { outline: 2px solid var(--clay); outline-offset: 1px; }
+.term:focus-within { outline: 2px solid var(--clay); outline-offset: -1px; border-color: var(--clay); }
 .termLog { min-height: 120px; max-height: 360px; overflow: auto; padding: 10px 14px 4px; }
 .termLog:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--clay); }
 .termHint { color: var(--t-dim); }

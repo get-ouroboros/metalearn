@@ -43,7 +43,7 @@ button.tab[aria-selected="true"] { background: var(--raised); color: var(--text)
 	width: 100%; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); color: var(--text); font: 400 14px/1.45 var(--sans);
 }
 .area { resize: vertical; min-height: 5.5em; }
-.input:focus-visible, .area:focus-visible { outline: 2px solid var(--clay); outline-offset: 1px; border-color: var(--clay); }
+.input:focus-visible, .area:focus-visible { outline: 2px solid var(--clay); outline-offset: -1px; border-color: var(--clay); }
 details.disclosure { border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
 details.disclosure > summary { padding: 10px 14px; font-weight: 500; border-radius: 12px; }
 details.disclosure > summary:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; }
