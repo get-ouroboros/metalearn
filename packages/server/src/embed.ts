@@ -30,6 +30,7 @@ import {
 	encodeOwner,
 	LearnStore,
 	resolveExerciseKnobs,
+	deleteWorkspace,
 	openWorkspace,
 	newWorkspaceChat,
 	assertCanFork,
@@ -107,6 +108,11 @@ export interface MetalearnOptions {
 	 *  and no file reading (it tells them courses are given to them and appear in their workspace list). Courses made
 	 *  through `store` by the host are unaffected. Choosing the model and effort per owner is `tutor`'s. */
 	canAuthor?: (owner: string | undefined) => boolean;
+	/** Whether `owner` (the principal from `authenticate`; undefined in single-user use) may leave (delete) a course from
+	 *  the page. Default: everyone may. For one who may not: the page refuses learn.deleteWorkspace and hides the "Leave
+	 *  course" action. A host that lets only some users leave, e.g. admins, passes `(u) => isAdmin(u)`. The host's own
+	 *  `deleteWorkspace` is unaffected. */
+	canLeave?: (owner: string | undefined) => boolean;
 	/** The most chats (live sessions) one user may have open in one course (workspace) at a time: a whole number of at
 	 *  least 1. Default: no cap. A chat is open while its session is live (a lobby chat is not in a workspace and never
 	 *  counts); closing a chat frees its slot, and each user's chats are counted separately. `learn.newChat` and `newChat`
@@ -224,6 +230,12 @@ export interface Metalearn {
 	 *  its live ones: the same tutor context, and progress is shared. Throws a sentence when the workspace is not theirs
 	 *  or `maxChatsPerWorkspace` is reached (what `learn.newChat` does). */
 	newChat(workspaceId: string, principal?: string): { sessionId: string };
+	/** Deletes workspace `workspaceId` of `principal` (undefined in single-user use): closes and saves that user's chats
+	 *  in it, without opening a replacement (with `authenticate`; single-user use keeps a session), then removes the
+	 *  workspace, its folder, progress, references and widgets. Connected pages get the updated learn.workspaces and
+	 *  learn.chats, so the course drops out of the sidebar. Throws a sentence when the workspace is not theirs. It
+	 *  ignores `canLeave`, which only limits the page. */
+	deleteWorkspace(workspaceId: string, principal?: string): Promise<void>;
 	/** Sends a message to every connected client, or with `principal` to that user's clients only. */
 	publish(msg: { type: string }, principal?: string): void;
 	/** The newest `limit` (default 100) feedback reports of `principal`'s agents, oldest first, whether or not
@@ -347,7 +359,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			else manager.create(undefined, principal);
 		};
 		if (!authenticate) openFirst();
-		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, demos: options.demos ?? false, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), newChat: (id, principal) => newWorkspaceChat(deps, manager, id, principal), ...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }), multiUser: !!authenticate, canAuthor: options.canAuthor, ...(agy && { agyTools: agy }), onError: (e) => warn(e.message) });
+		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, demos: options.demos ?? false, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), newChat: (id, principal) => newWorkspaceChat(deps, manager, id, principal), ...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }), multiUser: !!authenticate, deleteWorkspace: (id, principal) => deleteWorkspace(deps, manager, id, principal, { replace: true }), canAuthor: options.canAuthor, canLeave: options.canLeave, ...(agy && { agyTools: agy }), onError: (e) => warn(e.message) });
 		const s = (server = startServer({
 			sessions: manager,
 			port: options.port ?? 0,
@@ -387,6 +399,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			sessions: manager,
 			open: (workspaceId, principal) => openWorkspace(deps, manager, workspaceId, principal),
 			newChat: (workspaceId, principal) => newWorkspaceChat(deps, manager, workspaceId, principal),
+			deleteWorkspace: (workspaceId, principal) => deleteWorkspace(deps, manager, workspaceId, principal, { replace: !authenticate }),
 			publish: (msg, principal) => s.publish(msg, principal),
 			listFeedback: (principal, limit) => (authenticate && principal !== undefined ? feedbackOf(principal) : feedback).list(limit),
 			closeUser: async (principal) => void (await manager.closeOwner(principal)),

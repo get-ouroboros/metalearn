@@ -50,6 +50,14 @@ export interface LearnPageOptions {
 	/** Opens the workspace's session (session.ts, openWorkspace); throws a sentence when it can't, or when the workspace
 	 *  is not the principal's. */
 	openWorkspace: (workspaceId: string, principal?: string) => { sessionId: string };
+	/** Deletes the principal's workspace and closes its chats (session.ts, deleteWorkspace with `replace: true`, so the
+	 *  learner's socket stays open) for `learn.deleteWorkspace`; throws a sentence when it can't. Without it the message is
+	 *  refused. */
+	deleteWorkspace?: (workspaceId: string, principal?: string) => Promise<void>;
+	/** Whether `principal` (undefined in single-user use) may leave (delete) a course from the page, asked at every
+	 *  `learn.deleteWorkspace`; default: everyone may. For one who may not, the message is refused and the page is told
+	 *  (`canLeave: false` in learn.workspaces) to hide the "Leave course" action. */
+	canLeave?: (principal: string | undefined) => boolean;
 	/** True when users sign in (startServer's `authenticate`): a change to data without an owner is then published to
 	 *  nobody, so legacy unowned workspaces never reach a signed-in user. Default: single-user, changes go to everyone. */
 	multiUser?: boolean;
@@ -88,7 +96,7 @@ export interface LearnPage {
 	onConnect: (send: (msg: unknown) => void, ctx: { sessionId: string; session: Pick<Session, "cwd">; principal?: string }) => void;
 	/** For startServer's onMessage: handles the `learn.*` messages (throwing a readable sentence when one is refused,
 	 *  which upstream sends back as `rejected`, echoing the request id); false for any other type. */
-	onMessage: (msg: CustomMessage, ctx: Pick<MessageContext, "reply" | "principal">) => boolean;
+	onMessage: (msg: CustomMessage, ctx: Pick<MessageContext, "reply" | "principal">) => boolean | Promise<boolean>;
 	/** For startServer's `extensions`: serves `/ext/learn/...` (the VM's image and package mirror) when `vm` is on; else
 	 *  every request there is 404. */
 	extension: ServerExtension;
@@ -252,7 +260,9 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 	const onError = opts.onError ?? ((e: Error) => console.error(`metalearn: ${e.message}`));
 	// The page compares a session's cwd with `root` to tell the lobby, so it is the principal's own root.
 	const mayAuthor = (principal?: string) => opts.canAuthor?.(principal) ?? true;
-	const workspacesMessage = (principal?: string): LearnServerMessage => ({ type: "learn.workspaces", workspaces: store.listWorkspaces(principal), root: store.rootOf(principal), ...(!mayAuthor(principal) && { canAuthor: false }) });
+	// Leaving needs the host's deleteWorkspace: without it the page is told it can't, so it shows no action.
+	const mayLeave = (principal?: string) => !!opts.deleteWorkspace && (opts.canLeave?.(principal) ?? true);
+	const workspacesMessage = (principal?: string): LearnServerMessage => ({ type: "learn.workspaces", workspaces: store.listWorkspaces(principal), root: store.rootOf(principal), ...(!mayAuthor(principal) && { canAuthor: false }), ...(!mayLeave(principal) && { canLeave: false }) });
 	/** Refuses a request to author a course, for a principal who may not. */
 	const authoring = (principal?: string) => {
 		if (!mayAuthor(principal)) throw new Error("You can't create courses here; courses are given to you and appear in your workspace list.");
@@ -407,6 +417,15 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					const id = existing(workspaceId(msg), ctx.principal);
 					ctx.reply({ type: "learn.opened", workspaceId: id, sessionId: opts.newChat(id, ctx.principal).sessionId } satisfies LearnServerMessage);
 					return true;
+				}
+				case "learn.deleteWorkspace": {
+					const remove = opts.deleteWorkspace;
+					if (!remove || !mayLeave(ctx.principal)) throw new Error("You can't leave courses here.");
+					const id = existing(workspaceId(msg), ctx.principal);
+					return remove(id, ctx.principal).then(() => {
+						ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+						return true;
+					});
 				}
 				case "learn.addFile": {
 					const id = existing(workspaceId(msg), ctx.principal);

@@ -45,7 +45,7 @@ function setup(terminal?: TerminalRunner, vm?: boolean, hostTerminal?: (principa
 	return { store, page, send, replies, calls, live, ws, errors, opened };
 }
 
-const refused = (send: (m: Record<string, unknown>) => boolean, msg: Record<string, unknown>) => {
+const refused = (send: (m: Record<string, unknown>) => unknown, msg: Record<string, unknown>) => {
 	try {
 		send(msg);
 	} catch (e) {
@@ -488,7 +488,7 @@ test("run: a widget submitted while the command ran is rejected, not logged", as
 
 // --- several users ---
 
-function multiSetup(multiUser = true, canAuthor?: (p: string | undefined) => boolean, cap?: number) {
+function multiSetup(multiUser = true, canAuthor?: (p: string | undefined) => boolean, cap?: number, canLeave?: (p: string | undefined) => boolean) {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-page-multi-")));
 	dirs.push(base);
 	const store = new LearnStore(join(base, "home"));
@@ -504,7 +504,8 @@ function multiSetup(multiUser = true, canAuthor?: (p: string | undefined) => boo
 	const emit = (e: { type: string; owner?: string }) => listeners.forEach((l) => l(e));
 	const newChats: [string, string | undefined][] = [];
 	const opened: [string, string | undefined][] = [];
-	const page = learnPage(store, { sessions, openWorkspace: (id, p) => (opened.push([id, p]), { sessionId: `session-${id}` }), newChat: (id, p) => (newChats.push([id, p]), { sessionId: `chat-${id}` }), maxChatsPerWorkspace: cap, multiUser, canAuthor, onError: () => {} });
+	const deleted: [string, string | undefined][] = [];
+	const page = learnPage(store, { sessions, deleteWorkspace: async (id, p) => void deleted.push([id, p]), canLeave, openWorkspace: (id, p) => (opened.push([id, p]), { sessionId: `session-${id}` }), newChat: (id, p) => (newChats.push([id, p]), { sessionId: `chat-${id}` }), maxChatsPerWorkspace: cap, multiUser, canAuthor, onError: () => {} });
 	const replies: any[] = [];
 	const as = (principal: string | undefined) => (msg: Record<string, unknown>) => page.onMessage(msg as never, { reply: (m) => void replies.push(m), principal });
 	const alice = store.createWorkspace({ name: "Alice course", owner: "alice" });
@@ -513,7 +514,7 @@ function multiSetup(multiUser = true, canAuthor?: (p: string | undefined) => boo
 	live.set("sb", { cwd: store.dirOf(bob.id), owner: "bob" });
 	live.set("la", { cwd: store.rootOf("alice"), owner: "alice" });
 	live.set("lb", { cwd: store.rootOf("bob"), owner: "bob" });
-	return { store, page, as, replies, alice, bob, opened, calls, live, emit, listeners, newChats };
+	return { store, page, as, replies, alice, bob, opened, calls, live, emit, listeners, newChats, deleted };
 }
 
 test("a principal's list holds only their workspaces and their own root", () => {
@@ -840,6 +841,37 @@ test("canAuthor: a user who may not author courses is refused the authoring mess
 	expect(sent[1]).toMatchObject({ type: "learn.workspaces", canAuthor: false });
 	// other messages still work for bob
 	as("bob")({ type: "learn.get", workspaceId: multiBob(store) });
+});
+
+test("learn.deleteWorkspace calls the host's deleteWorkspace for the owner and replies learn.ok", async () => {
+	const { as, replies, alice, deleted } = multiSetup();
+	expect(await as("alice")({ type: "learn.deleteWorkspace", workspaceId: alice.id, id: "r1" })).toBe(true);
+	expect(deleted).toEqual([[alice.id, "alice"]]);
+	expect(replies.at(-1)).toMatchObject({ type: "learn.ok" });
+	// another user's workspace is reported like an unknown one
+	expect(refused(as("bob"), { type: "learn.deleteWorkspace", workspaceId: alice.id })).toContain("There is no workspace");
+	expect(deleted).toHaveLength(1);
+});
+
+test("canLeave: a user who may not leave is refused and told so; without it everyone may", async () => {
+	const { as, replies, store, page, bob, deleted } = multiSetup(true, undefined, undefined, (p) => p === "alice");
+	expect(refused(as("bob"), { type: "learn.deleteWorkspace", workspaceId: bob.id })).toContain("can't leave");
+	expect(deleted).toEqual([]);
+	expect(store.workspace(bob.id)).toBeDefined();
+	as("bob")({ type: "learn.list" });
+	as("alice")({ type: "learn.list" });
+	expect(replies[0].canLeave).toBe(false);
+	expect(replies[1].canLeave).toBeUndefined();
+	const sent: any[] = [];
+	page.onConnect((m) => sent.push(m), { sessionId: "lb", session: { cwd: store.rootOf("bob") }, principal: "bob" });
+	expect(sent[1]).toMatchObject({ type: "learn.workspaces", canLeave: false });
+});
+
+test("learn.deleteWorkspace is refused when the page has no deleteWorkspace, and the page is told it can't leave", () => {
+	const { send, ws, replies } = setup();
+	expect(refused(send, { type: "learn.deleteWorkspace", workspaceId: ws.id })).toContain("can't leave");
+	send({ type: "learn.list" });
+	expect(replies.at(-1)).toMatchObject({ type: "learn.workspaces", canLeave: false });
 });
 
 const multiBob = (store: LearnStore) => store.listWorkspaces("bob")[0]!.id;

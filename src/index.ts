@@ -28,7 +28,7 @@ import { compiled } from "@get-ouroboros/ouroboros-core/compiled";
 import pkg from "../package.json" with { type: "json" };
 import { banner, fitSize, formatHelp, formatRemote, formatRunning, printError, printStatus, printWarning } from "./banner.ts";
 import { type CliCommand, type CliConfig, CliError, HELP, parseCli, relaunchArgs } from "./cli.ts";
-import { AgyToolBridge, APP_NAME, createSessionManager, createTerminalRunner, LearnStore, newWorkspaceChat, openWorkspace, resumeSession, SessionStores, type SessionDeps } from "@get-ouroboros/metalearn-core";
+import { AgyToolBridge, APP_NAME, createSessionManager, createTerminalRunner, deleteWorkspace, LearnStore, newWorkspaceChat, openWorkspace, resumeSession, SessionStores, type SessionDeps } from "@get-ouroboros/metalearn-core";
 import { learnPage } from "@get-ouroboros/metalearn-server";
 import { vmPageCsp, vmPageHeaders } from "@get-ouroboros/metalearn-vm/server";
 
@@ -201,7 +201,7 @@ process.on("unhandledRejection", crash);
 // The learner's shells for terminal exercises; --no-run-code turns them off.
 const terminal = cfg.code === "off" ? undefined : createTerminalRunner();
 process.on("exit", () => terminal?.closeAll());
-const page = learnPage(store, { sessions, agyTools: agyBridge, terminal, vm: cfg.vm, demos: !compiled, openWorkspace: (id) => openWorkspace(deps, sessions, id), newChat: (id) => newWorkspaceChat(deps, sessions, id), onError: (e) => printWarning(e.message) });
+const page = learnPage(store, { sessions, agyTools: agyBridge, terminal, vm: cfg.vm, demos: !compiled, openWorkspace: (id) => openWorkspace(deps, sessions, id), newChat: (id) => newWorkspaceChat(deps, sessions, id), deleteWorkspace: (id) => deleteWorkspace(deps, sessions, id, undefined, { replace: true }), onError: (e) => printWarning(e.message) });
 const isPortTaken = (e: unknown) => (e as { code?: string }).code === "EADDRINUSE";
 // Set when a /restart or a quit begins; the key handler, rebuild and restart check it.
 let quitting = false;

@@ -543,6 +543,79 @@ test("closeUser closes one user's sessions and sockets, keeps the others', and t
 	}
 });
 
+test("deleteWorkspace closes that user's chats in the workspace and no others, opens no replacement and updates the page", async () => {
+	const { m } = await startMulti();
+	const gone = m.store.createWorkspace({ name: "Leaving", owner: "bob" });
+	const kept = m.store.createWorkspace({ name: "Staying", owner: "bob" });
+	const a = await connect(m, "alice");
+	const b = await connect(m, "bob");
+	try {
+		await a.waitFor((x) => x.type === "learn.workspaces");
+		await b.waitFor((x) => x.type === "learn.workspaces");
+		const alice = m.sessions.all("alice")[0]!.id;
+		m.open(gone.id, "bob");
+		m.newChat(gone.id, "bob");
+		const stay = m.open(kept.id, "bob").sessionId;
+		const lobby = m.sessions.all("bob").find((e) => !m.store.workspaceByDir(e.session.cwd))?.id;
+		const dir = m.store.dirOf(gone.id);
+		const before = b.got.length;
+		await m.deleteWorkspace(gone.id, "bob");
+		expect(m.store.workspace(gone.id)).toBeUndefined();
+		expect(existsSync(dir)).toBe(false);
+		expect(m.store.workspace(kept.id)).toBeDefined();
+		// only the chats in the workspace closed; bob's other sessions and alice's stay
+		expect(m.sessions.all("bob").map((e) => e.id).toSorted()).toEqual([stay, ...(lobby ? [lobby] : [])].toSorted());
+		expect(m.sessions.all("alice").map((e) => e.id)).toEqual([alice]);
+		// the page of bob is told, the course is gone from the list and its chats from learn.chats
+		const list = await b.waitFor((x) => x.type === "learn.workspaces" && b.got.indexOf(x) >= before && !x.workspaces.some((w: any) => w.id === gone.id));
+		expect(list.workspaces.map((w: any) => w.id)).toEqual([kept.id]);
+		const chats = await b.waitFor((x) => x.type === "learn.chats" && b.got.indexOf(x) >= before && !x.chats.some((c: any) => c.workspaceId === gone.id));
+		expect(chats.chats.every((c: any) => c.workspaceId === kept.id)).toBe(true);
+	} finally {
+		a.close();
+		b.close();
+	}
+});
+
+test("deleteWorkspace opens no replacement session when the workspace held all of the user's chats", async () => {
+	const { m } = await startMulti();
+	const course = m.store.createWorkspace({ name: "Only", owner: "bob" });
+	const b = await connect(m, "bob");
+	try {
+		await b.waitFor((x) => x.type === "learn.workspaces");
+		m.open(course.id, "bob");
+		for (const e of m.sessions.all("bob")) if (!m.store.workspaceByDir(e.session.cwd)) await m.sessions.close(e.id, "bob");
+		expect(m.sessions.all("bob")).toHaveLength(1);
+		const closed = new Promise<void>((resolve) => b.ws.addEventListener("close", () => resolve()));
+		await m.deleteWorkspace(course.id, "bob");
+		await closed;
+		expect(m.sessions.all("bob")).toHaveLength(0);
+		expect(m.store.workspace(course.id)).toBeUndefined();
+	} finally {
+		b.close();
+	}
+});
+
+test("deleteWorkspace refuses another user's workspace and an unknown one, and changes nothing", async () => {
+	const { m } = await startMulti();
+	const course = m.store.createWorkspace({ name: "Bob's", owner: "bob" });
+	m.open(course.id, "bob");
+	await expect(m.deleteWorkspace(course.id, "alice")).rejects.toThrow(`There is no workspace "${course.id}"`);
+	await expect(m.deleteWorkspace("nope", "bob")).rejects.toThrow('There is no workspace "nope"');
+	expect(m.store.workspace(course.id)).toBeDefined();
+	expect(m.sessions.all("bob")).toHaveLength(1);
+});
+
+test("single-user deleteWorkspace keeps a session open", async () => {
+	const { m } = await start();
+	const course = m.store.createWorkspace({ name: "Solo" });
+	m.open(course.id);
+	await m.deleteWorkspace(course.id);
+	expect(m.store.workspace(course.id)).toBeUndefined();
+	expect(m.sessions.all().length).toBeGreaterThan(0);
+	expect(m.sessions.all().some((e) => m.store.workspaceByDir(e.session.cwd))).toBe(false);
+});
+
 test("maxChatsPerWorkspace must be a whole number of at least 1", async () => {
 	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
 	dirs.push(base);

@@ -15,6 +15,8 @@ The browser VM for [VM exercises](./running-code#vm-exercises) downloads its Alp
 
 Sessions run in their workspace's folder; the sidebar lists them all together, titled with their workspace's name. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) is where courses are planned: its Planner can read only the files attached to that chat, and the card above the chat lists your existing workspaces to open.
 
+Leaving a course deletes its workspace: the database rows, the folder under `workspaces/`, and the chats open in it. The saved transcripts of those chats stay in `sessions/`.
+
 ## Privacy
 
 metalearn runs on your machine: the server binds to `127.0.0.1` and your data stays in `$METALEARN_HOME`. It uses your own Claude login (or `ANTHROPIC_API_KEY`), so the tutor's conversation goes to Claude as it does in Claude Code.
