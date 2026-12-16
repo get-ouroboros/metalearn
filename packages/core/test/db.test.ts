@@ -217,6 +217,16 @@ test("final exam moves to final; complete needs the latest final graded; failed 
 	store.setPhase(id, "complete", "tutor");
 	expect(store.workspace(id)?.phase).toBe("complete");
 	expect(refusal(() => store.setTarget(id, 5))).toContain("course is complete");
+	// Widgets are refused while complete, with a hint to reopen.
+	expect(refusal(() => store.showWidget(id, mk("c1")))).toContain("set_phase learning first");
+	// The learner cannot reopen; the tutor can, and the normal loop applies again.
+	expect(refusal(() => store.setPhase(id, "learning", "learner"))).toContain("only move");
+	store.setPhase(id, "learning", "tutor");
+	expect(store.workspace(id)?.phase).toBe("learning");
+	store.setLevel(id, "svd", 2, "revisiting after the final");
+	expect(store.showWidget(id, mk("c2")).status).toBe("open");
+	expect(refusal(() => store.setPhase(id, "complete", "tutor"))).toContain("cannot move");
+	expect(store.phaseHistory(id).map((h) => h.phase).slice(-3)).toEqual(["final", "complete", "learning"]);
 	expect(store.attempts(id, { subskillId: "svd" }).filter((a) => a.check === "final")).toHaveLength(2);
 });
 

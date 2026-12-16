@@ -71,7 +71,7 @@ const NEXT_BY_PHASE = {
 	placement: "Read the references, save the skill map (skill_map_save), then show a placement exam (show_exam purpose placement) covering every subskill. When it is graded, set the starting levels (set_level, at most 4) and move on with set_phase learning, then show the first question or exercise (show_question or show_exercise) in the same turn, with where the learner stands at the top of its intro. Do not teach before the placement exam is graded.",
 	learning: "Teach Socratically, one subskill at a time (set_focus), checking with questions and exercises and recording evidence. Raise a level only with set_level once the evidence is there. When every subskill is at the target, show a final exam.",
 	final: "The final exam is out. Grade it; if it is passed call set_phase complete, otherwise set_phase learning and lower the levels of what was missed.",
-	complete: "The course is complete. Answer questions and review if the learner asks.",
+	complete: "The course is complete. Answer questions and review if the learner asks. If they ask to practice or work on gaps, set_phase learning to reopen the course (widgets are refused while it is complete).",
 } as const;
 
 const short = (s: string, n = 200) => (s.length > n ? `${s.slice(0, n - 1)}...` : s);
@@ -514,7 +514,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 		),
 		tool(
 			"set_phase",
-			"Move the course on. learning: from placement, once the skill map is saved and the placement exam graded (or back from final after a failed final exam). complete: from final, once the latest final exam is graded and passed. Showing a final exam moves the course to final by itself. Refused with the reason otherwise.",
+			"Move the course on. learning: from placement, once the skill map is saved and the placement exam graded (or back from final after a failed final exam, or back from complete only when the learner explicitly asks to keep practicing or work on gaps: then lower the levels of what they want to work on and show a question or exercise in the same turn; completing again needs a new final exam). complete: from final, once the latest final exam is graded and passed. Showing a final exam moves the course to final by itself. Refused with the reason otherwise.",
 			{ phase: z.enum(["learning", "complete"]).describe("learning or complete.") },
 			guarded(({ phase }) => {
 				const from = store.workspace(workspaceId)?.phase;
@@ -528,6 +528,8 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 							? " Every subskill is already at or above the target, so show the final exam (show_exam purpose final) now, in this turn, opening its instructions with where the learner stands."
 							: " Show the first question or exercise (show_question or show_exercise) on the focus subskill now, in this turn, with where the learner stands at the top of its intro.";
 				}
+				if (from === "complete")
+					text += " The course is reopened. Lower the levels (set_level) of the subskills the learner wants to work on, set_focus, and show the first question or exercise (show_question or show_exercise) now, in this turn, with what you will work on at the top of its intro. The course completes again only after a new passed final exam.";
 				return ok(text);
 			}),
 			{ annotations: { title: "Set the phase", ...WRITE } },

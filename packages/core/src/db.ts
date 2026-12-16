@@ -33,6 +33,8 @@ function workspaceProblems(name: string, target: Level): string[] {
 	return problems;
 }
 
+const REOPEN_HINT = " (the course is complete; if the learner asks to keep practicing, set_phase learning first)";
+
 export class ValidationError extends Error {
 	constructor(readonly problems: string[]) {
 		super(problems.map((p) => (/[.!?]$/.test(p) ? p : `${p}.`)).join(" "));
@@ -866,6 +868,8 @@ export class LearnStore implements LearnStoreApi {
 				if (!map || !map.subskills.every((s) => s.level >= this.target(id))) refuse("The final phase starts when every subskill has reached the target level; show a final exam once it has");
 			} else if (key === "final->learning") {
 				// a failed final exam: back to teaching
+			} else if (key === "complete->learning") {
+				// the learner asked to keep working on gaps after completing; completing again needs a new passed final exam
 			} else if (key === "final->complete") {
 				const finals = this.examWidgets(id, "final");
 				const latest = finals[finals.length - 1];
@@ -1238,10 +1242,10 @@ export class LearnStore implements LearnStoreApi {
 				if (n < 3 || n > 15) problems.push(`A placement exam has 3 to 15 questions, not ${n}`);
 				if (map && uncovered().length) problems.push(`Every subskill needs at least one placement question; not covered: ${uncovered().join(", ")}`);
 			} else if (p.purpose === "checkpoint") {
-				if (phase !== "learning") problems.push(`A checkpoint exam can only be shown in the learning phase, not in ${phase}`);
+				if (phase !== "learning") problems.push(`A checkpoint exam can only be shown in the learning phase, not in ${phase}${phase === "complete" ? REOPEN_HINT : ""}`);
 				if (n < 2 || n > 10) problems.push(`A checkpoint exam has 2 to 10 questions, not ${n}`);
 			} else if (p.purpose === "final") {
-				if (phase !== "learning" && phase !== "final") problems.push(`A final exam can only be shown in the learning or final phase, not in ${phase}`);
+				if (phase !== "learning" && phase !== "final") problems.push(`A final exam can only be shown in the learning or final phase, not in ${phase}${phase === "complete" ? REOPEN_HINT : ""}`);
 				const target = this.target(id);
 				const below = (map?.subskills ?? []).filter((s) => s.level < target).map((s) => `${s.id} (${s.level})`);
 				if (!map) problems.push("There is no skill map to examine");
@@ -1251,7 +1255,7 @@ export class LearnStore implements LearnStoreApi {
 				if (!p.questions.some((q) => new Set(q.subskillIds).size >= 2)) problems.push("A final exam needs at least one integrative question that tests two or more subskills");
 			}
 		} else {
-			if (phase !== "learning" && phase !== "final") problems.push(`Questions and exercises can only be shown in the learning or final phase, not in ${phase}`);
+			if (phase !== "learning" && phase !== "final") problems.push(`Questions and exercises can only be shown in the learning or final phase, not in ${phase}${phase === "complete" ? REOPEN_HINT : ""}`);
 			if (!CHECKS.includes(payload.check)) problems.push(`Unknown check "${payload.check}"`);
 			else if (payload.check === "placement" || payload.check === "final") problems.push(`The check "${payload.check}" comes only from exams; use probe, recall, review, edge_case, teach_back or devils_advocate`);
 			if (payload.kind === "exercise") {

@@ -238,6 +238,18 @@ test("a final exam through the tools moves the phase and completes the course", 
 	expect(graded.text).not.toContain("next widget");
 	expect((await s.call("set_phase", { phase: "complete" })).isError).toBe(false);
 	expect(s.store.workspace(s.id)?.phase).toBe("complete");
+	// A completed course refuses widgets but can be reopened when the learner asks to keep practicing.
+	const refused = await s.call("show_question", { check: "review", question: qa("r1", ["eigen"]) });
+	expect(refused.isError).toBe(true);
+	expect(refused.text).toContain("set_phase learning first");
+	const checkpoint = await s.call("show_exam", exam("checkpoint", [qa("c1", ["eigen"]), qa("c2", ["vectors"])]));
+	expect(checkpoint.text).toContain("set_phase learning first");
+	const reopened = await s.call("set_phase", { phase: "learning" });
+	expect(reopened.isError).toBe(false);
+	expect(reopened.text).toContain("The course is reopened");
+	expect(reopened.text).not.toContain("where the learner stands");
+	expect(s.store.workspace(s.id)?.phase).toBe("learning");
+	expect((await s.call("show_question", { check: "review", question: qa("r1", ["eigen"]) })).isError).toBe(false);
 });
 
 test("set_phase learning from placement points to the final exam when placement already reached the target", async () => {
