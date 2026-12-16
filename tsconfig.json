@@ -25,6 +25,7 @@
     "packages/server/test",
     "packages/vm/src/*.ts",
     "packages/vm/test",
+    "packages/web/test",
     "packages/vm/dev/vite.config.ts",
     "packages/web/vite.config.ts"
   ]
