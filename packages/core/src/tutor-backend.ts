@@ -432,7 +432,7 @@ export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean):
 /** What the agy tutor backend needs: upstream's BackendOptions (readOnly is always on) and metalearn's config. The
  *  Claude-only options (env, forced, userSettings, onApiUsage, configure, preToolText, the feedback and question tools,
  *  hooks such as askInWidgets) have no agy counterpart and are not taken. */
-export interface AgyTutorBackendOptions extends Omit<BackendOptions, "readOnly" | "onFeedback" | "listFeedback" | "outstandingQuestions" | "suggestSessions">, Omit<TutorBackendConfig, "env" | "forced" | "userSettings" | "code" | "hostTerminal"> {
+export interface AgyTutorBackendOptions extends Omit<BackendOptions, "readOnly" | "onFeedback" | "listFeedback" | "outstandingQuestions" | "suggestSessions">, Omit<TutorBackendConfig, "env" | "forced" | "userSettings" | "code" | "hostTerminal" | "showWork"> {
 	/** Whether this is a /btw side chat: no code, vm or terminal; its tools are SIDE_TOOLS. */
 	side?: boolean;
 	/** Serves the tutor's tools to agy over HTTP. */

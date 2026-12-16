@@ -604,7 +604,7 @@ test("showPlannerWork leaves workspace tutors, lobby side chats, non-authors and
 	expect(JSON.stringify(seen)).not.toContain("DRAFT_BODY");
 
 	// an owner who may not author, and an owner the option refuses
-	for (const over of [{ canAuthor: () => false }, { showPlannerWork: () => false }] satisfies Partial<SessionDeps>[]) {
+	for (const over of [{ showPlannerWork: () => true, canAuthor: () => false }, { showPlannerWork: () => false }] satisfies Partial<SessionDeps>[]) {
 		const s = setup(over);
 		const l = s.sessions.add("lobby", undefined, undefined, undefined, "u1");
 		s.tutors[0]!.extra = plannerEvents;
