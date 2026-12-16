@@ -22,6 +22,7 @@ import { metalearnWebDir } from "./web-dir.ts";
 import { learnPage } from "./page.ts";
 import { vmPageCsp, vmPageHeaders } from "@get-ouroboros/metalearn-vm/server";
 import {
+	AgyToolBridge,
 	APP_NAME,
 	createSessionManager,
 	createTerminalRunner,
@@ -139,6 +140,12 @@ export interface MetalearnOptions {
 	vm?: boolean;
 	/** Dev only: enables the page's /demo command (example VM exercises). Default: false. */
 	demos?: boolean;
+	/** Offers Google Antigravity (`agy:<id>`) models for the tutor, next to Claude's. Default: false. agy runs on this
+	 *  machine with its own sign-in (the `agy` CLI, 1.5.5 or newer), read-only in its sandbox, so an agy tutor runs no code
+	 *  and sets no host terminal exercises, but it can read files outside the workspace. It reaches the tutor's tools at
+	 *  /ext/learn/mcp/ on 127.0.0.1, which needs no token or `authenticate` (an unguessable secret per chat is in the URL).
+	 *  macOS only for now: on Linux the sandbox has its own loopback. */
+	agy?: boolean;
 	/** The built web UI. Default: @get-ouroboros/metalearn-web's dist. */
 	webDir?: string;
 	/** Where non-fatal problems go (a session that could not be saved, a failed background turn). Default: console.warn. */
@@ -287,9 +294,10 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 		const userDir = options.userDir ?? ((p: string) => join(home, "users", encodeOwner(p)));
 		const settingsOf = perUser((p) => new SettingsStore(join(userDir(p), "settings.json")));
 		const feedbackOf = perUser((p) => new FeedbackStore(join(userDir(p), "feedback.jsonl")));
-		// No `agy` here: with `authenticate`, upstream refuses extension requests without a session cookie, so agy's
-		// MCP calls to the tools would get 401. agy models are offered by the metalearn command only.
+		// agy reaches the tutor's tools over HTTP MCP on this server; the base is set once it is listening.
+		const agy = options.agy ? new AgyToolBridge() : undefined;
 		const deps: SessionDeps = {
+			...(agy && { agy }),
 			store,
 			tutor: { spec: `claude:${spec}`, effort: options.effort ?? DEFAULTS.tutor.effort },
 			yolo: options.yolo ?? false,
@@ -339,7 +347,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			else manager.create(undefined, principal);
 		};
 		if (!authenticate) openFirst();
-		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, demos: options.demos ?? false, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), newChat: (id, principal) => newWorkspaceChat(deps, manager, id, principal), ...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }), multiUser: !!authenticate, canAuthor: options.canAuthor, onError: (e) => warn(e.message) });
+		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, demos: options.demos ?? false, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), newChat: (id, principal) => newWorkspaceChat(deps, manager, id, principal), ...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }), multiUser: !!authenticate, canAuthor: options.canAuthor, ...(agy && { agyTools: agy }), onError: (e) => warn(e.message) });
 		const s = (server = startServer({
 			sessions: manager,
 			port: options.port ?? 0,
@@ -367,6 +375,8 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			...(hosted && { hosted: true }),
 			...(options.links && { links: options.links }),
 		}));
+		// agy runs on this machine: it reaches the tools on the server's 127.0.0.1 origin, without a token (public routes).
+		agy?.setBase(`http://127.0.0.1:${s.port}`);
 		unpublish = page.publishTo((msg, principal) => s.publish(msg, principal));
 		return {
 			url: s.url,

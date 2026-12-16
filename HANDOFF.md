@@ -6,6 +6,10 @@ metalearn is built on `@get-ouroboros/ouroboros-core`, `@get-ouroboros/ouroboros
 
 Nothing.
 
+## Resolved in 7.12.1
+
+- Extension routes that check their own credential: `ExtensionHandlers.publicRoutes`. The agy tutor calls metalearn's tools as HTTP MCP servers at `/ext/learn/mcp/<secret>/<server>` (`AgyToolBridge`, `packages/core/src/agy-tools.ts`) and can send neither the token nor a session cookie. The "learn" extension (`learnPage`, `packages/server/src/page.ts`) marks those routes public, and the bridge checks the secret in the path. The tool URLs no longer carry `/t/<token>`, and `startMetalearn` (`packages/server/src/embed.ts`) offers agy models with its new `agy` option, also with `authenticate`. Before, agy worked only in the metalearn command.
+
 ## Resolved in 7.6.0
 
 - Naming the host app in the sidebar's version label: upstream now shows `appName` with the version from `startServer`'s `version` option. The CLI (`src/index.ts`) passes metalearn's package version, and `startMetalearn` (`packages/server/src/embed.ts`) passes its new `version` option, by default the `@get-ouroboros/metalearn-server` package version, so the label reads "metalearn v0.1.0" instead of "Ouroboros v7.5.0".

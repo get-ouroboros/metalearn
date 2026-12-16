@@ -592,3 +592,15 @@ test("newChat without a cap opens as many as asked", async () => {
 	expect(m.sessions.all("bob")).toHaveLength(3);
 	expect(() => m.newChat(course.id, "alice")).toThrow("There is no workspace");
 });
+
+const postMcp = (port: number) => fetch(`http://127.0.0.1:${port}/ext/learn/mcp/not-a-secret/learn`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
+
+test("agy: the tool routes skip authenticate (the bridge checks its own secret); without agy they don't", async () => {
+	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
+	dirs.push(base);
+	for (const agy of [true, false]) {
+		const m = await startMetalearn({ home: join(base, `home-${agy}`), onWarning: () => {}, createTutor: (o) => new FakeTutor(o), authenticate: () => undefined, agy });
+		running.push(m);
+		expect((await postMcp(m.port)).status).toBe(agy ? 404 : 401);
+	}
+});

@@ -43,6 +43,7 @@ await ml.stop();
 | `yolo` | Skip permission prompts. Throws with `permissionPrompts: false` |
 | `terminal` | Allow host terminal exercises (the learner's shell in the scratch folder); default on, but always off with `code: "off"` (the tutor prepares the scratch folder with its own tools) |
 | `vm` | Allow terminal exercises that run in a Linux VM in the learner's browser; default `true`, independent of `code`: with `code: "off"` the tutor runs no code but can still set them, as they run entirely in the browser (see [Running code](./running-code)) |
+| `agy` | Also offer Google Antigravity (`agy:<id>`) models for the tutor in the model picker; default `false`. agy runs on the host with its own sign-in (the `agy` CLI, 1.5.5 or later), read-only in its sandbox: an agy tutor runs no code and sets no host terminal exercises, but it can read files outside the workspace. It calls the tutor's tools at `/ext/learn/mcp/` on `127.0.0.1`, routes that skip the token and `authenticate` because each chat's URL carries its own secret. macOS only for now (see [Antigravity models](./cli#antigravity-models)) |
 | `webDir` | The built page to serve; default the prebuilt page in `@get-ouroboros/metalearn-web`'s `dist` |
 | `onWarning` | Called with warnings instead of printing them |
 | `env`, `tutor`, `createTutor`, `permissionPrompts`, `userSettings`, `contentSecurityPolicy`, `pageHeaders` | Host hooks; see [Host hooks](#host-hooks) |
