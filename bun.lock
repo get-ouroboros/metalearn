@@ -24,6 +24,12 @@
       "version": "0.1.0",
       "dependencies": {
         "@get-ouroboros/metalearn-protocol": "workspace:*",
+      },
+      "devDependencies": {
+        "@get-ouroboros/ouroboros-client": "^7.14.0",
+        "@get-ouroboros/ouroboros-protocol": "^7.14.0",
+      },
+      "peerDependencies": {
         "@get-ouroboros/ouroboros-client": "^7.14.0",
         "@get-ouroboros/ouroboros-protocol": "^7.14.0",
       },
@@ -34,11 +40,18 @@
       "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "^0.3.346",
         "@get-ouroboros/metalearn-protocol": "workspace:*",
+        "@modelcontextprotocol/sdk": "^1.32.0",
+        "zod": "^4.6.7",
+      },
+      "devDependencies": {
         "@get-ouroboros/ouroboros-acp": "^7.14.0",
         "@get-ouroboros/ouroboros-core": "^7.14.0",
         "@get-ouroboros/ouroboros-protocol": "^7.14.0",
-        "@modelcontextprotocol/sdk": "^1.32.0",
-        "zod": "^4.6.7",
+      },
+      "peerDependencies": {
+        "@get-ouroboros/ouroboros-acp": "^7.14.0",
+        "@get-ouroboros/ouroboros-core": "^7.14.0",
+        "@get-ouroboros/ouroboros-protocol": "^7.14.0",
       },
     },
     "packages/protocol": {
@@ -53,6 +66,13 @@
         "@get-ouroboros/metalearn-protocol": "workspace:*",
         "@get-ouroboros/metalearn-vm": "workspace:*",
         "@get-ouroboros/metalearn-web": "workspace:*",
+      },
+      "devDependencies": {
+        "@get-ouroboros/ouroboros-core": "^7.14.0",
+        "@get-ouroboros/ouroboros-protocol": "^7.14.0",
+        "@get-ouroboros/ouroboros-server": "^7.14.0",
+      },
+      "peerDependencies": {
         "@get-ouroboros/ouroboros-core": "^7.14.0",
         "@get-ouroboros/ouroboros-protocol": "^7.14.0",
         "@get-ouroboros/ouroboros-server": "^7.14.0",
@@ -63,13 +83,19 @@
       "version": "0.1.0",
       "dependencies": {
         "@get-ouroboros/metalearn-protocol": "workspace:*",
-        "@get-ouroboros/ouroboros-server": "^7.14.0",
-        "@get-ouroboros/ouroboros-terminal": "^7.14.0",
         "unkernel": "0.3.0-261211-8c60aa6",
       },
       "devDependencies": {
+        "@get-ouroboros/ouroboros-core": "^7.14.0",
+        "@get-ouroboros/ouroboros-server": "^7.14.0",
+        "@get-ouroboros/ouroboros-terminal": "^7.14.0",
         "@get-ouroboros/ouroboros-web": "^7.14.0",
         "vite": "^8.4.2",
+      },
+      "peerDependencies": {
+        "@get-ouroboros/ouroboros-core": "^7.14.0",
+        "@get-ouroboros/ouroboros-server": "^7.14.0",
+        "@get-ouroboros/ouroboros-terminal": "^7.14.0",
       },
     },
     "packages/web": {
@@ -79,14 +105,19 @@
         "@get-ouroboros/metalearn-client": "workspace:*",
         "@get-ouroboros/metalearn-protocol": "workspace:*",
         "@get-ouroboros/metalearn-vm": "workspace:*",
-        "@get-ouroboros/ouroboros-client": "^7.14.0",
-        "@get-ouroboros/ouroboros-protocol": "^7.14.0",
-        "@get-ouroboros/ouroboros-web": "^7.14.0",
         "@types/prismjs": "^1.26.6",
         "prismjs": "^1.30.0",
       },
       "devDependencies": {
+        "@get-ouroboros/ouroboros-client": "^7.14.0",
+        "@get-ouroboros/ouroboros-protocol": "^7.14.0",
+        "@get-ouroboros/ouroboros-web": "^7.14.0",
         "vite": "^8.4.2",
+      },
+      "peerDependencies": {
+        "@get-ouroboros/ouroboros-client": "^7.14.0",
+        "@get-ouroboros/ouroboros-protocol": "^7.14.0",
+        "@get-ouroboros/ouroboros-web": "^7.14.0",
       },
     },
   },

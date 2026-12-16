@@ -30,10 +30,17 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.346",
     "@get-ouroboros/metalearn-protocol": "workspace:*",
-    "@get-ouroboros/ouroboros-acp": "^7.14.0",
-    "@get-ouroboros/ouroboros-core": "^7.14.0",
-    "@get-ouroboros/ouroboros-protocol": "^7.14.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@get-ouroboros/ouroboros-acp": "^7.14.0",
+    "@get-ouroboros/ouroboros-core": "^7.14.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.14.0"
+  },
+  "devDependencies": {
+    "@get-ouroboros/ouroboros-acp": "^7.14.0",
+    "@get-ouroboros/ouroboros-core": "^7.14.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.14.0"
   }
 }
