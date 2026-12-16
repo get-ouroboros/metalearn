@@ -78,6 +78,8 @@ const KIND_NOUN = { exam: "exam", question: "question", exercise: "exercise" } a
 const DASH_ICON = { d: "M4.5 8h7" };
 const LOCK_ICON = { d: "M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" };
 const HELP_ICON = { d: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM6.2 6.3a1.9 1.9 0 1 1 2.7 1.7C8.3 8.3 8 8.7 8 9.3M8 11.5v.01" };
+const EXPAND_ICON = { d: "M6 2.5H2.5V6M10 2.5h3.5V6M6 13.5H2.5V10M10 13.5h3.5V10" };
+const COLLAPSE_ICON = { d: "M2.5 6H6V2.5M13.5 6H10V2.5M2.5 10H6v3.5M13.5 10H10v3.5" };
 const UP_ICON = { d: "M8 13V3M4 7l4-4 4 4" };
 const DOWN_ICON = { d: "M8 3v10M4 9l4 4 4-4" };
 
@@ -684,6 +686,8 @@ interface TermState {
 	freshAfter?: number;
 	/** Repaints the card's current terminal (replaced on each render). */
 	paint?: () => void;
+	/** The VM terminal fills the window (kept here so a re-rendered card stays expanded). */
+	vmExpanded?: boolean;
 }
 const terminals = new Map<string, TermState>();
 
@@ -995,12 +999,14 @@ function helpTip(label: string, text: string): HTMLElement {
 	return wrap;
 }
 
-/** The row above a terminal: the help tip on the left, the reset button on the right. */
-function termToolbar(label: string, description: string): { bar: HTMLElement; reset: HTMLButtonElement } {
+/** The row above a terminal: the help tip on the left, `extra` buttons and the reset button on the right. */
+function termToolbar(label: string, description: string, extra: HTMLElement[] = []): { bar: HTMLElement; reset: HTMLButtonElement } {
 	const bar = el("div", s.termBar);
 	const reset = el("button", s.reset, "Reset");
 	reset.type = "button";
-	bar.append(helpTip(label, description), reset);
+	const actions = el("div", s.termActions);
+	actions.append(...extra, reset);
+	bar.append(helpTip(label, description), actions);
 	return { bar, reset };
 }
 
@@ -1037,7 +1043,11 @@ function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () =>
 		multi
 			? `Each tab is a real terminal on one of ${names.length} Alpine Linux VMs (${names.join(", ")}) in your browser, on a private network where they reach each other by name. In each you are the user “user” (sudo works) in its home folder, and editors, pagers and full-screen programs such as vi, less and top work. Nothing in them touches your computer's files, and they can install packages with apk but reach nothing else on the internet. Each command you run is logged for your tutor, with the node it ran on. Click a terminal to type in it; Shift+Tab leaves it.`
 			: "This is a real terminal on an Alpine Linux VM in your browser: you are the user “user” (sudo works) in its home folder, and editors, pagers and full-screen programs such as vi, less and top work. Nothing in it touches your computer's files, and it can install packages with apk but reaches nothing else on the internet. Each command you run is logged for your tutor. Click the terminal to type in it; Shift+Tab leaves it.";
-	const { bar: toolbar, reset } = termToolbar("Linux VM terminal", description);
+	// View-only, so it stays usable while the card is locked.
+	const expand = el("button", `${s.helpBtn} ${s.expandBtn}`);
+	expand.type = "button";
+	expand.setAttribute("data-no-lock", "");
+	const { bar: toolbar, reset } = termToolbar("Linux VM terminal", description, [expand]);
 	root.append(toolbar);
 	const vmNote = root.appendChild(el("p", s.note));
 	vmNote.setAttribute("role", "status");
@@ -1121,7 +1131,50 @@ function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () =>
 		});
 	}
 
+	/** Shows or hides the expanded layout. Expanded, the card goes in the browser's top layer (a popover), so no ancestor's transform or
+	 *  overflow can clip it or turn `position: fixed` into something else; without popover support the fixed layout alone does it. */
+	const applyExpanded = (tries = 0) => {
+		const on = !!st.vmExpanded;
+		root.classList.toggle(s.termExpanded!, on);
+		expand.setAttribute("aria-pressed", String(on));
+		const name = on ? "Collapse terminal" : "Expand terminal";
+		expand.setAttribute("aria-label", name);
+		expand.title = name;
+		expand.replaceChildren(icon(on ? COLLAPSE_ICON : EXPAND_ICON));
+		if (typeof root.showPopover !== "function") return;
+		if (on) {
+			if (!root.isConnected) {
+				// The card is built before it is in the page; show it once it is.
+				if (tries < 20 && st.paint === paint) requestAnimationFrame(() => applyExpanded(tries + 1));
+				return;
+			}
+			if (!root.matches(":popover-open")) {
+				root.popover = "manual";
+				try {
+					root.showPopover();
+				} catch {
+					root.removeAttribute("popover");
+				}
+			}
+		} else if (root.hasAttribute("popover")) {
+			if (root.matches(":popover-open")) root.hidePopover();
+			root.removeAttribute("popover");
+		}
+	};
+	expand.addEventListener("click", (e) => {
+		const byKeyboard = e.detail === 0;
+		st.vmExpanded = !st.vmExpanded;
+		applyExpanded();
+		if (byKeyboard) expand.focus();
+		else if (v.state.kind === "ready") v.state.terms[Math.min(v.selected, Math.max(0, names.length - 1))]?.focus();
+		// The terminal's box has a new size once the layout has settled.
+		requestAnimationFrame(() => {
+			if (v.state.kind === "ready") v.state.terms[Math.min(v.selected, Math.max(0, names.length - 1))]?.fit();
+		});
+	});
+
 	const paint = () => {
+		applyExpanded();
 		// A reset replaces the session in the map; the live card follows it.
 		v = vmSessions.get(widgetKey(w)) ?? v;
 		paintVm(vmNote, v);
