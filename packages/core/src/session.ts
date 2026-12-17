@@ -295,7 +295,7 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 		parseSpec: parseModelSpec,
 		cwd,
 		roles: [role],
-		features: { loop: false, questions: false, suggestions: false, research: false, pullRequests: false },
+		features: { loop: false, questions: false, suggestions: false, notifications: false, research: false, pullRequests: false },
 		kinds: deps.agy ? ["claude", "agy"] : ["claude"],
 		yolo,
 		// A workspace's chat is titled with the workspace's name, with no model call. A lobby chat of an author is titled

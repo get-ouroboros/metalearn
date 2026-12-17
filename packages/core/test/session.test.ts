@@ -54,7 +54,7 @@ test("one agent, the Tutor; the loop is off; the title is the workspace's name; 
 	const ws = store.createWorkspace({ name: "Linear algebra" });
 	const { session } = sessions.add("s1", undefined, store.dirOf(ws.id));
 	expect(session.snapshot().agents).toEqual([{ id: TUTOR, label: "Tutor" }]);
-	expect(session.snapshot().features).toEqual({ loop: false, questions: false, suggestions: false, research: false, pullRequests: false });
+	expect(session.snapshot().features).toEqual({ loop: false, questions: false, suggestions: false, notifications: false, research: false, pullRequests: false });
 	expect(session.snapshot().roles[TUTOR]).toMatchObject({ spec: "claude:claude-opus-5-5", effort: "medium" });
 	await session.chat(TUTOR, "hello");
 	await Bun.sleep(20);

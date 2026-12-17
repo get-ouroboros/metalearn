@@ -37,9 +37,9 @@
     "@get-ouroboros/metalearn-core": "workspace:*",
     "@get-ouroboros/metalearn-server": "workspace:*",
     "@get-ouroboros/metalearn-vm": "workspace:*",
-    "@get-ouroboros/ouroboros-core": "^7.14.0",
-    "@get-ouroboros/ouroboros-protocol": "^7.14.0",
-    "@get-ouroboros/ouroboros-server": "^7.14.0"
+    "@get-ouroboros/ouroboros-core": "^7.16.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.16.0",
+    "@get-ouroboros/ouroboros-server": "^7.16.0"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
