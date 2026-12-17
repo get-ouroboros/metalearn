@@ -36,6 +36,44 @@ export function cpuShortfall(cpus: number, cpuLimit: { requested: number; reason
 	return `Kubernetes (k3s) needs the multi-CPU Linux VM, which this page can't run: ${why}. The VM got ${cpus} of ${VM_K3S_CPUS} CPUs.`;
 }
 
+/** The MiB of free space on / and of available memory the whole k3s install needs, checked before it starts. Measured in a
+ *  2048 MiB VM: / is an overlay on a tmpfs of half the RAM (about 996 MB, so its pages are RAM too), the 26 packages take
+ *  about 347 MB (/usr/bin/k3s alone is 208 MB; `apk info -s k3s` says 198 MiB), and the install succeeds with about 650 MB
+ *  left. An agent falling back to 1024 MiB has about 500 MiB on /, which is enough. */
+export const K3S_INSTALL_MIB = 400;
+/** The MiB a failed `apk add` must still leave for a retry to be worth it: what is left to install after the dependencies is
+ *  mostly /usr/bin/k3s (208 MB), so less than this is a capacity failure, more is likely an interrupted download. */
+export const K3S_RETRY_MIB = 250;
+
+/** Shell for the install's capacity check and `ml_apk_add PERCENT PACKAGE`: needs `fail` and `ml_step` from the script. The
+ *  check runs first, so a VM too small for k3s says so at once (and the tutor learns that a retry is pointless). apk streams
+ *  the download into the extraction, so an interrupted download shows up as "failed to extract ...: I/O error"; a capacity
+ *  problem shows up the same way. After a failure the helper measures again: too little room means capacity, otherwise it
+ *  retries once (the server's cache serves a fresh, full copy) and then fails with a message that says a retry may work. */
+export const K3S_APK_SH = `ml_room() {
+	NEED_MIB=$1
+	FREE_MIB=$(df -Pm / | awk 'NR==2 {print $4}') || FREE_MIB=
+	MEM_MIB=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo) || MEM_MIB=
+	[ -n "$FREE_MIB" ] || FREE_MIB=999999
+	[ -n "$MEM_MIB" ] || MEM_MIB=999999
+	[ "$FREE_MIB" -ge "$NEED_MIB" ] && [ "$MEM_MIB" -ge "$NEED_MIB" ]
+}
+ml_capacity_fail() {
+	fail "not enough room (capacity): $1the VM has $FREE_MIB MiB free on / and $MEM_MIB MiB of memory available; installing k3s needs about $NEED_MIB MiB more. Retrying k3s will not help."
+}
+ml_apk_add() {
+	pct=$1
+	shift
+	if apk add --no-progress "$@"; then return 0; fi
+	ml_room ${K3S_RETRY_MIB} || ml_capacity_fail "installing $* failed: "
+	echo "k3s: installing $* failed (likely an interrupted download); retrying once…" >&2
+	ml_step "$pct" "Retrying the Kubernetes download…"
+	if apk add --no-progress "$@"; then return 0; fi
+	ml_room ${K3S_RETRY_MIB} || ml_capacity_fail "installing $* failed: "
+	fail "installing $* failed twice, with $FREE_MIB MiB free (not a capacity problem; likely the package download was interrupted). Retrying the exercise once may work; if it fails again, use a non-k3s exercise."
+}
+`;
+
 /** What k3s writes to the learner's and root's kubeconfig: the file k3s makes itself. */
 const K3S_KUBECONFIG = "/etc/rancher/k3s/k3s.yaml";
 
@@ -105,11 +143,13 @@ if [ -s /run/ml-k3s.pid ] && kill -0 "$(cat /run/ml-k3s.pid)" 2>/dev/null && ${r
 	exit 0
 fi
 
-# 2. iptables first, as its own step: with it, k3s's iptables is the nf_tables one this kernel can use.
+# 2. Room for the install (K3S_INSTALL_MIB), then iptables first, as its own step: with it, k3s's iptables is the nf_tables one this kernel can use.
+${K3S_APK_SH}# Skipped when k3s is already installed (a second run whose k3s is not up): apk then has nothing to add.
+[ -x /usr/bin/k3s ] || ml_room ${K3S_INSTALL_MIB} || ml_capacity_fail ""
 ml_step 8 "Installing iptables…"
-apk add --no-progress iptables
+ml_apk_add 8 iptables
 ml_step 15 "Downloading Kubernetes (k3s)…"
-apk add --no-progress k3s
+ml_apk_add 15 k3s
 for tool in kubectl crictl ctr; do command -v $tool >/dev/null 2>&1 || ln -s /usr/bin/k3s /usr/bin/$tool; done
 # Alpine's k3s has no crictl, ctr and kubectl subcommands (\`k3s ctr\` says "No help topic"), but its links of those names work: this
 # wrapper, ahead of /usr/bin in PATH (sudo's too), sends \`k3s crictl\`, \`k3s ctr\` and \`k3s kubectl\` to them.

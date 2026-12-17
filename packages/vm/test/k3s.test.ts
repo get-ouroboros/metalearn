@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { CRICTL_ENDPOINT, cpuShortfall, K3S_AGENT_KERNEL_OPTIONS, K3S_KERNEL_OPTIONS, K3S_PROVISION, k3sAgentKubeconfig, k3sCommand, k3sProvision, k3sWaitNodes, K3S_WRAPPER, REGISTRY_HOST } from "../src/web/k3s.ts";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { CRICTL_ENDPOINT, cpuShortfall, K3S_AGENT_KERNEL_OPTIONS, K3S_KERNEL_OPTIONS, K3S_APK_SH, K3S_INSTALL_MIB, K3S_RETRY_MIB, K3S_PROVISION, k3sAgentKubeconfig, k3sCommand, k3sProvision, k3sWaitNodes, K3S_WRAPPER, REGISTRY_HOST } from "../src/web/k3s.ts";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VM_K3S_AGENT_MEMORY_MIB, VM_K3S_CPUS, VM_K3S_MEMORY_MIB } from "@get-ouroboros/metalearn-protocol";
@@ -19,7 +19,7 @@ test("crictl, ctr and kubectl are linked, crictl is pointed at k3s's containerd,
 	expect(K3S_PROVISION).toContain(`cat > /etc/crictl.yaml <<'__ML_CRICTL__'\nruntime-endpoint: ${CRICTL_ENDPOINT}\nimage-endpoint: ${CRICTL_ENDPOINT}\n__ML_CRICTL__\n`);
 	expect(K3S_PROVISION).toContain(`cat > /usr/local/bin/k3s <<'__ML_K3S__'\n${K3S_WRAPPER}__ML_K3S__\nchmod 755 /usr/local/bin/k3s\n`);
 	// installed after the k3s package, before k3s starts
-	expect(K3S_PROVISION.indexOf("/usr/local/bin/k3s")).toBeGreaterThan(K3S_PROVISION.indexOf("apk add --no-progress k3s\n"));
+	expect(K3S_PROVISION.indexOf("/usr/local/bin/k3s")).toBeGreaterThan(K3S_PROVISION.indexOf("ml_apk_add 15 k3s\n"));
 	expect(K3S_PROVISION.indexOf("/usr/local/bin/k3s")).toBeLessThan(K3S_PROVISION.indexOf("setsid k3s"));
 });
 
@@ -53,8 +53,8 @@ test("the template leaves no `$` and brace for the string to swallow", () => {
 });
 
 test("iptables is installed first, as its own step, then k3s", () => {
-	const iptables = K3S_PROVISION.indexOf("apk add --no-progress iptables\n");
-	const k3s = K3S_PROVISION.indexOf("apk add --no-progress k3s\n");
+	const iptables = K3S_PROVISION.indexOf("ml_apk_add 8 iptables\n");
+	const k3s = K3S_PROVISION.indexOf("ml_apk_add 15 k3s\n");
 	expect(iptables).toBeGreaterThan(0);
 	expect(k3s).toBeGreaterThan(iptables);
 });
@@ -135,7 +135,7 @@ test("an agent joins the server's lab address with the token, and reports once i
 	expect(script).not.toContain("get serviceaccount");
 	expect(script).not.toContain("${");
 	// It installs and checks the same things before it starts k3s.
-	expect(script.indexOf("apk add --no-progress iptables\n")).toBeLessThan(script.indexOf("apk add --no-progress k3s\n"));
+	expect(script.indexOf("ml_apk_add 8 iptables\n")).toBeLessThan(script.indexOf("ml_apk_add 15 k3s\n"));
 	expect(script.indexOf("nproc")).toBeLessThan(script.indexOf("apk add"));
 	shValid(script);
 });
@@ -158,4 +158,80 @@ test("the cluster is done when all nodes are Ready", () => {
 test("an agent boots the SMP kernel with the agent's memory", () => {
 	expect(K3S_AGENT_KERNEL_OPTIONS.cpus).toBe(VM_K3S_CPUS);
 	expect(K3S_AGENT_KERNEL_OPTIONS.memoryMiB).toBe(VM_K3S_AGENT_MEMORY_MIB);
+});
+
+// The capacity check and the apk helper, run with stub `apk` and `df` on the PATH and a fake meminfo.
+function runApkSh(o: { freeMiB: number; memMiB: number; apkResults: number[]; call: string }) {
+	const dir = mkdtempSync(join(tmpdir(), "k3s-apk-"));
+	try {
+		const bin = (name: string, body: string) => { writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 }); };
+		bin("df", `printf 'Filesystem 1M-blocks Used Available Capacity Mounted on\\ntmpfs 996 100 ${o.freeMiB} 10%% /\\n'`);
+		// each apk call consumes the first line of the results file: its exit code
+		writeFileSync(join(dir, "results"), o.apkResults.join("\n") + "\n");
+		bin("apk", `echo "apk $*" >> "${dir}/calls"; c=$(head -n 1 "${dir}/results"); sed -i.bak 1d "${dir}/results"; exit "$c"`);
+		writeFileSync(join(dir, "meminfo"), `MemTotal: 2000000 kB\nMemAvailable: ${o.memMiB * 1024} kB\n`);
+		const script = `fail() { echo "k3s: $*" >&2; exit 1; }\nml_step() { echo "step $1 $2"; }\n${K3S_APK_SH.replace("/proc/meminfo", join(dir, "meminfo"))}${o.call}\necho done\n`;
+		const r = Bun.spawnSync(["sh", "-ec", script], { env: { PATH: `${dir}:${process.env.PATH}` } });
+		let calls = "";
+		if (existsSync(join(dir, "calls"))) calls = readFileSync(join(dir, "calls"), "utf8");
+		return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString(), calls };
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+test("the k3s apk helper is valid POSIX sh and keeps `$` and a brace apart", () => {
+	expect(K3S_APK_SH).not.toContain("${");
+	shValid(`fail() { :; }\n${K3S_APK_SH}`);
+});
+
+test("a failed apk add is retried once, and the script goes on when the retry works", () => {
+	const r = runApkSh({ freeMiB: 650, memMiB: 1900, apkResults: [1, 0], call: "ml_apk_add 15 k3s" });
+	expect(r.code).toBe(0);
+	expect(r.calls).toBe("apk add --no-progress k3s\napk add --no-progress k3s\n");
+	expect(r.err).toContain("installing k3s failed (likely an interrupted download); retrying once");
+	expect(r.out).toContain("step 15 Retrying the Kubernetes download");
+	expect(r.out).toContain("done");
+});
+
+test("two failed apk adds with room to spare say it is not a capacity problem", () => {
+	const r = runApkSh({ freeMiB: 650, memMiB: 1900, apkResults: [1, 1], call: "ml_apk_add 15 k3s" });
+	expect(r.code).toBe(1);
+	expect(r.calls).toBe("apk add --no-progress k3s\napk add --no-progress k3s\n");
+	expect(r.err).toContain("k3s: installing k3s failed twice, with 650 MiB free (not a capacity problem");
+	expect(r.err).toContain("Retrying the exercise once may work");
+});
+
+test("too little room fails with the capacity message before apk runs", () => {
+	for (const [freeMiB, memMiB] of [[K3S_INSTALL_MIB - 1, 1900], [650, K3S_INSTALL_MIB - 1]]) {
+		const r = runApkSh({ freeMiB, memMiB, apkResults: [0], call: `ml_room ${K3S_INSTALL_MIB} || ml_capacity_fail ""\nml_apk_add 15 k3s` });
+		expect(r.code).toBe(1);
+		expect(r.calls).toBe("");
+		expect(r.err).toStartWith("k3s: not enough room (capacity): the VM has ");
+		expect(r.err).toContain(`${freeMiB} MiB free on / and ${memMiB} MiB of memory available`);
+		expect(r.err).toContain("Retrying k3s will not help.");
+	}
+});
+
+test("a failed apk add with less than the full install's room, but enough for what is left, is still retried", () => {
+	// a 1024 MiB agent: about 500 MiB on /, about 355 left once k3s's dependencies are in
+	const r = runApkSh({ freeMiB: 355, memMiB: 700, apkResults: [1, 0], call: "ml_apk_add 15 k3s" });
+	expect(355).toBeLessThan(K3S_INSTALL_MIB);
+	expect(355).toBeGreaterThanOrEqual(K3S_RETRY_MIB);
+	expect(r.code).toBe(0);
+	expect(r.calls).toBe("apk add --no-progress k3s\napk add --no-progress k3s\n");
+	expect(r.out).toContain("done");
+});
+
+test("an apk failure that left the VM short of room is reported as capacity", () => {
+	const r = runApkSh({ freeMiB: 100, memMiB: 1900, apkResults: [1], call: "ml_apk_add 15 k3s" });
+	expect(r.code).toBe(1);
+	expect(r.calls).toBe("apk add --no-progress k3s\n");
+	expect(r.err).toContain("not enough room (capacity): installing k3s failed: the VM has 100 MiB free");
+});
+
+test("the script checks the room before it installs anything", () => {
+	const check = `[ -x /usr/bin/k3s ] || ml_room ${K3S_INSTALL_MIB} || ml_capacity_fail ""`;
+	expect(K3S_PROVISION.indexOf(check)).toBeGreaterThan(K3S_PROVISION.indexOf("is already running"));
+	expect(K3S_PROVISION.indexOf(check)).toBeLessThan(K3S_PROVISION.indexOf("ml_apk_add 8 iptables"));
 });

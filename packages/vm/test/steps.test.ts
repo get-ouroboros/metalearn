@@ -66,6 +66,7 @@ test("the long scripts report their steps, in order and rising", () => {
 	const k3s = texts(k3sProvision());
 	expect(k3s.map((s) => s.text)).toEqual([
 		"Checking that this VM can run Kubernetes…",
+		"Retrying the Kubernetes download…",
 		"Installing iptables…",
 		"Downloading Kubernetes (k3s)…",
 		"Setting up the image registry mirror…",
