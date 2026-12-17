@@ -171,6 +171,19 @@ test("the factory: the tutor gets the store and cwd, a side chat is side; only C
 	expect(backendFactory({ ...deps, createTutor: undefined }, "s1", dir, deps.stores.get("s1")!)("claude", { role: TUTOR, model: "m", effort: "low", ...ask })).toBeInstanceOf(ClaudeBackend);
 });
 
+test("a workspace session started by a hidden harness message is titled with the workspace's name; the lobby is not", async () => {
+	const { store, sessions } = setup();
+	const ws = store.createWorkspace({ name: "Linear algebra" });
+	const { session } = sessions.add("s1", undefined, store.dirOf(ws.id));
+	expect(session.title).toBeUndefined();
+	await session.after(TUTOR, "Start the placement.", undefined, undefined, { hidden: true });
+	expect(session.title).toBe("Linear algebra");
+
+	const lobby = sessions.add("lobby");
+	await lobby.session.after(TUTOR, "Start the placement.", undefined, undefined, { hidden: true });
+	expect(lobby.session.title).toBeUndefined();
+});
+
 test("a workspace session that starts its conversation becomes the workspace's last session", async () => {
 	const { deps, store, sessions } = setup();
 	const ws = store.createWorkspace({ name: "A" });

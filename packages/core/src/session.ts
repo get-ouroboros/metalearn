@@ -321,6 +321,13 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 	});
 	const savedHistory = () => session.transcript();
 	session.subscribe((e) => {
+		// A hidden harness message (placement start, a widget submission, a failed VM setup) never titles the session
+		// upstream, so a workspace chat started by one would stay untitled, and its notifications would name no course.
+		// Its title is the workspace's name anyway: set it when the first turn starts, before it can notify.
+		if (e.type === "turn-start" && !session.title) {
+			const workspace = deps.store.workspaceByDir(cwd);
+			if (workspace) session.rename(workspace.name);
+		}
 		if (e.type === "state")
 			save(deps, () => {
 				store.setYolo(e.state.yolo);
