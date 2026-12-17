@@ -235,7 +235,7 @@ test("the tutor prompt covers the VM only when it is on", () => {
 	for (const w of ["vm_features", '["git"]', "Do not `apk add` them", "Learner <learner@example.com>", "git rebase -i", "core.editor true", "git commit -m", "git merge --no-edit", "never `-i`", "/srv/git/origin.git", "su user -c", "chown -R user:user", "ml-git repo /home/user/proj 6", "ml-git as Alex alex@example.com -- git push", "merging feature into main"]) expect(on).toContain(w);
 	expect(on).toContain(VM_GIT_HELPER_USAGE);
 	expect(on).toContain("```\n" + VM_GIT_HELPER_USAGE + "\n```");
-	for (const w of ['vm_features: ["k3s"]', "ErrImagePull", "NOT enforced", "hostPort", "LoadBalancer", "Ingress", "StorageClass", "kubectl rollout status", "kubectl wait --for=condition=Available", "jsonpath", "multi-CPU", "a few minutes", "busybox:1.37", "`crictl`", "`ctr`", "`k3s ctr`", "`k8s.io`", "with `sudo`", ...VM_REGISTRY_IMAGES]) expect(on).toContain(w);
+	for (const w of ['vm_features: ["k3s"]', "ErrImagePull", "NOT enforced", "hostPort", "LoadBalancer", "Ingress", "StorageClass", "kubectl rollout status", "kubectl wait --for=condition=Available", "jsonpath", "multi-CPU", "not enough room (capacity)", "failed twice", "a few minutes", "busybox:1.37", "`crictl`", "`ctr`", "`k3s ctr`", "`k8s.io`", "with `sudo`", ...VM_REGISTRY_IMAGES]) expect(on).toContain(w);
 	for (const w of ["vm_nodes", "ML_NODE", "ML_NODES", "10.88.0.0/24", "10.88.0.11", "== node control (exit 0) ==", 'case "$ML_NODE" in', "[control] $ ssh worker hostname", "cordon/drain", "several minutes", "browser memory"]) expect(on).toContain(w);
 	expect(on).not.toContain("the only feature");
 });
