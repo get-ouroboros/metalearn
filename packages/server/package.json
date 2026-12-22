@@ -34,13 +34,13 @@
     "@get-ouroboros/metalearn-web": "workspace:*"
   },
   "peerDependencies": {
-    "@get-ouroboros/ouroboros-core": "^7.16.0",
-    "@get-ouroboros/ouroboros-protocol": "^7.16.0",
-    "@get-ouroboros/ouroboros-server": "^7.16.0"
+    "@get-ouroboros/ouroboros-core": "^7.19.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.19.0",
+    "@get-ouroboros/ouroboros-server": "^7.19.0"
   },
   "devDependencies": {
-    "@get-ouroboros/ouroboros-core": "^7.16.0",
-    "@get-ouroboros/ouroboros-protocol": "^7.16.0",
-    "@get-ouroboros/ouroboros-server": "^7.16.0"
+    "@get-ouroboros/ouroboros-core": "^7.19.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.19.0",
+    "@get-ouroboros/ouroboros-server": "^7.19.0"
   }
 }

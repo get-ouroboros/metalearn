@@ -34,13 +34,13 @@
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "@get-ouroboros/ouroboros-acp": "^7.16.0",
-    "@get-ouroboros/ouroboros-core": "^7.16.0",
-    "@get-ouroboros/ouroboros-protocol": "^7.16.0"
+    "@get-ouroboros/ouroboros-acp": "^7.19.0",
+    "@get-ouroboros/ouroboros-core": "^7.19.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.19.0"
   },
   "devDependencies": {
-    "@get-ouroboros/ouroboros-acp": "^7.16.0",
-    "@get-ouroboros/ouroboros-core": "^7.16.0",
-    "@get-ouroboros/ouroboros-protocol": "^7.16.0"
+    "@get-ouroboros/ouroboros-acp": "^7.19.0",
+    "@get-ouroboros/ouroboros-core": "^7.19.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.19.0"
   }
 }

@@ -29,11 +29,11 @@
     "@get-ouroboros/metalearn-protocol": "workspace:*"
   },
   "peerDependencies": {
-    "@get-ouroboros/ouroboros-client": "^7.16.0",
-    "@get-ouroboros/ouroboros-protocol": "^7.16.0"
+    "@get-ouroboros/ouroboros-client": "^7.19.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.19.0"
   },
   "devDependencies": {
-    "@get-ouroboros/ouroboros-client": "^7.16.0",
-    "@get-ouroboros/ouroboros-protocol": "^7.16.0"
+    "@get-ouroboros/ouroboros-client": "^7.19.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.19.0"
   }
 }
