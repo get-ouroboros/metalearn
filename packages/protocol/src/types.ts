@@ -720,6 +720,15 @@ export interface LearnStoreApi {
 	/** The ouroboros session last used for the workspace, to resume. */
 	lastSession(id: string): string | undefined;
 	setLastSession(id: string, sessionId: string): void;
+	/** One owner's open lobby chats, oldest first; `viewed`: the chat their page showed last. Without an owner, only the
+	 *  chats of no owner (not everyone's). None of the lobby chat methods calls subscribe's listeners. */
+	lobbyChats(owner?: string): { sessionId: string; viewed: boolean }[];
+	/** Records an open lobby chat. A chat already recorded is left as it is, since reopening it adds it again. */
+	addLobbyChat(sessionId: string, owner?: string): void;
+	removeLobbyChat(sessionId: string): void;
+	/** `owner`'s page shows session `sessionId`: their lobby chat of that id is the viewed one and no other of theirs is
+	 *  (a session that is not a lobby chat leaves none viewed). */
+	setViewedSession(sessionId: string, owner?: string): void;
 	/** The exercise settings the tutor's recorded system prompt (or its latest settings note) in that Claude conversation
 	 *  reflects; undefined when none was recorded (a chat from before this, a fork). */
 	promptSettings(claudeSessionId: string): ExerciseSettings | undefined;

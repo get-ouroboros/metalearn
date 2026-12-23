@@ -442,6 +442,15 @@ CREATE TABLE tutor_prompts (
 	updated_at TEXT NOT NULL
 );
 `,
+	// the lobby (planner) chats that are open, to reopen them at the next launch
+	`
+CREATE TABLE lobby_chats (
+	session_id TEXT PRIMARY KEY,
+	owner TEXT,
+	viewed INTEGER NOT NULL DEFAULT 0,
+	opened_at TEXT NOT NULL
+);
+`,
 ];
 
 /** Owner ids that are safe folder names stay as they are; any other is "~" + lowercase hex of its UTF-8, which cannot
@@ -636,6 +645,25 @@ export class LearnStore implements LearnStoreApi {
 			createdAt: r.created_at,
 			updatedAt: r.updated_at,
 		};
+	}
+
+	// --- open lobby chats ---
+
+	lobbyChats(owner?: string): { sessionId: string; viewed: boolean }[] {
+		const rows = this.db.query("SELECT session_id, viewed FROM lobby_chats WHERE owner IS ? ORDER BY opened_at").all(owner ?? null) as { session_id: string; viewed: number }[];
+		return rows.map((r) => ({ sessionId: r.session_id, viewed: !!r.viewed }));
+	}
+
+	addLobbyChat(sessionId: string, owner?: string): void {
+		this.db.query("INSERT INTO lobby_chats (session_id, owner, opened_at) VALUES (?, ?, ?) ON CONFLICT(session_id) DO NOTHING").run(sessionId, owner ?? null, this.now());
+	}
+
+	removeLobbyChat(sessionId: string): void {
+		this.db.query("DELETE FROM lobby_chats WHERE session_id = ?").run(sessionId);
+	}
+
+	setViewedSession(sessionId: string, owner?: string): void {
+		this.db.query("UPDATE lobby_chats SET viewed = (session_id = ?) WHERE owner IS ?").run(sessionId, owner ?? null);
 	}
 
 	// --- workspaces ---

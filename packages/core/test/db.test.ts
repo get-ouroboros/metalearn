@@ -699,7 +699,7 @@ test("a database from before terminal exercises and plans migrates", () => {
 	const id = store.createWorkspace({ name: "Old" }).id;
 	store.close();
 	const raw = new Database(join(home, "metalearn.db"));
-	raw.exec("DROP TABLE tutor_prompts; DROP TABLE plans; DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; PRAGMA user_version = 1");
+	raw.exec("DROP TABLE lobby_chats; DROP TABLE tutor_prompts; DROP TABLE plans; DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; PRAGMA user_version = 1");
 	raw.close();
 	const again = new LearnStore(home);
 	stores.push(again);
@@ -1095,7 +1095,7 @@ test("migration: a database created before owners gets the owner columns", () =>
 	first.close();
 	const raw = new Database(join(home, "metalearn.db"));
 	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
-	raw.exec(`DROP TABLE tutor_prompts; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE plans DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 4}`);
+	raw.exec(`DROP TABLE lobby_chats; DROP TABLE tutor_prompts; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE plans DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 5}`);
 	raw.close();
 	const store = new LearnStore(home);
 	stores.push(store);
@@ -1168,7 +1168,7 @@ test("migration: a database from before vm exercises gets the setup, verify and 
 	first.close();
 	const raw = new Database(join(home, "metalearn.db"));
 	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
-	raw.exec(`DROP TABLE tutor_prompts; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 3}`);
+	raw.exec(`DROP TABLE lobby_chats; DROP TABLE tutor_prompts; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 4}`);
 	raw.close();
 	const store = new LearnStore(home);
 	stores.push(store);
@@ -1210,7 +1210,7 @@ test("promptSettings: round trip, upsert, and a database from before them migrat
 	first.close();
 	const raw = new Database(join(home, "metalearn.db"));
 	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
-	raw.exec(`DROP TABLE tutor_prompts; PRAGMA user_version = ${v - 1}`);
+	raw.exec(`DROP TABLE lobby_chats; DROP TABLE tutor_prompts; PRAGMA user_version = ${v - 2}`);
 	raw.close();
 	const store = new LearnStore(home);
 	stores.push(store);
@@ -1276,4 +1276,32 @@ test("maxReferenceBytes replaces the store's file size cap", () => {
 		store.close();
 		rmSync(home, { recursive: true, force: true });
 	}
+});
+
+test("lobby chats: per owner, oldest first; adding again keeps the row; one viewed chat per owner", () => {
+	const { home, store } = makeStore();
+	store.addLobbyChat("a");
+	store.addLobbyChat("b");
+	store.addLobbyChat("x", "alice");
+	store.setViewedSession("a");
+	store.setViewedSession("x", "alice");
+	store.addLobbyChat("a"); // reopened: stays first and viewed
+	expect(store.lobbyChats()).toEqual([{ sessionId: "a", viewed: true }, { sessionId: "b", viewed: false }]);
+	expect(store.lobbyChats("alice")).toEqual([{ sessionId: "x", viewed: true }]);
+	expect(store.lobbyChats("bob")).toEqual([]);
+	// another owner's chat can't be viewed, and leaves their rows alone
+	store.setViewedSession("x");
+	expect(store.lobbyChats().some((c) => c.viewed)).toBe(false);
+	expect(store.lobbyChats("alice")[0]!.viewed).toBe(true);
+	store.setViewedSession("b");
+	store.setViewedSession("a");
+	expect(store.lobbyChats().map((c) => c.viewed)).toEqual([true, false]);
+	// a course chat: none viewed
+	store.setViewedSession("course-chat");
+	expect(store.lobbyChats().some((c) => c.viewed)).toBe(false);
+	store.removeLobbyChat("a");
+	store.close();
+	const again = new LearnStore(home);
+	stores.push(again);
+	expect(again.lobbyChats()).toEqual([{ sessionId: "b", viewed: false }]);
 });
