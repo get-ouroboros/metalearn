@@ -2,7 +2,7 @@
 // a session's cwd to a workspace, answer encoding and drafts, scoring, the mapping from tool calls to widgets, the
 // closed-book hiding, and the formatting of the skill map and the reference list.
 
-import { choiceLetter, decodeMatch, decodeMulti, decodeOrder, decodeParts, encodeMatch, encodeMulti, encodeOrder, encodeParts, partLabel, type Answers, DONT_KNOW, type Attempt, type Grade, LEVEL_LABELS, MAX_COMMAND_CHARS, DEFAULT_REFERENCE_BYTES, MAX_REFERENCES, type Level, type Misconception, type Phase, type QuestionSpec, type Subskill, type TargetLevel, TERMINAL_TIMEOUT_MS, type TerminalEntry, type Verdict, WIDGET_MARKER_RE, type Widget, type WorkspaceSnapshot, type WorkspaceSummary, isPlacementExam, isTerminalExercise } from "@get-ouroboros/metalearn-protocol";
+import { choiceLetter, decodeMatch, decodeMulti, decodeOrder, decodeParts, encodeMatch, encodeMulti, encodeOrder, encodeParts, partLabel, type Answers, DONT_KNOW, type Attempt, type Grade, LEVEL_LABELS, MAX_COMMAND_CHARS, DEFAULT_REFERENCE_BYTES, MAX_REFERENCES, type Level, type Misconception, type Phase, type QuestionSpec, type Subskill, TERMINAL_TIMEOUT_MS, type TerminalEntry, type Verdict, WIDGET_MARKER_RE, type Widget, type WorkspaceSnapshot, type WorkspaceSummary, isPlacementExam, isTerminalExercise } from "@get-ouroboros/metalearn-protocol";
 
 // --- workspaces and the session's cwd ---
 
@@ -226,8 +226,8 @@ export function footWidget(widgets: readonly Widget[], sessionId: string | undef
 	return last && !last.toolUseId && !shown.has(last.id) ? last : undefined;
 }
 
-/** "Independent (4/5)". */
-export const targetLabel = (target: TargetLevel) => (target === 5 ? "Full mastery (5/5)" : "Independent (4/5)");
+/** "Independent (4/5)"; a course made or changed by the host may have a target below 4, named by its level. */
+export const targetLabel = (target: Level) => `${target === 5 ? "Full mastery" : target === 4 ? "Independent" : levelLabel(target)} (${target}/5)`;
 
 /** The widgets still to answer. */
 export const openWidgets = (widgets: readonly Widget[]) => widgets.filter((w) => w.status === "open");

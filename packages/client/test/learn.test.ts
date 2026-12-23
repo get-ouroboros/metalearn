@@ -482,7 +482,9 @@ test("isSubmitChord takes Cmd+Enter or Ctrl+Enter only", () => {
 	expect(isSubmitChord(key({ metaKey: true, key: "a" }))).toBe(false);
 });
 
-test("targetLabel names the two target levels", () => {
+test("targetLabel names the target level, also one below 4", () => {
+	expect(targetLabel(3)).toEndWith("(3/5)");
+	expect(targetLabel(3)).not.toContain("Independent");
 	expect(targetLabel(4)).toBe("Independent (4/5)");
 	expect(targetLabel(5)).toBe("Full mastery (5/5)");
 });

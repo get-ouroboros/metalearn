@@ -24,6 +24,7 @@ import {
 	placementStalled,
 	recentAttempts,
 	subskillName,
+	targetLabel,
 	timeAgo,
 	ask,
 	currentSessionId,
@@ -244,7 +245,7 @@ function renderProgress(snap: WorkspaceSnapshot, stalled: boolean) {
 	children.push(phase);
 	const goal = el("div", s.section);
 	goal.append(el("h3", s.h, "Goal"), el("p", s.text, w.goal || "No goal written yet."));
-	goal.append(el("p", s.muted, `Target: ${w.target === 5 ? "Full mastery (5/5)" : "Independent (4/5)"}`));
+	goal.append(el("p", s.muted, `Target: ${targetLabel(w.target)}`));
 	children.push(goal);
 	if (snap.skillMap) children.push(skillMap(snap));
 	root.replaceChildren(...children);
