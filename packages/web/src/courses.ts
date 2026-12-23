@@ -1,6 +1,6 @@
 // The sidebar's course groups: replaces upstream's one group of chats with a "Planning" (or "Welcome") group for the
-// lobby chats and one group per course, each with its open chats and planner chats, a "New chat" button and, for an
-// author, "Revise with the Planner" (which opens the course's planner chat). Host groups replace
+// lobby chats and one group per course, each with its planner chats pinned above its open chats, a "New chat" button
+// and, for an author, "Revise with the Planner" (which opens the course's planner chat). Host groups replace
 // upstream's folder headings and their "+", so the lobby group carries its own "New chat" (upstream's newSession,
 // which starts a chat in the lobby and switches to it): it is the way to plan a course, or to reach the lobby's course
 // list. While an author has no lobby chats, a "Create a new course" button above the groups, which does the same,

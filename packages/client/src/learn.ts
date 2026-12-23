@@ -483,9 +483,10 @@ export interface CourseGroup<S, W> {
 
 /**
  * Splits the sessions for the sidebar: the lobby's (in the workspaces root and in no course) and one entry per
- * workspace, in the workspaces' order and also those with no open chat, holding the sessions `chats` (session id to
- * workspace id) assigns to it, in the sessions' order, then its planner chats (`planners`, same shape). Those are lobby
- * sessions, so they don't count for the cap, and stay in the lobby's group while their workspace is not listed.
+ * workspace, in the workspaces' order and also those with no open chat, holding its planner chats (`planners`, session
+ * id to workspace id), pinned first, then the sessions `chats` (same shape) assigns to it, each in the sessions' order.
+ * Planner chats are lobby sessions, so they don't count for the cap, and stay in the lobby's group while their
+ * workspace is not listed.
  * Sessions in none of these are left out for upstream's fallback group.
  */
 export function courseGroups<S extends { id: string; cwd: string }, W extends Pick<WorkspaceSummary, "id">>(opts: {
@@ -502,7 +503,7 @@ export function courseGroups<S extends { id: string; cwd: string }, W extends Pi
 	const courses = workspaces.map((workspace) => {
 		const own = sessions.filter((s) => chats.get(s.id) === workspace.id);
 		const planning = sessions.filter((s) => !chats.has(s.id) && planners.get(s.id) === workspace.id);
-		return { workspace, sessions: [...own, ...planning], atCap: max !== undefined && own.length >= max };
+		return { workspace, sessions: [...planning, ...own], atCap: max !== undefined && own.length >= max };
 	});
 	return { lobby, courses };
 }
