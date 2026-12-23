@@ -5,10 +5,9 @@
 // Dev only: the command exists while the server's learn.config says `demos` (a source checkout, not the release binary).
 // Whether the server runs the VM is not known to the page; with --no-vm the server refuses and the error shows.
 
-import { onServerMessage } from "@get-ouroboros/ouroboros-client";
 import { addCommand } from "@get-ouroboros/ouroboros-web/extend";
-import { ask, currentSessionId, currentSnapshot } from "@get-ouroboros/metalearn-client";
-import { DEMOS, isDemo, TUTOR, type Demo, type LearnServerMessage } from "@get-ouroboros/metalearn-protocol";
+import { ask, currentSessionId, currentSnapshot, learn, subscribe } from "@get-ouroboros/metalearn-client";
+import { DEMOS, isDemo, TUTOR, type Demo } from "@get-ouroboros/metalearn-protocol";
 
 const DEMO_CHOICES: { name: Demo; hint: string }[] = [
 	{ name: "git", hint: "One VM with git, a repo to merge" },
@@ -18,9 +17,9 @@ const DEMO_CHOICES: { name: Demo; hint: string }[] = [
 
 export function initDemo(): void {
 	let remove: (() => void) | undefined;
-	onServerMessage<LearnServerMessage & { type: "learn.config" }>("learn.config", (m) => {
-		if (m.demos && !remove) remove = registerDemo();
-		else if (!m.demos && remove) {
+	subscribe(() => {
+		if (learn.demos && !remove) remove = registerDemo();
+		else if (!learn.demos && remove) {
 			remove();
 			remove = undefined;
 		}

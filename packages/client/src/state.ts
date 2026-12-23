@@ -16,6 +16,8 @@ export const learn = {
 	canAuthor: true,
 	/** Whether this user may leave (delete) their courses, from the last learn.workspaces (absent there: true). */
 	canLeave: true,
+	/** Whether the composer's /demo command is enabled (dev mode), from learn.config. */
+	demos: false,
 	snapshots: new Map<string, WorkspaceSnapshot>(),
 	/** The viewed session's working directory, once the first state arrived. */
 	cwd: undefined as string | undefined,
@@ -222,6 +224,11 @@ export function initState() {
 	onServerMessage<{ type: "sessions"; sessions: SessionSummary[] }>("sessions", (m) => {
 		learn.sessions = m.sessions.map(({ id, cwd, busy }) => ({ id, cwd, busy }));
 		syncPlan();
+		notify();
+	});
+	// Upstream runs only the last handler registered for a learn.* type: read `learn` elsewhere, don't register another.
+	onServerMessage<LearnServerMessage & { type: "learn.config" }>("learn.config", (m) => {
+		learn.demos = m.demos;
 		notify();
 	});
 	onState((state: SessionState) => {
