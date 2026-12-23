@@ -45,6 +45,18 @@ test("a parts question shows the prompt, then each part with its own answer", ()
 	expect(text(undefined)).toContain("(b) Is the angle under 90 degrees?: (no answer)");
 });
 
+test("a choice part reads as its chosen text in the submission", () => {
+	const exam: ExamPayload = {
+		kind: "exam",
+		purpose: "placement",
+		title: "P",
+		questions: [{ id: "q1", prompt: "Setup.", format: "short_answer", parts: [{ prompt: "Acute?", choices: ["yes", "no"] }, { prompt: "Which?", choices: ["x", "y", "z"], multi: true }, "Why?"], subskillIds: ["a"] }],
+	};
+	const text = (parts: string[]) => formatSubmission(widget(3, exam), { q1: JSON.stringify(parts) });
+	expect(text(["1", "0,2", "so"])).toContain("(a) Acute?: B. no\n(b) Which?:\nA. x\nC. z\n(c) Why?: so");
+	expect(text(["", "", "so"])).toContain("(a) Acute?: (no answer)\n(b) Which?: (no answer)");
+});
+
 test("a question submission names its check; missing and invalid choices are said so", () => {
 	const q: QuestionPayload = { kind: "question", check: "recall", question: { id: "q1", prompt: "Pick one", format: "multiple_choice", choices: ["a", "b"], subskillIds: ["s"] } };
 	expect(formatSubmission(widget(2, q), { q1: "1" })).toContain("widget #2 (question, check recall)");

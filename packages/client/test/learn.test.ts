@@ -548,3 +548,14 @@ test("footWidget: the chat's latest non-superseded widget, when it is tool-less 
 	expect(footWidget([...ws, footW(6, { toolUseId: "u" })], "s1", new Set())).toBeUndefined();
 	expect(footWidget(ws, undefined, new Set())).toBeUndefined();
 });
+
+test("a junk selection in a choice part counts as blank and is never sent", () => {
+	const mixed = q({ id: "p", parts: [{ prompt: "Acute?", choices: ["yes", "no"] }, { prompt: "Which?", choices: ["x", "y"], multi: true }, "Why?"] });
+	const junk = JSON.stringify(["7", "1,1,9", "so"]);
+	expect(isAnswered(mixed, junk)).toBe(false);
+	expect(blankParts(mixed, junk)).toEqual(["(a)"]);
+	expect(progressText("question", [mixed], { p: junk })).toBe("2 of 3 parts answered");
+	expect(buildAnswers([mixed], { p: junk })).toEqual({ p: JSON.stringify(["", "1", "so"]) });
+	expect(buildAnswers([mixed], { p: JSON.stringify(["5", "x", ""]) })).toEqual({ p: "" });
+	expect(isAnswered(mixed, JSON.stringify(["1", "0,1", "so"]))).toBe(true);
+});

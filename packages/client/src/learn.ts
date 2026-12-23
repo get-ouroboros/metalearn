@@ -2,7 +2,7 @@
 // a session's cwd to a workspace, answer encoding and drafts, scoring, the mapping from tool calls to widgets, the
 // closed-book hiding, and the formatting of the skill map and the reference list.
 
-import { choiceLetter, decodeMatch, decodeMulti, decodeOrder, decodeParts, encodeMatch, encodeMulti, encodeOrder, encodeParts, partLabel, type Answers, DONT_KNOW, type Attempt, type Grade, LEVEL_LABELS, MAX_COMMAND_CHARS, DEFAULT_REFERENCE_BYTES, MAX_REFERENCES, type Level, type Misconception, type Phase, type QuestionSpec, type Subskill, TERMINAL_TIMEOUT_MS, type TerminalEntry, type Verdict, WIDGET_MARKER_RE, type Widget, type WorkspaceSnapshot, type WorkspaceSummary, isPlacementExam, isTerminalExercise } from "@get-ouroboros/metalearn-protocol";
+import { choiceLetter, decodeMatch, decodeMulti, decodeOrder, decodeParts, encodeMatch, encodeMulti, encodeOrder, encodeParts, partLabel, partQuestion, type Answers, DONT_KNOW, type Attempt, type Grade, LEVEL_LABELS, MAX_COMMAND_CHARS, DEFAULT_REFERENCE_BYTES, MAX_REFERENCES, type Level, type Misconception, type PartSpec, type Phase, type QuestionSpec, type Subskill, TERMINAL_TIMEOUT_MS, type TerminalEntry, type Verdict, WIDGET_MARKER_RE, type Widget, type WorkspaceSnapshot, type WorkspaceSummary, isPlacementExam, isTerminalExercise } from "@get-ouroboros/metalearn-protocol";
 
 // --- workspaces and the session's cwd ---
 
@@ -47,7 +47,7 @@ export const isLobby = (cwd: string | undefined, root: string | undefined) => !!
 // --- widgets: questions, answers, drafts, scores ---
 
 // The answer wire format lives in packages/protocol/src/answers.ts, shared with the server; the page imports it from here.
-export { choiceLetter, decodeMatch, decodeMulti, decodeOrder, decodeParts, encodeMatch, encodeMulti, encodeOrder, encodeParts, partLabel };
+export { choiceLetter, decodeMatch, decodeMulti, decodeOrder, decodeParts, encodeMatch, encodeMulti, encodeOrder, encodeParts, partLabel, partQuestion };
 
 /** The questions a widget asks, in order. An exercise is one question keyed "answer". */
 export function widgetQuestions(w: Pick<Widget, "payload">): QuestionSpec[] {
@@ -60,8 +60,8 @@ export function widgetQuestions(w: Pick<Widget, "payload">): QuestionSpec[] {
 /** The key under which a widget's answer is stored: the question's id (an exercise's is "answer"). */
 export const answerKey = (q: QuestionSpec) => q.id;
 
-/** How many parts of a question with `parts` the value fills with non-blank text (0 for DONT_KNOW and junk). */
-const filledParts = (parts: readonly string[], value: string | undefined) => decodeParts(value, parts.length).filter((t) => t.trim() !== "").length;
+/** How many parts of a question with `parts` the value fills with text or a selection (0 for DONT_KNOW and junk). */
+const filledParts = (parts: readonly PartSpec[], value: string | undefined) => decodeParts(value, parts).filter((t) => t.trim() !== "").length;
 
 /** How many of a match or order question's items the value places (0 for other formats and for DONT_KNOW). */
 function placedCount(q: Pick<QuestionSpec, "format" | "items" | "choices">, value: string | undefined): number {
@@ -90,7 +90,7 @@ function placementHint(q: Pick<QuestionSpec, "format" | "items" | "choices">, va
 	return placed ? `${placed} of ${total} placed` : q.format === "order" ? "Drag the items into order to submit." : "Place every item to submit.";
 }
 
-/** Whether the learner has answered: a choice picked, every item placed, every part written, or text that differs from the starter and is not blank. */
+/** Whether the learner has answered: a choice picked, every item placed, every part answered, or text that differs from the starter and is not blank. */
 export function isAnswered(q: Pick<QuestionSpec, "format" | "starter"> & Partial<Pick<QuestionSpec, "items" | "choices" | "parts">>, value: string | undefined): boolean {
 	if (value === undefined) return false;
 	if (value === DONT_KNOW) return true;
@@ -107,10 +107,10 @@ export function isAnswered(q: Pick<QuestionSpec, "format" | "starter"> & Partial
 /** The labels of the parts still blank in a begun answer to a question with `parts` ("(b)"); [] for any other answer. */
 export function blankParts(q: Pick<QuestionSpec, "parts">, value: string | undefined): string[] {
 	if (!q.parts?.length || value === DONT_KNOW || !filledParts(q.parts, value)) return [];
-	return decodeParts(value, q.parts.length).flatMap((t, i) => (t.trim() ? [] : [partLabel(i)]));
+	return decodeParts(value, q.parts).flatMap((t, i) => (t.trim() ? [] : [partLabel(i)]));
 }
 
-/** Whether a single question can be submitted: it is answered or, when it has parts, at least one of them is written. */
+/** Whether a single question can be submitted: it is answered or, when it has parts, at least one of them is answered. */
 export const canSubmitQuestion = (q: QuestionSpec, value: string | undefined) => isAnswered(q, value) || blankParts(q, value).length > 0;
 
 /** How many of the questions are answered, which are blank or unfinished, and how many of those are partly placed. */
@@ -154,7 +154,7 @@ export function buildAnswers(questions: readonly QuestionSpec[], values: Answers
 		if (v === DONT_KNOW) out[answerKey(q)] = v;
 		else if (q.format === "match") out[answerKey(q)] = encodeMatch(decodeMatch(v, n, q.choices?.length));
 		else if (q.format === "order") out[answerKey(q)] = encodeOrder(decodeOrder(v, n));
-		else if (q.parts?.length) out[answerKey(q)] = encodeParts(decodeParts(v, q.parts.length));
+		else if (q.parts?.length) out[answerKey(q)] = encodeParts(decodeParts(v, q.parts));
 		else out[answerKey(q)] = isAnswered(q, v) ? v : "";
 	}
 	return out;

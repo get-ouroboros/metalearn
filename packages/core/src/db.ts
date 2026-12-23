@@ -125,13 +125,20 @@ export function missingForRaise(sub: Pick<Subskill, "id" | "level" | "levelChang
 	return missing;
 }
 
+const filled = (x: unknown) => typeof x === "string" && !!x.trim();
+
 /** Why `q` may not carry parts (empty when it may). */
 function partsProblem(q: QuestionSpec): string {
 	const p = q.parts ?? [];
 	if (!PART_FORMATS.includes(q.format)) return `has parts but its format is ${q.format}; only ${PART_FORMATS.join(" and ")} take parts`;
-	if (!Array.isArray(p) || p.length < MIN_PARTS || p.length > MAX_PARTS || p.some((x) => typeof x !== "string" || !x.trim())) return `needs ${MIN_PARTS} to ${MAX_PARTS} non-empty parts`;
+	if (!Array.isArray(p) || p.length < MIN_PARTS || p.length > MAX_PARTS || p.some((x) => !filled(typeof x === "string" ? x : x?.prompt))) return `needs ${MIN_PARTS} to ${MAX_PARTS} non-empty parts`;
+	for (const [i, part] of p.entries()) {
+		if (typeof part === "string") continue;
+		const c = part.choices;
+		if (!Array.isArray(c) || c.length < MIN_CHOICES || c.length > MAX_CHOICES || !c.every(filled)) return `needs ${MIN_CHOICES} to ${MAX_CHOICES} non-empty choices in part ${i + 1} (a part answered in a text box is a plain string)`;
+	}
 	if (q.suggestions?.length) return "has both parts and suggestions; suggestions are for a single-answer question in a question widget";
-	if (q.starter?.trim()) return "has both parts and a starter; a question with parts has one answer box per part, so drop the starter";
+	if (q.starter?.trim()) return "has both parts and a starter; a question with parts has one answer per part, so drop the starter";
 	return "";
 }
 
@@ -1693,7 +1700,10 @@ export class LearnStore implements LearnStoreApi {
 			if (v.length > MAX_ANSWER_CHARS) problems.push(`The answer to "${k}" is longer than ${MAX_ANSWER_CHARS} characters`);
 			const q = specs.get(k);
 			const n = q?.choices?.length ?? 0;
-			if (q?.parts?.length && v !== "" && v !== DONT_KNOW && !isPartsAnswer(v, q.parts.length)) problems.push(`The answer to "${k}" must be a JSON array of ${q.parts.length} strings, one per part in order (empty for a part left blank), the don't-know value, or empty`);
+			if (q?.parts?.length && v !== "" && v !== DONT_KNOW && !isPartsAnswer(v, q.parts)) {
+				const picks = q.parts.some((p) => typeof p !== "string") ? "; for a part with choices, the chosen index, or unique indexes joined with commas where several may apply" : "";
+				problems.push(`The answer to "${k}" must be a JSON array of ${q.parts.length} strings, one per part in order (empty for a part left blank${picks}), the don't-know value, or empty`);
+			}
 			if (q?.format === "multiple_choice" && v !== "" && v !== DONT_KNOW && !(/^\d+$/.test(v) && Number(v) < n)) problems.push(`The answer to "${k}" must be one choice index from 0 to ${n - 1}, the don't-know value, or empty`);
 			if (q?.format === "multi_select" && v !== "" && v !== DONT_KNOW) {
 				const parts = v.split(",");

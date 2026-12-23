@@ -213,6 +213,17 @@ export const PART_FORMATS: readonly AnswerFormat[] = ["short_answer", "long_answ
 export const MIN_PARTS = 2;
 export const MAX_PARTS = 6;
 
+/** A part of a question that is answered by selecting from `choices` (MIN_CHOICES..MAX_CHOICES, markdown): one of
+ *  them, or several when `multi`. */
+export interface ChoicePart {
+	prompt: string;
+	choices: string[];
+	multi?: boolean;
+}
+
+/** One sub-question of a question with `parts`: a string is its prompt, answered in a text box. */
+export type PartSpec = string | ChoicePart;
+
 /** One question, as the page shows it (the answer key never reaches the page). Markdown in prompt, choices and items. */
 export interface QuestionSpec {
 	/** Unique within its widget ("q1"). */
@@ -232,10 +243,10 @@ export interface QuestionSpec {
 	 *  options" button, for a learner who cannot come up with one. Picking one fills the answer box, still editable. */
 	suggestions?: string[];
 	/** short_answer / long_answer (exam or question widget), for a question that needs several separate answers ("compute the dot
-	 *  product; is the angle under 90°?"): the 2..6 sub-questions, markdown, each with its own answer box. `prompt` is
-	 *  then the shared statement (the setup), and the page labels the parts (a), (b), ... The answer is encodeParts' JSON
-	 *  array, one text per part (see Answers). */
-	parts?: string[];
+	 *  product; is the angle under 90°?"): the 2..6 sub-questions, markdown, each with its own answer box or, for a
+	 *  ChoicePart, its own choices. `prompt` is then the shared statement (the setup), and the page labels the parts
+	 *  (a), (b), ... The answer is encodeParts' JSON array, one string per part (see Answers). */
+	parts?: PartSpec[];
 	/** The subskills it tests (exam questions may test several; an integrative question at least two). */
 	subskillIds: string[];
 	/** 1 easy .. 5 hard. */
@@ -436,7 +447,8 @@ export type WidgetStatus = (typeof WIDGET_STATUSES)[number];
  *  order: the item indexes in the learner's sequence, joined with ",", each at most once ("2,0,3,1"); a prefix when not
  *  every item is placed yet ("2,0"); none placed is "";
  *  a question with `parts`: a JSON array of strings, one per part in order ("" for a part left blank), as encodeParts
- *  makes it; nothing written at all is "";
+ *  makes it; nothing written at all is "". A ChoicePart's entry is the choice index as a string, or indexes joined with
+ *  "," when it is `multi`, and "" if blank;
  *  others: the text. Any format may also be DONT_KNOW (for a question with parts: the whole question). */
 export type Answers = Record<string, string>;
 

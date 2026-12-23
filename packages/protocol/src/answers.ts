@@ -3,7 +3,7 @@
 // The decoders here are lenient (junk, duplicates and out-of-range entries are dropped); the server's strict validation
 // of a submission lives in db.ts.
 
-import { DONT_KNOW, type QuestionSpec } from "./types.ts";
+import { DONT_KNOW, type PartSpec, type QuestionSpec } from "./types.ts";
 
 /** A choice letter: 0 -> A. */
 export const choiceLetter = (index: number) => String.fromCharCode(65 + index);
@@ -86,26 +86,55 @@ export function answerLines(q: Pick<QuestionSpec, "format" | "choices" | "items"
 	return undefined;
 }
 
-/** The answer to a question with `parts`: a JSON array of the texts, one per part. Nothing written at all is "". */
+/** The answer to a question with `parts`: a JSON array of strings, one per part. Nothing answered at all is "". */
 export const encodeParts = (texts: readonly string[]) => (texts.every((t) => !t.trim()) ? "" : JSON.stringify(texts));
 
-/** The text of each of `parts` parts in an answer (missing, junk and non-string entries are ""). */
-export function decodeParts(value: string | undefined, parts: number): string[] {
+/** Part `i` of a question with `parts` as a question of its own: its prompt, the format it is answered in and its choices. */
+export function partQuestion(q: Pick<QuestionSpec, "format" | "parts">, i: number): Pick<QuestionSpec, "prompt" | "format" | "choices"> {
+	const part = q.parts![i]!;
+	if (typeof part === "string") return { prompt: part, format: q.format };
+	return { prompt: part.prompt, format: part.multi ? "multi_select" : "multiple_choice", choices: part.choices };
+}
+
+/** Whether `entry` picks only choices that exist: one index, or unique indexes joined with "," when `multi`. */
+function isPick(entry: string, choices: number, multi?: boolean): boolean {
+	const picks = multi ? entry.split(",") : [entry];
+	return picks.every((p) => /^\d+$/.test(p) && Number(p) < choices) && new Set(picks.map(Number)).size === picks.length;
+}
+
+/** The entry of each of `parts` in an answer: missing, junk and non-string entries are "", and a choice part's keeps only
+ *  valid indexes, each once (a single choice must be exactly one, else ""). */
+export function decodeParts(value: string | undefined, parts: readonly PartSpec[]): string[] {
 	let parsed: unknown;
 	try {
 		parsed = value && value !== DONT_KNOW ? JSON.parse(value) : [];
 	} catch {
 		parsed = [];
 	}
-	const list = Array.isArray(parsed) ? parsed : [];
-	return Array.from({ length: parts }, (_, i) => (typeof list[i] === "string" ? list[i] : ""));
+	const list: unknown[] = Array.isArray(parsed) ? parsed : [];
+	return parts.map((part, i) => {
+		const entry = list[i];
+		if (typeof entry !== "string") return "";
+		if (typeof part === "string") return entry;
+		const n = part.choices.length;
+		if (part.multi) return encodeMulti(entry.split(",").filter((p) => isPick(p, n)).map(Number));
+		return isPick(entry, n) ? String(Number(entry)) : "";
+	});
 }
 
-/** Whether `value` is a well-formed parts answer for `parts` parts: a JSON array of exactly that many strings. */
-export function isPartsAnswer(value: string, parts: number): boolean {
+/** Whether `value` is a well-formed answer for `parts`: a JSON array of one string per part, where a choice part's is ""
+ *  or picks only its choices. */
+export function isPartsAnswer(value: string, parts: readonly PartSpec[]): boolean {
 	try {
 		const v: unknown = JSON.parse(value);
-		return Array.isArray(v) && v.length === parts && v.every((x) => typeof x === "string");
+		return (
+			Array.isArray(v) &&
+			v.length === parts.length &&
+			v.every((x, i) => {
+				const part = parts[i]!;
+				return typeof x === "string" && (typeof part === "string" || x === "" || isPick(x, part.choices.length, part.multi));
+			})
+		);
 	} catch {
 		return false;
 	}

@@ -674,6 +674,22 @@ test("a parts answer must be a JSON array with one string per part, empty or the
 	for (const ok of ["", DONT_KNOW]) expect(store.submitWidget(id, open().id, { a: ok }).answers).toEqual({ a: ok, b: "" });
 });
 
+test("a part may offer choices, 2 to 8 of them, and only their indexes answer it", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	const yesNo = { prompt: "Is it acute?", choices: ["yes", "no"] };
+	const which = { prompt: "Which change?", choices: ["a", "b", "c"], multi: true };
+	const show = (parts: QuestionSpec["parts"]) => store.showWidget(id, exam("checkpoint", [q("a", ["eigen"], { parts }), q("b", ["eigen"])]));
+	expect(refusal(() => show(["why?", { prompt: "x", choices: ["only"] }]))).toContain("2 to 8 non-empty choices in part 2");
+	expect(refusal(() => show(["why?", { prompt: "x", choices: ["a", " "] }]))).toContain("non-empty choices in part 2");
+	expect(refusal(() => show(["why?", { prompt: " ", choices: ["a", "b"] }]))).toContain("non-empty parts");
+	const w = show(["why?", yesNo, which]);
+	expect(w.payload).toMatchObject({ questions: [{ parts: ["why?", yesNo, which] }, {}] });
+	for (const wrong of [["", "2", ""], ["", "yes", ""], ["", "0,1", ""], ["", "", "0,0"], ["", "", "3"]]) expect(refusal(() => store.submitWidget(id, w.id, { a: JSON.stringify(wrong) }))).toContain("chosen index");
+	const good = JSON.stringify(["because", "1", "0,2"]);
+	expect(store.submitWidget(id, w.id, { a: good }).answers).toEqual({ a: good, b: "" });
+});
+
 // --- terminal exercises ---
 
 const termEx = (extra: Record<string, unknown> = {}) => ({

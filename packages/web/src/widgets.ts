@@ -48,6 +48,7 @@ import {
 	encodeOrder,
 	encodeParts,
 	partLabel,
+	partQuestion,
 	entryStatus,
 	historyStep,
 	isSubmitChord,
@@ -182,31 +183,33 @@ function header(w: Widget, status: Widget["status"], title: string | undefined, 
 
 // --- open widgets: the interactive form ---
 
-function choiceInputs(q: QuestionSpec, name: string, values: Answers, onChange: () => void): HTMLElement {
+/** A radio (multiple_choice) or checkbox (multi_select) per choice, showing `value`; `onPick` gets the new one. */
+function choiceInputs(q: Pick<QuestionSpec, "format" | "choices">, name: string, value: string | undefined, onPick: (value: string) => void): HTMLElement {
 	const multi = q.format === "multi_select";
 	const list = el("div", s.choices);
-	const chosen = new Set(multi ? decodeMulti(values[answerKey(q)]) : []);
+	const chosen = new Set(multi ? decodeMulti(value) : []);
 	(q.choices ?? []).forEach((text, i) => {
 		const label = list.appendChild(el("label", s.choice));
 		const input = label.appendChild(el("input"));
 		input.type = multi ? "checkbox" : "radio";
 		input.name = name;
 		input.value = String(i);
-		input.checked = multi ? chosen.has(i) : values[answerKey(q)] === String(i); // never true for the don't-know sentinel
+		input.checked = multi ? chosen.has(i) : value === String(i); // never true for the don't-know sentinel
 		label.append(el("span", s.letter, `${choiceLetter(i)}.`), markdown(s.choiceText, text));
 		input.addEventListener("change", () => {
-			if (multi) {
-				const next = new Set(chosen);
-				if (input.checked) next.add(i);
-				else next.delete(i);
-				chosen.clear();
-				for (const n of next) chosen.add(n);
-				values[answerKey(q)] = encodeMulti(chosen);
-			} else values[answerKey(q)] = String(i);
-			onChange();
+			if (!multi) return onPick(String(i));
+			if (input.checked) chosen.add(i);
+			else chosen.delete(i);
+			onPick(encodeMulti(chosen));
 		});
 	});
 	return list;
+}
+
+function multiHint(): HTMLElement {
+	const hint = el("p", s.progress, "Choose every answer that applies.");
+	hint.style.margin = "0 0 8px";
+	return hint;
 }
 
 /** match: each item is a row with a radio group of the categories as chips; a row's value is the chosen category. */
@@ -631,30 +634,45 @@ function plainTextInput(q: QuestionSpec, label: string, values: Answers, onChang
 }
 
 /**
- * A question with `parts`: one input per part under the shared statement, each labelled (a), (b), ... The answer is
- * encodeParts of every part's text. While "I don't know" is on the inputs are disabled and keep what they held.
+ * A question with `parts`: a text box or choices per part under the shared statement, each labelled (a), (b), ... The
+ * answer is encodeParts of every part's entry. While "I don't know" is on the inputs are disabled and keep what they held.
  */
-function partsInputs(q: QuestionSpec, legend: string, values: Answers, onChange: () => void, onEnter?: () => void): HTMLElement {
+function partsInputs(q: QuestionSpec, name: string, legend: string, values: Answers, onChange: () => void, onEnter?: () => void): HTMLElement {
 	const key = answerKey(q);
 	const parts = q.parts ?? [];
 	const isShort = q.format === "short_answer";
-	const texts = decodeParts(values[key], parts.length);
+	const texts = decodeParts(values[key], parts);
+	const set = (i: number, value: string) => {
+		texts[i] = value;
+		values[key] = encodeParts(texts);
+		onChange();
+	};
 	const list = el("div", s.parts);
-	const areas: HTMLTextAreaElement[] = [];
-	parts.forEach((text, i) => {
+	const boxes: HTMLElement[] = [];
+	parts.forEach((_, i) => {
+		const sub = partQuestion(q, i);
 		const part = list.appendChild(el("div", s.part));
+		boxes.push(part);
 		const head = part.appendChild(el("div", s.qhead));
 		const tag = head.appendChild(el("span", s.partTag, partLabel(i)));
 		tag.setAttribute("aria-hidden", "true");
-		head.append(markdown(s.prompt, text));
+		const prompt = head.appendChild(markdown(s.prompt, sub.prompt));
+		const label = `${legend}, part ${partLabel(i)}: your answer`;
+		if (sub.choices) {
+			if (sub.format === "multi_select") part.appendChild(multiHint()).style.margin = "0";
+			const group = part.appendChild(choiceInputs(sub, `${name}-p${i}`, texts[i], (value) => set(i, value)));
+			prompt.id = `${name}-p${i}-prompt`;
+			group.setAttribute("role", sub.format === "multi_select" ? "group" : "radiogroup");
+			group.setAttribute("aria-label", label);
+			group.setAttribute("aria-describedby", prompt.id);
+			return;
+		}
 		const area = part.appendChild(el("textarea", isShort ? s.input : s.area));
-		area.setAttribute("aria-label", `${legend}, part ${partLabel(i)}: your answer`);
+		area.setAttribute("aria-label", label);
 		area.rows = isShort ? 1 : 5;
 		area.value = texts[i]!;
 		area.addEventListener("input", () => {
-			texts[i] = area.value;
-			values[key] = encodeParts(texts);
-			onChange();
+			set(i, area.value);
 			autosize(area);
 		});
 		if (texts[i]) queueMicrotask(() => autosize(area));
@@ -669,11 +687,12 @@ function partsInputs(q: QuestionSpec, legend: string, values: Answers, onChange:
 				if (e.altKey) {
 					area.setRangeText("\n", area.selectionStart, area.selectionEnd, "end");
 					area.dispatchEvent(new Event("input", { bubbles: true }));
-				} else if (!last) areas[i + 1]?.focus();
-				else onEnter!();
+				} else if (!last) {
+					const next = boxes[i + 1];
+					(next?.querySelector<HTMLElement>("input:checked") ?? next?.querySelector<HTMLElement>("textarea, input"))?.focus();
+				} else onEnter!();
 			});
 		}
-		areas.push(area);
 	});
 	return list;
 }
@@ -715,15 +734,16 @@ function questionInput(q: QuestionSpec, index: number, numbered: boolean, values
 	legend.append(promptRow(q, index, numbered));
 	const body = el("div", numbered ? s.indent : undefined);
 	if (q.format === "multiple_choice" || q.format === "multi_select") {
-		body.append(choiceInputs(q, `${uid}-q${index}`, values, onChange));
-		if (q.format === "multi_select") {
-			const hint = el("p", s.progress, "Choose every answer that applies.");
-			hint.style.margin = "0 0 8px";
-			body.prepend(hint);
-		}
+		if (q.format === "multi_select") body.append(multiHint());
+		body.append(
+			choiceInputs(q, `${uid}-q${index}`, values[answerKey(q)], (value) => {
+				values[answerKey(q)] = value;
+				onChange();
+			}),
+		);
 	} else if (q.format === "match") body.append(matchInputs(q, `${uid}-q${index}`, values, onChange));
 	else if (q.format === "order") body.append(orderInputs(q, values, onChange));
-	else if (q.parts?.length) body.append(partsInputs(q, legendText(index, numbered), values, onChange, onEnter));
+	else if (q.parts?.length) body.append(partsInputs(q, `${uid}-q${index}`, legendText(index, numbered), values, onChange, onEnter));
 	else body.append(textInput(q, `${legendText(index, numbered)}: your answer`, values, onChange, onEnter, `${widgetId}:${answerKey(q)}`));
 	addDontKnow(q, body, values, onChange);
 	set.append(body);
@@ -1672,17 +1692,32 @@ function lock(entry: Entry) {
 
 // --- read-only widgets: submitted, graded, superseded ---
 
-/** A question's parts as a read-only list, (a), (b), ..., each with the learner's text under it when `texts` is given
- *  ("Left blank" for an empty one). */
-function partsView(parts: readonly string[], texts?: readonly string[]): HTMLElement {
+/** The choices at `indexes`, each as its letter and text. */
+function pickedList(choices: readonly string[], indexes: Iterable<number>): HTMLElement {
+	const list = el("ul", s.picked);
+	for (const i of indexes) {
+		const li = list.appendChild(el("li"));
+		li.append(el("span", s.letter, `${choiceLetter(i)}.`), markdown(s.choiceText, choices[i] ?? `Choice ${i + 1}`));
+	}
+	return list;
+}
+
+/** A question's parts as a read-only list, (a), (b), ..., each with the learner's text or picks under it when `texts` is
+ *  given ("Left blank" for an empty one), else with its choices, if it has any. */
+function partsView(q: QuestionSpec, texts?: readonly string[]): HTMLElement {
 	const list = el("div", s.parts);
-	parts.forEach((text, i) => {
+	(q.parts ?? []).forEach((_, i) => {
+		const { prompt, choices } = partQuestion(q, i);
 		const part = list.appendChild(el("div", s.part));
 		const head = part.appendChild(el("div", s.qhead));
-		head.append(el("span", s.partTag, partLabel(i)), markdown(s.prompt, text));
-		if (!texts) return;
-		const written = (texts[i] ?? "").trim() !== "";
-		part.append(written ? el("pre", s.answerText, texts[i]!) : el("p", `${s.answerText} ${s.blank}`, "Left blank"));
+		head.append(el("span", s.partTag, partLabel(i)), markdown(s.prompt, prompt));
+		if (!texts) {
+			if (choices) part.append(pickedList(choices, choices.keys()));
+			return;
+		}
+		const value = texts[i] ?? "";
+		if (!value.trim()) part.append(el("p", `${s.answerText} ${s.blank}`, "Left blank"));
+		else part.append(choices ? pickedList(choices, decodeMulti(value)) : el("pre", s.answerText, value));
 	});
 	return list;
 }
@@ -1692,8 +1727,8 @@ function answerView(q: QuestionSpec, value: string | undefined, note = false): H
 	box.append(el("div", s.answerLabel, note ? "Your note to the tutor" : "Your answer"));
 	if (q.parts?.length) {
 		// The parts are the questions, so they show whatever the answer: each with its text, or all above "I don't know".
-		if (value === DONT_KNOW) box.append(partsView(q.parts), el("p", `${s.answerText} ${s.blank}`, "I don't know"));
-		else box.append(partsView(q.parts, decodeParts(value, q.parts.length)));
+		if (value === DONT_KNOW) box.append(partsView(q), el("p", `${s.answerText} ${s.blank}`, "I don't know"));
+		else box.append(partsView(q, decodeParts(value, q.parts)));
 		return box;
 	}
 	if (value === DONT_KNOW) {
@@ -1706,11 +1741,7 @@ function answerView(q: QuestionSpec, value: string | undefined, note = false): H
 		return box;
 	}
 	if (q.format === "multiple_choice" || q.format === "multi_select") {
-		const list = box.appendChild(el("ul", s.picked));
-		for (const i of decodeMulti(value)) {
-			const li = list.appendChild(el("li"));
-			li.append(el("span", s.letter, `${choiceLetter(i)}.`), markdown(s.choiceText, q.choices?.[i] ?? `Choice ${i + 1}`));
-		}
+		box.append(pickedList(q.choices ?? [], decodeMulti(value)));
 		return box;
 	}
 	if (q.format === "match") {
@@ -1795,7 +1826,7 @@ function renderReadOnly(w: Widget, status: Widget["status"]): HTMLElement {
 		const body = set.appendChild(el("div", numbered ? s.indent : undefined));
 		const grade = status === "graded" ? w.grades?.find((g) => g.questionId === answerKey(q)) : undefined;
 		if (status !== "superseded") body.append(responseView(q, w.answers?.[answerKey(q)], grade, terminal));
-		else if (q.parts?.length) body.append(partsView(q.parts));
+		else if (q.parts?.length) body.append(partsView(q));
 	});
 	if (status === "submitted") {
 		const wait = root.appendChild(el("div", s.waiting));

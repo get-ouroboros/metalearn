@@ -9,7 +9,7 @@ import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { answerLines, choiceLetter, decodeParts, partLabel, ANSWER_FORMATS, type Attempt, CHECKS, DONT_KNOW, EXAM_PURPOSES, type ExercisePayload, EXERCISE_FORMATS, isVmExercise, LEVEL_LABELS, MAX_VM_SCRIPT_CHARS, TERMINAL_ENVIRONMENTS, VM_FEATURES, VM_MAX_NODES, VM_MIN_NODES, VM_NODE_NAME, vmNodeAddress, VM_LAB_SUBNET, type VmScriptResult, MAX_PLAN_NOTES_CHARS, planMarker, isClosedBook, openClosedBook, type CoursePlan, type PlanCourse, type DraftFile, hasProposal, type PlanSnapshot, type Level, type LearnStoreApi, type QuestionSpec, SCRATCH_DIR, type Subskill, TERMINAL_TIMEOUT_MS, type ValidationErrorLike, VERDICTS, type Widget, widgetMarker, type WidgetPayload } from "@get-ouroboros/metalearn-protocol";
+import { answerLines, choiceLetter, decodeParts, partLabel, partQuestion, ANSWER_FORMATS, type Attempt, CHECKS, DONT_KNOW, EXAM_PURPOSES, type ExercisePayload, EXERCISE_FORMATS, isVmExercise, LEVEL_LABELS, MAX_VM_SCRIPT_CHARS, TERMINAL_ENVIRONMENTS, VM_FEATURES, VM_MAX_NODES, VM_MIN_NODES, VM_NODE_NAME, vmNodeAddress, VM_LAB_SUBNET, type VmScriptResult, MAX_PLAN_NOTES_CHARS, planMarker, isClosedBook, openClosedBook, type CoursePlan, type PlanCourse, type DraftFile, hasProposal, type PlanSnapshot, type Level, type LearnStoreApi, type QuestionSpec, SCRATCH_DIR, type Subskill, TERMINAL_TIMEOUT_MS, type ValidationErrorLike, VERDICTS, type Widget, widgetMarker, type WidgetPayload } from "@get-ouroboros/metalearn-protocol";
 import { PDF_MAX_PAGES, readPdf } from "./pdf.ts";
 import { fenced, terminalLogLines } from "./prompts.ts";
 import { multiQuestionProblem, singleQuestionProblem } from "./question-guard.ts";
@@ -107,7 +107,7 @@ const answerText = (w: Widget, id: string): string => {
 	if (a === DONT_KNOW) return '(the learner chose "I don\'t know")';
 	if (a === "") return "(blank: the learner left it empty)";
 	const q = w.payload.kind === "exam" ? w.payload.questions.find((x) => x.id === id) : w.payload.kind === "question" ? w.payload.question : undefined;
-	if (q?.parts?.length) return decodeParts(a, q.parts.length).map((t, i) => `${partLabel(i)} ${t.trim() ? t : "(blank)"}`).join("\n");
+	if (q?.parts?.length) return decodeParts(a, q.parts).map((t, i) => `${partLabel(i)} ${t.trim() ? (answerLines(partQuestion(q, i), t)?.join("; ") ?? t) : "(blank)"}`).join("\n");
 	return (q && answerLines(q, a)?.join("\n")) ?? a;
 };
 
@@ -118,12 +118,19 @@ function widgetHeading(w: Widget): string {
 }
 
 /** The choices (or categories) and items of a question, one per line, numbered the way the page shows them. */
-const choiceLines = (q: QuestionSpec): string[] =>
+const choiceLines = (q: Pick<QuestionSpec, "format" | "choices" | "items">): string[] =>
 	q.format === "match"
 		? ["Categories:", ...(q.choices ?? []).map((c, i) => `  ${choiceLetter(i)}. ${c}`), "Items:", ...(q.items ?? []).map((c, i) => `  ${i + 1}. ${c}`)]
 		: q.format === "order"
 			? ["Items (shown in this scrambled order):", ...(q.items ?? []).map((c, i) => `  ${i + 1}. ${c}`)]
 			: (q.choices ?? []).map((c, i) => `  ${choiceLetter(i)}. ${c}`);
+
+/** A question's parts, one per line, each choice part followed by its choices. */
+const partLines = (q: QuestionSpec): string[] =>
+	(q.parts ?? []).flatMap((_, i) => {
+		const part = partQuestion(q, i);
+		return [`${partLabel(i)} ${part.prompt}${part.format === "multi_select" ? " (several may apply)" : ""}`, ...choiceLines(part)];
+	});
 
 const introField = z
 	.string()
@@ -164,10 +171,10 @@ function widgetText(w: Widget, key?: Record<string, string>): string {
 	};
 	if (p.kind === "exam") {
 		if (p.instructions) lines.push(`Instructions: ${p.instructions}`);
-		for (const q of p.questions) section(q.id, q.prompt, [...(q.parts?.map((t, i) => `${partLabel(i)} ${t}`) ?? []), `Format: ${q.format}; tests: ${q.subskillIds.join(", ")}${q.difficulty ? `; difficulty ${q.difficulty}` : ""}`, ...choiceLines(q)]);
+		for (const q of p.questions) section(q.id, q.prompt, [...partLines(q), `Format: ${q.format}; tests: ${q.subskillIds.join(", ")}${q.difficulty ? `; difficulty ${q.difficulty}` : ""}`, ...choiceLines(q)]);
 	} else if (p.kind === "question") {
 		if (p.intro) lines.push("", `Intro: ${p.intro}`);
-		section(p.question.id, p.question.prompt, [...(p.question.parts?.map((t, i) => `${partLabel(i)} ${t}`) ?? []), `Format: ${p.question.format}; tests: ${p.question.subskillIds.join(", ")}`, ...choiceLines(p.question), ...suggestionLines(p.question)]);
+		section(p.question.id, p.question.prompt, [...partLines(p.question), `Format: ${p.question.format}; tests: ${p.question.subskillIds.join(", ")}`, ...choiceLines(p.question), ...suggestionLines(p.question)]);
 	} else {
 		if (p.intro) lines.push("", `Intro: ${p.intro}`);
 		const log = p.format === "terminal" ? terminalLogLines(w.terminal ?? []) : [];
@@ -247,10 +254,15 @@ const questionShape = {
 };
 const closedBookField = z.boolean().optional().describe("Closed book: while the widget is open the learner sees only this turn (the earlier conversation, past widgets and the activity log are hidden, and side questions are refused) until they submit it. Use it for unprompted checks (recall, review, edge_case, teach_back) and checkpoint exams; a final exam is always closed book. Make the widget self-contained: never refer to earlier messages.");
 const answerKeyField = z.string().optional().describe("Your private model answer or grading notes. The learner never sees it; read it back with widget_get when grading.");
+const choicePart = z.object({
+	prompt: z.string().describe("The sub-question, markdown."),
+	choices: z.array(z.string()).describe("2 to 8 choices to select from, markdown."),
+	multi: z.boolean().optional().describe("Several choices may apply (checkboxes). Omit when exactly one does."),
+});
 const partsField = z
-	.array(z.string())
+	.array(z.union([z.string(), choicePart]))
 	.optional()
-	.describe("For a short_answer or long_answer that needs two or more separate answers (\"compute the dot product\" and \"is the angle under 90 degrees\"; \"the shapes of W and b\" and \"the parameter count\"): 2 to 6 sub-questions, each one question with its own answer box. `prompt` then holds only the shared setup (the data, the scenario), and each part is one question. No \"(a)\" labels in the text: the page labels them. Never put several questions in one prompt; split them into parts. Markdown. Omit for a question with one answer.");
+	.describe("For a short_answer or long_answer that needs two or more separate answers (\"compute the dot product\" and \"is the angle under 90 degrees\"; \"the shapes of W and b\" and \"the parameter count\"): 2 to 6 sub-questions, each one question with its own answer: a string gets a text box, {prompt, choices, multi?} is selected from the choices. `prompt` then holds only the shared setup (the data, the scenario), and each part is one question. No \"(a)\" labels in the text: the page labels them. Never put several questions in one prompt; split them into parts. Markdown. Omit for a question with one answer.");
 const examQuestion = z.object({ ...questionShape, parts: partsField, answer_key: answerKeyField });
 const nonExamCheck = z.enum(CHECKS).describe("What kind of check this is (probe, recall, review, edge_case, teach_back or devils_advocate; placement and final come only from exams).");
 
@@ -267,7 +279,8 @@ const toSpec = (q: z.infer<typeof examQuestion> & { suggestions?: string[] }): Q
 	...(q.language ? { language: q.language } : {}),
 	...(q.starter ? { starter: q.starter } : {}),
 	...(q.suggestions?.length ? { suggestions: q.suggestions } : {}),
-	...(q.parts?.length ? { parts: q.parts } : {}),
+	// A part with no choices is a text part, unless `multi` says choices were meant: the store refuses that one.
+	...(q.parts?.length ? { parts: q.parts.map((p) => (typeof p === "string" ? p : p.choices.length || p.multi ? p : p.prompt)) } : {}),
 	subskillIds: q.subskillIds,
 	...(q.difficulty ? { difficulty: q.difficulty } : {}),
 });
@@ -338,7 +351,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 		),
 		tool(
 			"show_exam",
-			"Show an exam widget in the chat. purpose placement (placement phase, after the skill map): 3 to 15 questions covering every subskill, to find the starting levels. checkpoint (learning phase): 2 to 10 questions as a spaced review. final (learning or final phase, only when every subskill is at the target): up to 20 questions covering every subskill with at least one integrative question testing two or more. Question ids are unique. Formats: multiple_choice, multi_select, match (sort items into categories), order (arrange items into a sequence), short_answer, long_answer, code; choices (2 to 8) are for multiple_choice, multi_select and match, items (2 to 10) for match and order. A question that needs several separate answers takes parts (2 to 6, each one question with its own answer box) with only the shared setup in prompt; a prompt that asks two or more questions without parts is refused. Give each question an answer_key for your own grading. Set closed_book for a checkpoint exam (a final exam always is closed book). After this call, end your turn: the learner answers on screen and their answers come back as the next message.",
+			"Show an exam widget in the chat. purpose placement (placement phase, after the skill map): 3 to 15 questions covering every subskill, to find the starting levels. checkpoint (learning phase): 2 to 10 questions as a spaced review. final (learning or final phase, only when every subskill is at the target): up to 20 questions covering every subskill with at least one integrative question testing two or more. Question ids are unique. Formats: multiple_choice, multi_select, match (sort items into categories), order (arrange items into a sequence), short_answer, long_answer, code; choices (2 to 8) are for multiple_choice, multi_select and match, items (2 to 10) for match and order. A question that needs several separate answers takes parts (2 to 6, each one question with its own answer box or choices) with only the shared setup in prompt; a prompt that asks two or more questions without parts is refused. Give each question an answer_key for your own grading. Set closed_book for a checkpoint exam (a final exam always is closed book). After this call, end your turn: the learner answers on screen and their answers come back as the next message.",
 			{
 				purpose: z.enum(EXAM_PURPOSES).describe("placement, checkpoint or final."),
 				title: z.string().describe("The exam's title."),
@@ -359,7 +372,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 		),
 		tool(
 			"show_question",
-			"Show one question widget in the chat (learning phase; also the final phase, for a follow-up). Use it for a Socratic check: one question at a time, then end your turn. Every question for the learner goes in a widget. Put any explanation, worked example, table or memory hook in `intro`, not in chat prose. Pick the format that fits: match to classify items into categories, order for a sequence, multiple_choice or multi_select sparingly, short_answer, long_answer or code. Name the subskills it tests and what kind of check it is: probe (prompted, right after teaching), recall (unprompted), review (spaced re-test of an earlier subskill), edge_case, teach_back or devils_advocate. Only unprompted checks (recall, review) count toward raising a level the way the rules require. Set closed_book for an unprompted check: the learner then cannot look back at the conversation while it is open. A prompt that asks two or more questions is refused: ask one now and the rest later, or, for steps on one shared setup that each need a short written answer, use parts (2 to 6, each one question with its own answer box, the setup in prompt). For a probe that asks the learner to make something of their own (a memory hook, mnemonic, analogy, example), give 2 to 5 suggestions they can pick from if stuck; never on a question that tests knowledge. The learner's answer comes back as the next message.",
+			"Show one question widget in the chat (learning phase; also the final phase, for a follow-up). Use it for a Socratic check: one question at a time, then end your turn. Every question for the learner goes in a widget. Put any explanation, worked example, table or memory hook in `intro`, not in chat prose. Pick the format that fits: match to classify items into categories, order for a sequence, multiple_choice or multi_select sparingly, short_answer, long_answer or code. Name the subskills it tests and what kind of check it is: probe (prompted, right after teaching), recall (unprompted), review (spaced re-test of an earlier subskill), edge_case, teach_back or devils_advocate. Only unprompted checks (recall, review) count toward raising a level the way the rules require. Set closed_book for an unprompted check: the learner then cannot look back at the conversation while it is open. A prompt that asks two or more questions is refused: ask one now and the rest later, or, for steps on one shared setup that each need a short answer, use parts (2 to 6, each one question with its own answer box or choices, the setup in prompt). For a probe that asks the learner to make something of their own (a memory hook, mnemonic, analogy, example), give 2 to 5 suggestions they can pick from if stuck; never on a question that tests knowledge. The learner's answer comes back as the next message.",
 			{ check: nonExamCheck, question: z.object({ ...questionShape, parts: partsField, suggestions: suggestionsField, answer_key: answerKeyField }).describe("The question."), closed_book: closedBookField, intro: introField },
 			guarded((a, extra) => {
 				const q = a.question;

@@ -350,6 +350,22 @@ test("show_exam refuses a prompt that asks two questions and takes parts instead
 	expect(qBadPart.text).toContain("part 1");
 });
 
+test("show_question takes parts with choices, and widget_get shows them and the picks by their text", async () => {
+	const s = setup();
+	await toLearning(s);
+	const parts = [{ prompt: "Acute?", choices: ["yes", "no"] }, { prompt: "Which?", choices: ["x", "y", "z"], multi: true }, { prompt: "Why?", choices: [] }];
+	const shown = await s.call("show_question", { check: "probe", question: { id: "p", prompt: "Setup.", format: "short_answer", parts, subskillIds: ["eigen"] } });
+	expect(shown.isError).toBe(false);
+	const w = s.store.listWidgets(s.id).at(-1)!;
+	expect(w.payload).toMatchObject({ question: { parts: [parts[0], parts[1], "Why?"] } });
+	const noChoices = await s.call("show_question", { check: "probe", question: { id: "p", prompt: "Setup.", format: "short_answer", parts: ["Why?", { prompt: "Which apply?", choices: [], multi: true }], subskillIds: ["eigen"] } });
+	expect(noChoices.isError).toBe(true);
+	expect(noChoices.text).toContain("non-empty choices in part 2");
+	expect((await s.call("widget_get", { widgetId: w.id })).text).toContain("(a) Acute?\n  A. yes\n  B. no\n(b) Which? (several may apply)\n  A. x\n  B. y\n  C. z\n(c) Why?");
+	s.store.submitWidget(s.id, w.id, { p: JSON.stringify(["1", "0,2", ""]) });
+	expect((await s.call("widget_get", { widgetId: w.id })).text).toContain("Answer: (a) B. no\n(b) A. x; C. z\n(c) (blank)");
+});
+
 test("widget_get lays out match and order questions and the learner's answers", async () => {
 	const s = setup();
 	await toLearning(s);

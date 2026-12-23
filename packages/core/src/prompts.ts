@@ -5,7 +5,7 @@
 // a workspace is the opt-in), the diagnostic is a placement exam widget, the skill map lives in the harness (the page
 // draws it), and answers come from widgets instead of free chat.
 
-import { answerLines, decodeParts, partLabel, type AnswerFormat, type Answers, type CourseChange, DONT_KNOW, type ExerciseSettings, isClosedBook, isVmExercise, type QuestionSpec, MAX_VM_SCRIPT_CHARS, TERMINAL_TIMEOUT_MS, VM_GIT_HELPER_USAGE, VM_REGISTRY_IMAGES, type TerminalEntry, VM_LAB_SUBNET, VM_MAX_NODES, VM_MIN_NODES, vmNodeAddress, type VmScriptResult, type Widget, type WidgetPayload } from "@get-ouroboros/metalearn-protocol";
+import { answerLines, decodeParts, partLabel, partQuestion, type AnswerFormat, type Answers, type CourseChange, DONT_KNOW, type ExerciseSettings, isClosedBook, isVmExercise, type QuestionSpec, MAX_VM_SCRIPT_CHARS, TERMINAL_TIMEOUT_MS, VM_GIT_HELPER_USAGE, VM_REGISTRY_IMAGES, type TerminalEntry, VM_LAB_SUBNET, VM_MAX_NODES, VM_MIN_NODES, vmNodeAddress, type VmScriptResult, type Widget, type WidgetPayload } from "@get-ouroboros/metalearn-protocol";
 
 /** The start of each message the harness sends to the tutor on the learner's behalf (PLACEMENT_REQUEST and formatSubmission build them from these). */
 const PLACEMENT_PREFIX = "I'm ready to start. Begin the placement.";
@@ -320,8 +320,12 @@ function questionBlock(q: QuestionSpec, answer: string | undefined): string {
 	if (q.parts?.length) {
 		const head = `${q.id} (${shortPrompt(q.prompt)}):`;
 		if (answer === DONT_KNOW) return `${head} (I don't know)`;
-		const texts = decodeParts(answer, q.parts.length);
-		return [head, ...q.parts.map((part, i) => labelled(`${partLabel(i)} ${shortPrompt(part)}`, formatAnswer("short_answer", texts[i])))].join("\n");
+		const texts = decodeParts(answer, q.parts);
+		const lines = texts.map((text, i) => {
+			const part = partQuestion(q, i);
+			return labelled(`${partLabel(i)} ${shortPrompt(part.prompt)}`, formatAnswer(part.format, text, part.choices));
+		});
+		return [head, ...lines].join("\n");
 	}
 	const text = formatAnswer(q.format, answer, q.choices, q.language, q.items);
 	const picked = answer?.trim() ? q.suggestions?.findIndex((s) => s.trim() === answer.trim()) ?? -1 : -1;
