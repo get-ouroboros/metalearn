@@ -2,7 +2,7 @@
 // a session's cwd to a workspace, answer encoding and drafts, scoring, the mapping from tool calls to widgets, the
 // closed-book hiding, and the formatting of the skill map and the reference list.
 
-import { choiceLetter, decodeMatch, decodeMulti, decodeOrder, decodeParts, encodeMatch, encodeMulti, encodeOrder, encodeParts, partLabel, type Answers, DONT_KNOW, type Attempt, type Grade, LEVEL_LABELS, MAX_COMMAND_CHARS, MAX_REFERENCE_BYTES, MAX_REFERENCES, type Level, type Misconception, type Phase, type QuestionSpec, type Subskill, type TargetLevel, TERMINAL_TIMEOUT_MS, type TerminalEntry, type Verdict, WIDGET_MARKER_RE, type Widget, type WorkspaceSnapshot, type WorkspaceSummary, isPlacementExam, isTerminalExercise } from "@get-ouroboros/metalearn-protocol";
+import { choiceLetter, decodeMatch, decodeMulti, decodeOrder, decodeParts, encodeMatch, encodeMulti, encodeOrder, encodeParts, partLabel, type Answers, DONT_KNOW, type Attempt, type Grade, LEVEL_LABELS, MAX_COMMAND_CHARS, DEFAULT_REFERENCE_BYTES, MAX_REFERENCES, type Level, type Misconception, type Phase, type QuestionSpec, type Subskill, type TargetLevel, TERMINAL_TIMEOUT_MS, type TerminalEntry, type Verdict, WIDGET_MARKER_RE, type Widget, type WorkspaceSnapshot, type WorkspaceSummary, isPlacementExam, isTerminalExercise } from "@get-ouroboros/metalearn-protocol";
 
 // --- workspaces and the session's cwd ---
 
@@ -399,7 +399,7 @@ export const recentAttempts = (attempts: readonly Attempt[], limit = 30) => atte
 export function chooseAttachments<T extends { name: string; size: number; lastModified: number }>(
 	current: readonly T[],
 	incoming: readonly T[],
-	limits: { maxBytes: number; maxFiles: number; existing?: number } = { maxBytes: MAX_REFERENCE_BYTES, maxFiles: MAX_REFERENCES },
+	limits: { maxBytes: number; maxFiles: number; existing?: number } = { maxBytes: DEFAULT_REFERENCE_BYTES, maxFiles: MAX_REFERENCES },
 ): { chosen: T[]; problems: string[] } {
 	const chosen = [...current];
 	const problems: string[] = [];

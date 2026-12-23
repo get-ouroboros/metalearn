@@ -15,9 +15,9 @@
 
 import { setPaneBanner, focusPrimaryPane, primaryPane } from "@get-ouroboros/ouroboros-web/extend";
 import { el, icon, ui } from "@get-ouroboros/ouroboros-web/ui";
-import { MAX_REFERENCE_BYTES, MAX_REFERENCES, type WorkspaceSummary } from "@get-ouroboros/metalearn-protocol";
+import { MAX_REFERENCES, type WorkspaceSummary } from "@get-ouroboros/metalearn-protocol";
 import { ask, chooseAttachments, currentSessionId, draftUploading, excerpt, formatSize, inLobby, learn, openWorkspace, subscribe, timeAgo, trackDraftUpload } from "@get-ouroboros/metalearn-client";
-import { failure, fileDropZone, phaseBadge, progressBar, readBase64 } from "./parts.ts";
+import { failure, fileDropZone, phaseBadge, progressBar, readBase64, sizeHint } from "./parts.ts";
 import s from "./workspace.module.css";
 
 let card: HTMLElement;
@@ -72,7 +72,7 @@ function buildAttachments(): HTMLElement {
 	const upload = async (files: File[]) => {
 		const sessionId = currentSessionId();
 		if (!sessionId || learn.plan?.plan?.workspaceId) return;
-		const r = chooseAttachments([], files, { maxBytes: MAX_REFERENCE_BYTES, maxFiles: MAX_REFERENCES, existing: learn.plan?.files.length ?? 0 });
+		const r = chooseAttachments([], files, { maxBytes: learn.maxFileBytes, maxFiles: MAX_REFERENCES, existing: learn.plan?.files.length ?? 0 });
 		const problems = [...r.problems];
 		error.textContent = problems.join(" ");
 		if (r.chosen.length === 0) return;
@@ -92,7 +92,7 @@ function buildAttachments(): HTMLElement {
 		// Another batch of the same chat may still be running; it keeps its own status line.
 		if (currentSessionId() === sessionId && draftUploading(sessionId) === 0) status.textContent = "";
 	};
-	box.append(fileDropZone({ hint: "Optional. PDFs, Markdown, text, code and images work best. Up to 25 MB each. The Planner reads them, and they become the course's references.", compact: true, onFiles: (files) => void upload(files) }));
+	box.append(fileDropZone({ hint: () => `Optional. PDFs, Markdown, text, code and images work best.${sizeHint()} The Planner reads them, and they become the course's references.`, compact: true, onFiles: (files) => void upload(files) }));
 	fileList = el("ul", s.attachments);
 	fileList.setAttribute("aria-live", "polite");
 	box.append(fileList, status, error);

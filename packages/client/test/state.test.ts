@@ -88,3 +88,16 @@ test("leaveCourse rejects when refused and the course stays", async () => {
 	await expect(state.leaveCourse("w1")).rejects.toThrow("can't leave");
 	answer = async () => ({ type: "learn.ok" });
 });
+
+test("the settings message sets the course file limit; one without maxUploadMB leaves it", () => {
+	expect(state.learn.maxFileBytes).toBe(25 * 1024 * 1024);
+	let notified = 0;
+	const off = state.subscribe(() => notified++);
+	const receive = handlers.get("settings")!;
+	receive({ type: "settings", settings: { maxUploadMB: 40 } });
+	expect(state.learn.maxFileBytes).toBe(40 * 1024 * 1024);
+	receive({ type: "settings", settings: {} });
+	expect(state.learn.maxFileBytes).toBe(40 * 1024 * 1024);
+	expect(notified).toBe(1);
+	off();
+});

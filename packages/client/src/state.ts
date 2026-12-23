@@ -3,7 +3,7 @@
 
 import type { SessionState, SessionSummary } from "@get-ouroboros/ouroboros-protocol";
 import { isOnline, onConnection, onServerMessage, onState, request, sessionId, switchSession } from "@get-ouroboros/ouroboros-client";
-import type { LearnClientMessage, LearnServerMessage, PlanSnapshot, WorkspaceSnapshot, WorkspaceSummary } from "@get-ouroboros/metalearn-protocol";
+import { DEFAULT_REFERENCE_BYTES, type LearnClientMessage, type LearnServerMessage, type PlanSnapshot, type WorkspaceSnapshot, type WorkspaceSummary } from "@get-ouroboros/metalearn-protocol";
 import { isLobby, workspaceForCwd } from "./learn.ts";
 
 type Listener = () => void;
@@ -18,6 +18,9 @@ export const learn = {
 	canLeave: true,
 	/** Whether the composer's /demo command is enabled (dev mode), from learn.config. */
 	demos: false,
+	/** The largest course file this user may upload, from upstream's `settings` message (their maxUploadMB); a server
+	 *  without settings sends none. */
+	maxFileBytes: DEFAULT_REFERENCE_BYTES,
 	snapshots: new Map<string, WorkspaceSnapshot>(),
 	/** The viewed session's working directory, once the first state arrived. */
 	cwd: undefined as string | undefined,
@@ -224,6 +227,12 @@ export function initState() {
 	onServerMessage<{ type: "sessions"; sessions: SessionSummary[] }>("sessions", (m) => {
 		learn.sessions = m.sessions.map(({ id, cwd, busy }) => ({ id, cwd, busy }));
 		syncPlan();
+		notify();
+	});
+	onServerMessage<{ type: "settings"; settings: { maxUploadMB?: number } }>("settings", (m) => {
+		const mb = m.settings.maxUploadMB;
+		if (mb === undefined) return;
+		learn.maxFileBytes = mb * 1024 * 1024;
 		notify();
 	});
 	// Upstream runs only the last handler registered for a learn.* type: read `learn` elsewhere, don't register another.

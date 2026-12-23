@@ -225,6 +225,21 @@ test("the sidebar's version is this package's by default, or the host's version 
 	}
 });
 
+test("course files follow each user's maxUploadMB setting", async () => {
+	const { m } = await startMulti();
+	const course = m.store.createWorkspace({ name: "C", owner: "alice" });
+	const a = await connect(m, "alice");
+	try {
+		await a.waitFor((x) => x.type === "settings");
+		a.ws.send(JSON.stringify({ type: "setSettings", settings: { maxUploadMB: 1 } }));
+		await a.waitFor((x) => x.type === "settings" && x.settings.maxUploadMB === 1);
+		a.ws.send(JSON.stringify({ type: "learn.addFile", id: "f1", workspaceId: course.id, name: "big", data: Buffer.alloc(1024 * 1024 + 1).toString("base64") }));
+		expect((await a.waitFor((x) => x.type === "rejected" && x.id === "f1")).message).toBe("The file is larger than 1 MB.");
+	} finally {
+		a.close();
+	}
+});
+
 test("settings and feedback are kept per user under userDir (default <home>/users/<encoded id>)", async () => {
 	const { m, base } = await startMulti();
 	const a = await connect(m, "alice");

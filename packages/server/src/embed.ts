@@ -316,6 +316,9 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 		const feedbackOf = perUser((p) => new FeedbackStore(join(userDir(p), "feedback.jsonl")));
 		// agy reaches the tutor's tools over HTTP MCP on this server; the base is set once it is listening.
 		const agy = options.agy ? new AgyToolBridge() : undefined;
+		// The owner's attachment limit from their settings (the host's without authenticate), for the files of messages and
+		// of courses. A hosted server has no settings, so both keep their defaults.
+		const maxFileBytes = settings && ((owner: string | undefined) => (authenticate && owner !== undefined ? settingsOf(owner) : settings).get().maxUploadMB * 1024 * 1024);
 		const deps: SessionDeps = {
 			...(agy && { agy }),
 			store,
@@ -340,8 +343,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			forceTutor: options.tutor,
 			onUsage: options.onUsage,
 			...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }),
-			// The owner's attachment limit from their settings (the host's without authenticate); a hosted server has none.
-			...(settings && { maxFileBytes: (owner: string | undefined) => (authenticate && owner !== undefined ? settingsOf(owner) : settings).get().maxUploadMB * 1024 * 1024 }),
+			...(maxFileBytes && { maxFileBytes }),
 		};
 		// metalearn's own policy and headers (the VM's), then the host's.
 		const csp = composed(vm ? vmPageCsp : undefined, options.contentSecurityPolicy);
@@ -368,7 +370,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			else manager.create(undefined, principal);
 		};
 		if (!authenticate) openFirst();
-		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, demos: options.demos ?? false, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), newChat: (id, principal) => newWorkspaceChat(deps, manager, id, principal), ...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }), multiUser: !!authenticate, deleteWorkspace: (id, principal) => deleteWorkspace(deps, manager, id, principal, { replace: true }), canAuthor: options.canAuthor, canLeave: options.canLeave, ...(agy && { agyTools: agy }), onError: (e) => warn(e.message) });
+		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, demos: options.demos ?? false, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), newChat: (id, principal) => newWorkspaceChat(deps, manager, id, principal), ...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }), multiUser: !!authenticate, deleteWorkspace: (id, principal) => deleteWorkspace(deps, manager, id, principal, { replace: true }), canAuthor: options.canAuthor, canLeave: options.canLeave, ...(maxFileBytes && { maxFileBytes }), ...(agy && { agyTools: agy }), onError: (e) => warn(e.message) });
 		const s = (server = startServer({
 			sessions: manager,
 			port: options.port ?? 0,

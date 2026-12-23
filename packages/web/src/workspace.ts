@@ -11,7 +11,7 @@
 
 import { confirmDialog, el, icon, ui } from "@get-ouroboros/ouroboros-web/ui";
 import { type ActionButton, addComposerButton, addPanel, type Panel } from "@get-ouroboros/ouroboros-web/extend";
-import { MAX_NOTE_CHARS, MAX_REFERENCE_BYTES, MAX_REFERENCES, type Reference, type WorkspaceSnapshot, openClosedBook } from "@get-ouroboros/metalearn-protocol";
+import { MAX_NOTE_CHARS, MAX_REFERENCES, type Reference, type WorkspaceSnapshot, openClosedBook } from "@get-ouroboros/metalearn-protocol";
 import {
 	formatSize,
 	groupByBranch,
@@ -33,7 +33,7 @@ import {
 	openSession,
 	subscribe,
 } from "@get-ouroboros/metalearn-client";
-import { failure, field, fileDropZone, input, LINK_ICON, phaseBadge, progressBar, readBase64, textarea, verdictChip } from "./parts.ts";
+import { failure, field, fileDropZone, input, LINK_ICON, phaseBadge, progressBar, readBase64, sizeHint, textarea, verdictChip } from "./parts.ts";
 import { onOpenCount } from "./widgets.ts";
 import s from "./workspace.module.css";
 
@@ -333,8 +333,8 @@ async function uploadEach(workspaceId: string, files: File[], count: number) {
 			dismiss.type = "button";
 			dismiss.addEventListener("click", () => row.remove());
 		};
-		if (file.size > MAX_REFERENCE_BYTES) {
-			fail(`Too large: files can be up to ${formatSize(MAX_REFERENCE_BYTES)}.`);
+		if (file.size > learn.maxFileBytes) {
+			fail(`Too large: files can be up to ${formatSize(learn.maxFileBytes)}.`);
 			continue;
 		}
 		if (count >= MAX_REFERENCES) {
@@ -366,7 +366,7 @@ function uploadHere(files: File[]) {
 
 function buildReferences(): HTMLElement {
 	const root = tabPanels.references;
-	const drop = fileDropZone({ heading: "Drop files here", hint: "PDFs, Markdown, text, code and images work best. Up to 25 MB each.", onFiles: uploadHere });
+	const drop = fileDropZone({ heading: "Drop files here", hint: () => `PDFs, Markdown, text, code and images work best.${sizeHint()}`, onFiles: uploadHere });
 	uploads = el("ul", s.uploads);
 	uploads.setAttribute("aria-live", "polite");
 

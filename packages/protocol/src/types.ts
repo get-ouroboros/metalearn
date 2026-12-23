@@ -98,8 +98,11 @@ export interface WorkspaceContent {
 	references: WorkspaceContentReference[];
 }
 
-/** Largest reference file the page may upload (decoded). */
-export const MAX_REFERENCE_BYTES = 25 * 1024 * 1024;
+/** Largest course file (draft or reference, decoded) the page may upload when the host has no settings (a hosted
+ *  server). Where there are settings, their "Max upload size" (maxUploadMB) is the limit instead. */
+export const DEFAULT_REFERENCE_BYTES = 25 * 1024 * 1024;
+/** Largest reference file the store accepts: the most any maxUploadMB setting allows (upstream's MAX_UPLOAD_MB). */
+export const MAX_REFERENCE_BYTES = 100 * 1024 * 1024;
 /** Most references per workspace. */
 export const MAX_REFERENCES = 100;
 /** Largest pasted note. */
@@ -559,7 +562,8 @@ export interface CoursePlan {
 export const MAX_PLAN_NOTES_CHARS = 4000;
 
 /** A file attached to a lobby chat while planning: <home>/drafts/<sessionId>/<name>. It becomes a reference of the
- *  course created from the chat's plan. At most MAX_REFERENCES per chat, each at most MAX_REFERENCE_BYTES. */
+ *  course created from the chat's plan. At most MAX_REFERENCES per chat, each at most MAX_REFERENCE_BYTES (the page's
+ *  uploads are limited further: see DEFAULT_REFERENCE_BYTES). */
 export interface DraftFile {
 	name: string;
 	/** Absolute path (the Planner reads it with Read). */
@@ -644,7 +648,7 @@ export type LearnClientMessage =
 /** Server -> client. */
 export type LearnServerMessage =
 	/** What the page may offer; sent first on connect. `demos`: the composer's /demo command is enabled (dev mode). */
-	| { type: "learn.config"; id?: string; demos: boolean }
+	| { type: "learn.config"; id?: string; demos: boolean; }
 	/** Every workspace, most recently updated first; sent on connect and after any change. */
 	| { type: "learn.workspaces"; id?: string; workspaces: WorkspaceSummary[]; root: string; /** False when the host does not let this user author courses (LearnPageOptions.canAuthor): the page hides the plan card's attachments and create button. Absent: true. */ canAuthor?: boolean; /** False when the host does not let this user leave courses (LearnPageOptions.canLeave): the page hides the "Leave course" action. Absent: true. */ canLeave?: boolean }
 	/** One workspace in full; sent on learn.get (as the reply) and to every client after a change to it. */

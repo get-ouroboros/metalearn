@@ -2,7 +2,7 @@
 
 import { el, flash, icon, ui } from "@get-ouroboros/ouroboros-web/ui";
 import type { Phase, Verdict } from "@get-ouroboros/metalearn-protocol";
-import { PHASE_LABEL, percent, stripDataUrl, VERDICT_LABEL } from "@get-ouroboros/metalearn-client";
+import { learn, PHASE_LABEL, percent, stripDataUrl, subscribe, VERDICT_LABEL } from "@get-ouroboros/metalearn-client";
 import s from "./workspace.module.css";
 
 export const DASH_ICON = { d: "M4.5 8h7" };
@@ -65,15 +65,23 @@ export function failure(e: unknown): string {
 	return message;
 }
 
+/** " Up to 10 MB each." for a drop zone's hint. */
+export const sizeHint = () => ` Up to ${learn.maxFileBytes / 1024 / 1024} MB each.`;
+
 /**
  * A drop zone with a "Choose files" button (the hidden picker's trigger) and depth-tracked drag highlighting.
  * The zone is marked `data-drop-target`: upstream's pane also takes dropped files for the composer, and ignores drags
  * and drops inside such an element (inert outside a pane).
+ * `hint` is read again whenever the store changes, so a limit it names stays current. The zone is meant to be built once.
  */
-export function fileDropZone(opts: { heading?: string; hint: string; compact?: boolean; onFiles: (files: File[]) => void }): HTMLElement {
+export function fileDropZone(opts: { heading?: string; hint: () => string; compact?: boolean; onFiles: (files: File[]) => void }): HTMLElement {
 	const drop = el("div", opts.compact ? `${s.drop} ${s.dropCompact}` : s.drop);
 	if (opts.heading) drop.append(el("strong", null, opts.heading));
-	drop.append(el("p", s.muted, opts.hint));
+	const hint = drop.appendChild(el("p", s.muted, opts.hint()));
+	subscribe(() => {
+		const text = opts.hint();
+		if (hint.textContent !== text) hint.textContent = text;
+	});
 	const picker = drop.appendChild(el("input"));
 	picker.type = "file";
 	picker.multiple = true;

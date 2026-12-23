@@ -20,7 +20,7 @@ import {
 	MAX_COMMAND_CHARS,
 	MAX_TERMINAL_OUTPUT,
 	MAX_NOTE_CHARS,
-	MAX_REFERENCE_BYTES,
+	DEFAULT_REFERENCE_BYTES,
 	MAX_TERMINAL_ENTRIES,
 	TerminalEntry,
 	TUTOR,
@@ -67,6 +67,9 @@ export interface LearnPageOptions {
 	/** The most open chats one workspace may have for its owner, reported as `maxPerWorkspace` in `learn.chats`. The
 	 *  cap itself is enforced by `newChat`. Default: no cap. */
 	maxChatsPerWorkspace?: number;
+	/** The largest course file (`learn.addDraftFile`, `learn.addFile`) `principal` may upload, in bytes, asked at each
+	 *  upload so a changed setting applies at once (the Settings page's maxUploadMB). Default: DEFAULT_REFERENCE_BYTES. */
+	maxFileBytes?: (principal: string | undefined) => number;
 	/** Where a failed background turn is reported. Default: console.error. */
 	onError?: (e: Error) => void;
 	/** The learner's shells for terminal exercises; undefined turns them off (--no-run-code). */
@@ -151,13 +154,13 @@ function sessionId(msg: Msg): string {
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 /** The bytes of a base64 string (no data: prefix), refusing an oversize or malformed one before decoding. */
-export function decodeBase64(data: unknown): Uint8Array {
+export function decodeBase64(data: unknown, maxBytes = DEFAULT_REFERENCE_BYTES): Uint8Array {
 	if (typeof data !== "string") throw new Error("The file data must be base64 text.");
 	// The encoded size is known before decoding anything: 4 characters per 3 bytes.
-	if (data.length > Math.ceil(MAX_REFERENCE_BYTES / 3) * 4) throw new Error(`The file is larger than ${MAX_REFERENCE_BYTES / 1024 / 1024} MB.`);
+	if (data.length > Math.ceil(maxBytes / 3) * 4) throw new Error(`The file is larger than ${maxBytes / 1024 / 1024} MB.`);
 	if (data.length % 4 !== 0 || !BASE64.test(data)) throw new Error("The file data is not valid base64.");
 	const bytes = Buffer.from(data, "base64");
-	if (bytes.byteLength > MAX_REFERENCE_BYTES) throw new Error(`The file is larger than ${MAX_REFERENCE_BYTES / 1024 / 1024} MB.`);
+	if (bytes.byteLength > maxBytes) throw new Error(`The file is larger than ${maxBytes / 1024 / 1024} MB.`);
 	return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
@@ -260,6 +263,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 	const onError = opts.onError ?? ((e: Error) => console.error(`metalearn: ${e.message}`));
 	// The page compares a session's cwd with `root` to tell the lobby, so it is the principal's own root.
 	const mayAuthor = (principal?: string) => opts.canAuthor?.(principal) ?? true;
+	const maxFileBytes = (principal?: string) => opts.maxFileBytes?.(principal) ?? DEFAULT_REFERENCE_BYTES;
 	// Leaving needs the host's deleteWorkspace: without it the page is told it can't, so it shows no action.
 	const mayLeave = (principal?: string) => !!opts.deleteWorkspace && (opts.canLeave?.(principal) ?? true);
 	const workspacesMessage = (principal?: string): LearnServerMessage => ({ type: "learn.workspaces", workspaces: store.listWorkspaces(principal), root: store.rootOf(principal), ...(!mayAuthor(principal) && { canAuthor: false }), ...(!mayLeave(principal) && { canLeave: false }) });
@@ -378,7 +382,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					authoring(ctx.principal);
 					const id = lobbySession(msg, ctx.principal);
 					const name = fileName(msg);
-					const data = decodeBase64(msg.data);
+					const data = decodeBase64(msg.data, maxFileBytes(ctx.principal));
 					if (!data.byteLength) throw new Error("The file is empty.");
 					store.addDraftFile(id, { name, data }, ctx.principal);
 					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
@@ -431,7 +435,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					const id = existing(workspaceId(msg), ctx.principal);
 					const name = fileName(msg);
 					const mimeType = text(msg, "mimeType", { max: 200, label: "file type" });
-					const data = decodeBase64(msg.data);
+					const data = decodeBase64(msg.data, maxFileBytes(ctx.principal));
 					if (!data.byteLength) throw new Error("The file is empty.");
 					store.addFile(id, { name, ...(mimeType && { mimeType }), data });
 					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);

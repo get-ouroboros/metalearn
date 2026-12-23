@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LearnStore, createTerminalRunner, type TerminalRunner, formatSubmission, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST } from "@get-ouroboros/metalearn-core";
 import { learnPage } from "../src/page.ts";
-import { MAX_COMMAND_CHARS, MAX_TERMINAL_OUTPUT, MAX_REFERENCE_BYTES, MAX_TERMINAL_ENTRIES, TUTOR, type LearnServerMessage } from "@get-ouroboros/metalearn-protocol";
+import { MAX_COMMAND_CHARS, MAX_TERMINAL_OUTPUT, DEFAULT_REFERENCE_BYTES, MAX_TERMINAL_ENTRIES, TUTOR, type LearnServerMessage } from "@get-ouroboros/metalearn-protocol";
 
 const dirs: string[] = [];
 const stores: LearnStore[] = [];
@@ -182,12 +182,49 @@ test("references: file base64 is checked before it is stored", () => {
 	expect(refused(send, file({ data: "abc" }))).toContain("valid base64");
 	expect(refused(send, file({ data: 7 }))).toContain("base64");
 	expect(refused(send, file({ data: "" }))).toContain("empty");
-	expect(refused(send, file({ data: "A".repeat(Math.ceil(MAX_REFERENCE_BYTES / 3) * 4 + 4) }))).toContain("larger");
+	expect(refused(send, file({ data: "A".repeat(Math.ceil(DEFAULT_REFERENCE_BYTES / 3) * 4 + 4) }))).toContain("larger");
 	expect(refused(send, file({ name: "../x" }))).toContain("slashes");
 	expect(refused(send, file({ name: "" }))).toContain("can't be empty");
 	expect(refused(send, file({ name: undefined }))).toContain("missing");
 	expect(refused(send, file({ mimeType: 5 }))).toContain("must be text");
 	expect(store.listReferences(ws.id)).toHaveLength(1);
+});
+
+const MB = 1024 * 1024;
+const sized = (bytes: number) => Buffer.alloc(bytes).toString("base64");
+
+test("course files: 25 MB each without maxFileBytes", () => {
+	const { send, store, live, ws } = setup();
+	live.set("lobby-1", { cwd: store.workspacesRoot });
+	for (const msg of [{ type: "learn.addFile", workspaceId: ws.id }, { type: "learn.addDraftFile", sessionId: "lobby-1" }]) {
+		send({ ...msg, name: "fits", data: sized(DEFAULT_REFERENCE_BYTES) });
+		expect(refused(send, { ...msg, name: "over", data: sized(DEFAULT_REFERENCE_BYTES + 1) })).toBe("The file is larger than 25 MB.");
+	}
+});
+
+test("course files: maxFileBytes is asked per principal at each upload, below or above the default", () => {
+	const { store } = setup();
+	const limits: Record<string, number> = { alice: 1 * MB, bob: 30 * MB };
+	const page = learnPage(store, {
+		sessions: { all: (p?: string) => [{ id: `lobby-${p}`, owner: p, session: { cwd: store.rootOf(p) } }] } as never,
+		openWorkspace: () => ({ sessionId: "s" }),
+		newChat: () => ({ sessionId: "c" }),
+		multiUser: true,
+		maxFileBytes: (p) => limits[p!]!,
+	});
+	const workspaces = { alice: store.createWorkspace({ name: "A", owner: "alice" }), bob: store.createWorkspace({ name: "B", owner: "bob" }) };
+	const sendAs = (user: "alice" | "bob") => (msg: Record<string, unknown>) => page.onMessage(msg as never, { principal: user, reply: () => {} });
+	const messages = (user: "alice" | "bob") => [{ type: "learn.addFile", workspaceId: workspaces[user].id }, { type: "learn.addDraftFile", sessionId: `lobby-${user}` }];
+	for (const msg of messages("alice")) {
+		sendAs("alice")({ ...msg, name: "fits", data: sized(MB) });
+		expect(refused(sendAs("alice"), { ...msg, name: "over", data: sized(MB + 1) })).toBe("The file is larger than 1 MB.");
+	}
+	for (const msg of messages("bob")) {
+		sendAs("bob")({ ...msg, name: "big", data: sized(26 * MB) });
+		expect(refused(sendAs("bob"), { ...msg, name: "over", data: sized(30 * MB + 1) })).toBe("The file is larger than 30 MB.");
+	}
+	limits.alice = 2 * MB;
+	for (const msg of messages("alice")) sendAs("alice")({ ...msg, name: "now-fits", data: sized(MB + 1) });
 });
 
 test("references: notes, links, removal", () => {

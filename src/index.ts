@@ -133,6 +133,8 @@ const stores = new SessionStores(onSaveError);
 const settings = new SettingsStore(settingsPath(APP_NAME));
 // The agy tutor reaches the tutor's tools over HTTP MCP on this server; the base is set once it is listening.
 const agyBridge = new AgyToolBridge();
+// The Settings page's attachment limit, for the files of messages and of courses.
+const maxFileBytes = () => settings.get().maxUploadMB * 1024 * 1024;
 const deps: SessionDeps = {
 	agy: agyBridge,
 	store,
@@ -145,7 +147,7 @@ const deps: SessionDeps = {
 	onNotice: printWarning,
 	onSaveError,
 	feedback,
-	maxFileBytes: () => settings.get().maxUploadMB * 1024 * 1024,
+	maxFileBytes,
 };
 
 const wakeLock = new WakeLock(settings.get());
@@ -201,7 +203,7 @@ process.on("unhandledRejection", crash);
 // The learner's shells for terminal exercises; --no-run-code turns them off.
 const terminal = cfg.code === "off" ? undefined : createTerminalRunner();
 process.on("exit", () => terminal?.closeAll());
-const page = learnPage(store, { sessions, agyTools: agyBridge, terminal, vm: cfg.vm, demos: !compiled, openWorkspace: (id) => openWorkspace(deps, sessions, id), newChat: (id) => newWorkspaceChat(deps, sessions, id), deleteWorkspace: (id) => deleteWorkspace(deps, sessions, id, undefined, { replace: true }), onError: (e) => printWarning(e.message) });
+const page = learnPage(store, { sessions, agyTools: agyBridge, terminal, vm: cfg.vm, demos: !compiled, maxFileBytes, openWorkspace: (id) => openWorkspace(deps, sessions, id), newChat: (id) => newWorkspaceChat(deps, sessions, id), deleteWorkspace: (id) => deleteWorkspace(deps, sessions, id, undefined, { replace: true }), onError: (e) => printWarning(e.message) });
 const isPortTaken = (e: unknown) => (e as { code?: string }).code === "EADDRINUSE";
 // Set when a /restart or a quit begins; the key handler, rebuild and restart check it.
 let quitting = false;
