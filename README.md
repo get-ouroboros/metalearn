@@ -2,7 +2,7 @@
 
 A Socratic learning harness with a local web UI, built on the [ouroboros](https://github.com/get-ouroboros/ouroboros) packages and the Claude Agent SDK. The tutor can also run on a Google Antigravity model (`--model agy:<id>`; needs the `agy` CLI 1.5.5+, signed in; `agy models` lists ids, effort is part of the id). The agy tutor is read-only (no code running, no host terminal exercises; VM exercises work) and works on macOS only for now.
 
-You create a **learning workspace**, upload references (files, pasted notes, links) and take a **placement quiz**. Then a **Tutor** agent teaches you: it asks questions that make you predict, explain and apply, instead of lecturing. It puts **exams**, **questions** and **exercises** in the chat as interactive widgets and tracks a skill map, raising a level only on evidence. The teaching method is adapted from Jane Street's [socratic-tutor](https://github.com/janestreet/agent_skills/tree/master/socratic-tutor) skill (MIT; see [third_party/socratic-tutor](packages/core/third_party/socratic-tutor)).
+You create a **learning workspace**, upload references (files, pasted notes, links) and take a **placement quiz**. Then a **Tutor** agent teaches you: it asks questions that make you predict, explain and apply, instead of lecturing. It puts **exams**, **questions** and **exercises** in the chat as interactive widgets and tracks a skill map, raising a level only on evidence. A course in progress can be updated too: add references, or chat with its Planner to revise it. The teaching method is adapted from Jane Street's [socratic-tutor](https://github.com/janestreet/agent_skills/tree/master/socratic-tutor) skill (MIT; see [third_party/socratic-tutor](packages/core/third_party/socratic-tutor)).
 
 ## Install
 

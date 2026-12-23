@@ -4,10 +4,10 @@
 
 ```
 ~/.metalearn/
-  metalearn.db                   workspaces, course plans, references, skill maps, widgets, terminal logs, attempts, misconceptions, phase history
+  metalearn.db                   workspaces, course plans, references, skill maps, widgets, terminal logs, attempts, misconceptions, phase history, course changes
   workspaces/<id>/references/    uploaded files and notes (read by the tutor)
   workspaces/<id>/scratch/       the tutor's working directory for running code
-  drafts/<session>/              files attached to a lobby chat while planning (moved into the course's references on creation)
+  drafts/<session>/              files attached to a lobby chat while planning or revising (moved into the course's references when the course is created or updated)
   sessions/                      saved ouroboros sessions (the conversation and transcript, for resuming)
 ```
 
@@ -16,6 +16,8 @@ The browser VM for [VM exercises](./running-code#vm-exercises) downloads its Alp
 Files attached to a chat or added to a course can be up to the Settings page's **Max upload size** (10 MB by default, at most 100). When metalearn runs from a source checkout (`bun start` or `bun run install-dev`), the setting is hidden and doesn't apply: a course file can be up to 380 MB, and so can the files of one message together, which is about the most a browser can send at once.
 
 Sessions run in their workspace's folder; the sidebar lists them all together, titled with their workspace's name. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) is where courses are planned: its Planner can read only the files attached to that chat, and the card above the chat lists your existing workspaces to open. Open planning chats come back at the next launch, and metalearn starts on the one you were viewing; a chat you close stays closed, and one you never used is dropped.
+
+A course's planner chat is a lobby session like the one it was planned in: its Planner reads only the files attached to that chat and the course's references. Files attached there wait in `drafts/<session>/` until you press **Update course** or **Add to course**. Changes made to a course outside the tutor's chat (a reference added or removed, an applied revision) are logged in the database once it has left setup, so the tutor can be told about them.
 
 Leaving a course deletes its workspace: the database rows, the folder under `workspaces/`, and the chats open in it. The saved transcripts of those chats stay in `sessions/`.
 
