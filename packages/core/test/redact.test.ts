@@ -255,6 +255,12 @@ test("the Planner's calls: plan_save stays, for the plan card to replace, once c
 	}
 });
 
+test("the Planner's archive_extract and pdf_read calls are dropped, under raw and prettified names", () => {
+	for (const name of ["mcp__plan__pdf_read", "mcp__plan__archive_extract", "plan pdf read", "plan archive extract", "pdf_read"]) {
+		expect(r(tool(name, { status: "completed", input: { file: "x" }, output: "page text" }))).toBeUndefined();
+	}
+});
+
 test("redacting() with show on passes every event through unchanged, held text included; off redacts as before", async () => {
 	let show = true;
 	const events: AgentEvent[] = [

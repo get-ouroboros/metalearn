@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LearnStore } from "../src/db.ts";
 import { createLearnServer, createPlanServer, LEARN_TOOLS, learnTool, learnTools, PLAN_TOOLS, planTools, SIDE_TOOLS, TUTOR_TOOLS } from "../src/tools.ts";
+import { makePdf } from "./make-pdf.ts";
 import { DONT_KNOW, PLAN_MARKER_RE, widgetMarker } from "@get-ouroboros/metalearn-protocol";
 
 const homes: string[] = [];
@@ -515,6 +516,46 @@ test("plan tools: plan_get shows the plan and the files, plan_save validates and
 	expect(refused.isError).toBe(true);
 	expect(refused.text).toContain("already turned into a course");
 	expect(createPlanServer(store, "lobby-1").name).toBe("plan");
+});
+
+test("plan tools: archive_extract and pdf_read open only attached files; plan_get marks archives", async () => {
+	const home = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-plan-files-")));
+	homes.push(home);
+	const store = new LearnStore(home);
+	stores.push(store);
+	const tools = planTools(store, "lobby-1", "alice");
+	const call = async (name: string, args: Record<string, unknown> = {}) => {
+		const r = await tools.find((x) => x.name === name)!.handler(args as never, {});
+		return { text: r.content.map((c) => (c.type === "text" ? c.text : "")).join(""), isError: r.isError === true };
+	};
+	const pdf = store.addDraftFile("lobby-1", { name: "slides.pdf", data: makePdf([["Gradient descent"]]) });
+	for (const name of ["lectures.zip", "old.rar", "code.tar.gz"]) store.addDraftFile("lobby-1", { name, data: new Uint8Array([1]) });
+	const listed = (await call("plan_get")).text;
+	expect(listed).toContain("lectures.zip (1 B): a .zip, extract it with archive_extract");
+	for (const name of ["old.rar", "code.tar.gz"]) expect(listed).toContain(`${name} (1 B): an archive that can't be read here`);
+	for (const file of ["slides.pdf", pdf.path]) expect((await call("pdf_read", { file })).text).toContain("--- Page 1 ---\nGradient descent");
+	const outside = join(home, "outside.pdf");
+	writeFileSync(outside, makePdf([["secret"]]));
+	for (const file of [outside, "../../outside.pdf"]) {
+		const r = await call("pdf_read", { file });
+		expect(r.isError).toBe(true);
+		expect(r.text).toContain("no attached file");
+		expect(r.text).not.toContain("secret");
+	}
+	const bad = await call("pdf_read", { file: "slides.pdf", pages: "9" });
+	expect([bad.isError, bad.text]).toEqual([true, "Failed: Page 9 is past the end: the PDF has 1 pages."]);
+	const extracted: unknown[] = [];
+	store.extractDraftArchive = async (...args) => {
+		extracted.push(args);
+		return [pdf];
+	};
+	const out = await call("archive_extract", { file: "lectures.zip" });
+	expect(extracted).toEqual([["lobby-1", "lectures.zip", "alice"]]);
+	expect(out.text).toContain(`- ${pdf.path} (`);
+	store.extractDraftArchive = async () => {
+		throw new Error("the zip is damaged");
+	};
+	expect(await call("archive_extract", { file: "lectures.zip" })).toEqual({ text: "Failed: the zip is damaged", isError: true });
 });
 
 test("plan tools: plan_save records the session's owner on the plan", async () => {

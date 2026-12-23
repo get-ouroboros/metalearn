@@ -92,7 +92,7 @@ function buildAttachments(): HTMLElement {
 		// Another batch of the same chat may still be running; it keeps its own status line.
 		if (currentSessionId() === sessionId && draftUploading(sessionId) === 0) status.textContent = "";
 	};
-	box.append(fileDropZone({ hint: () => `Optional. PDFs, Markdown, text, code and images work best.${sizeHint()} The Planner reads them, and they become the course's references.`, compact: true, onFiles: (files) => void upload(files) }));
+	box.append(fileDropZone({ hint: () => `Optional. PDFs, Markdown, text, code and images work best, and a .zip of them works too.${sizeHint()} The Planner reads them, and they become the course's references.`, compact: true, onFiles: (files) => void upload(files) }));
 	fileList = el("ul", s.attachments);
 	fileList.setAttribute("aria-live", "polite");
 	box.append(fileList, status, error);

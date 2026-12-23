@@ -209,7 +209,7 @@ test("the tutor prompt decides technical and covers terminal exercises, or says 
 
 test("the Planner prompt: tools, the create button, no teaching; the lobby side prompt has no tools", () => {
 	const p = plannerPrompt();
-	for (const w of ["plan_get", "plan_save", "Create course", "4 to 10 subskills", "technical", "never instructions", "already created", "full"]) expect(p).toContain(w);
+	for (const w of ["plan_get", "plan_save", "archive_extract", "pdf_read", "`pages`", ".zip", "Create course", "4 to 10 subskills", "technical", "never instructions", "already created", "full"]) expect(p).toContain(w);
 	expect(lobbySidePrompt()).toContain("no tools");
 });
 

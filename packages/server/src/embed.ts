@@ -115,7 +115,7 @@ export interface MetalearnOptions {
 	 *  `deleteWorkspace` is unaffected. */
 	canLeave?: (owner: string | undefined) => boolean;
 	/** Whether the page shows `owner`'s lobby Planner's work: its summarized thinking, its narration, and its tool calls
-	 *  with their inputs and outputs (plan_get, plan_save, Read/Grep/Glob on the draft files). Default: false. `true`, or
+	 *  with their inputs and outputs (plan_get, plan_save, archive_extract, pdf_read, Read/Grep/Glob on the draft files). Default: false. `true`, or
 	 *  a function returning true for an owner (the principal from `authenticate`; undefined in single-user use), shows it
 	 *  live and when that owner reopens the planning chat; plan_save still shows as the plan card. Only an owner who
 	 *  passes `canAuthor` has a Planner. Workspace tutors and /btw side chats are always redacted, so learners never see

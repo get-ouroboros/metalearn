@@ -368,7 +368,7 @@ const byName = (servers: McpSdkServerConfigWithInstance[]) => Object.fromEntries
  *  permission mode with its canUseTool, and the feedback server and every hook (the feedback tool's, AskUserQuestion's).
  *  The workspace tutor (not a side chat) gets one more Stop hook, after upstream's: askInWidgets.
  *  Upstream's tools are replaced; it brings no agents, as tutorBackendOptions leaves the reviewers out.
- *  A session without a workspace (the lobby) gets the Planner: the `plan` tools (plan_get, plan_save), Read, Grep and Glob
+ *  A session without a workspace (the lobby) gets the Planner: the `plan` tools (PLAN_TOOLS), Read, Grep and Glob
  *  limited by rule to the chat's draft files, no shell, no edits. Its /btw side chat has no tools at all.
  *  The prompt and servers come from tutorSetup, shared with the agy backend. */
 export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean): Options {

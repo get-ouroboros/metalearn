@@ -34,8 +34,8 @@ function learnName(name: string): string | undefined {
 function planName(name: string): string | undefined {
 	const prefix = `mcp__${PLAN_SERVER}__`;
 	if (name.startsWith(prefix)) return name.slice(prefix.length);
-	const bare = name.replaceAll(" ", "_").replace(/^plan_(?=plan_)/, "");
-	return (PLAN_TOOLS as readonly string[]).includes(bare) ? bare : undefined;
+	const spaced = name.replaceAll(" ", "_");
+	return [spaced, spaced.replace(/^plan_/, "")].find((bare) => (PLAN_TOOLS as readonly string[]).includes(bare));
 }
 
 /** The tools that show a widget: their input holds the answer key. */

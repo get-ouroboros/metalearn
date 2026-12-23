@@ -6,9 +6,11 @@
 import { createSdkMcpServer, type McpSdkServerConfigWithInstance, type SdkMcpToolDefinition, tool } from "@anthropic-ai/claude-agent-sdk";
 import { toolUseIdOf } from "@get-ouroboros/ouroboros-core";
 import { realpathSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { answerLines, choiceLetter, decodeParts, partLabel, ANSWER_FORMATS, type Attempt, CHECKS, DONT_KNOW, EXAM_PURPOSES, type ExercisePayload, EXERCISE_FORMATS, isVmExercise, LEVEL_LABELS, MAX_VM_SCRIPT_CHARS, TERMINAL_ENVIRONMENTS, VM_FEATURES, VM_MAX_NODES, VM_MIN_NODES, VM_NODE_NAME, vmNodeAddress, VM_LAB_SUBNET, type VmScriptResult, MAX_PLAN_NOTES_CHARS, planMarker, isClosedBook, type Level, type LearnStoreApi, type QuestionSpec, SCRATCH_DIR, type Subskill, TERMINAL_TIMEOUT_MS, type ValidationErrorLike, VERDICTS, type Widget, widgetMarker, type WidgetPayload } from "@get-ouroboros/metalearn-protocol";
+import { answerLines, choiceLetter, decodeParts, partLabel, ANSWER_FORMATS, type Attempt, CHECKS, DONT_KNOW, EXAM_PURPOSES, type ExercisePayload, EXERCISE_FORMATS, isVmExercise, LEVEL_LABELS, MAX_VM_SCRIPT_CHARS, TERMINAL_ENVIRONMENTS, VM_FEATURES, VM_MAX_NODES, VM_MIN_NODES, VM_NODE_NAME, vmNodeAddress, VM_LAB_SUBNET, type VmScriptResult, MAX_PLAN_NOTES_CHARS, planMarker, isClosedBook, type DraftFile, type Level, type LearnStoreApi, type QuestionSpec, SCRATCH_DIR, type Subskill, TERMINAL_TIMEOUT_MS, type ValidationErrorLike, VERDICTS, type Widget, widgetMarker, type WidgetPayload } from "@get-ouroboros/metalearn-protocol";
+import { PDF_MAX_PAGES, readPdf } from "./pdf.ts";
 import { fenced, terminalLogLines } from "./prompts.ts";
 import { multiQuestionProblem, singleQuestionProblem } from "./question-guard.ts";
 
@@ -39,10 +41,10 @@ export const TUTOR_TOOLS: readonly LearnToolName[] = LEARN_TOOLS;
 /** Side questions (read-only): the tutor's state and the widgets, nothing that changes the course. */
 export const SIDE_TOOLS: readonly LearnToolName[] = ["workspace_status", "widget_get"];
 
-/** The Planner's server (a lobby session's tools): plan_get and plan_save. */
+/** The Planner's server (a lobby session's tools): the plan, and reading the attached archives and PDFs. */
 export const PLAN_SERVER = "plan";
 export const planTool = (name: string) => `mcp__${PLAN_SERVER}__${name}`;
-export const PLAN_TOOLS = ["plan_get", "plan_save"] as const;
+export const PLAN_TOOLS = ["plan_get", "plan_save", "archive_extract", "pdf_read"] as const;
 export type PlanToolName = (typeof PLAN_TOOLS)[number];
 
 type Result = Awaited<ReturnType<SdkMcpToolDefinition["handler"]>>;
@@ -54,10 +56,10 @@ const isValidationError = (e: unknown): e is ValidationErrorLike => e instanceof
 
 /** Runs a handler, turning any error (a ValidationError lists every problem) into an MCP error result. */
 const guarded =
-	<A>(fn: (args: A, extra: unknown) => Result) =>
+	<A>(fn: (args: A, extra: unknown) => Result | Promise<Result>) =>
 	async (args: A, extra?: unknown): Promise<Result> => {
 		try {
-			return fn(args, extra);
+			return await fn(args, extra);
 		} catch (e) {
 			return fail(isValidationError(e) ? e.message : `Failed: ${e instanceof Error ? e.message : String(e)}`);
 		}
@@ -595,6 +597,23 @@ const realPath = (p: string) => {
 	}
 };
 
+/** What plan_get adds after an attached archive, which Read can't open. */
+function archiveNote(name: string): string {
+	if (/\.zip$/i.test(name)) return ": a .zip, extract it with archive_extract before anything in it can be read";
+	if (/\.(rar|7z|tar|tgz|tbz2?|txz|gz|bz2|xz|zst)$/i.test(name)) return ": an archive that can't be read here, ask the learner for a .zip or the files themselves";
+	return "";
+}
+
+/** An attached file by its name or the path plan_get lists. Only these are opened, never a path as the model gave it. */
+function draftFile(store: LearnStoreApi, sessionId: string, file: string): DraftFile {
+	const files = store.listDraftFiles(sessionId);
+	const found = files.find((f) => f.name === file || f.path === file || realPath(f.path) === file);
+	if (!found) throw new Error(`There is no attached file "${file}". Attached: ${files.map((f) => f.name).join(", ") || "none"}.`);
+	return found;
+}
+
+const fileLine = (f: DraftFile) => `- ${realPath(f.path)} (${fmtBytes(f.size)})${archiveNote(f.name)}`;
+
 /** What plan_get returns: the plan as saved (or none) and the attached files. */
 export function planText(store: LearnStoreApi, sessionId: string): string {
 	const snap = store.planSnapshot(sessionId);
@@ -611,8 +630,8 @@ export function planText(store: LearnStoreApi, sessionId: string): string {
 	lines.push("");
 	if (!snap.files.length) lines.push("Attached files: none.");
 	else {
-		lines.push("Attached files (the learner's data, read them with Read by absolute path; they become the course's references):");
-		for (const f of snap.files) lines.push(`- ${realPath(f.path)} (${fmtBytes(f.size)})`);
+		lines.push("Attached files (the learner's data; read PDFs with pdf_read and other files with Read by absolute path; they become the course's references):");
+		lines.push(...snap.files.map(fileLine));
 	}
 	return lines.join("\n");
 }
@@ -653,6 +672,27 @@ export function planTools(store: LearnStoreApi, sessionId: string, owner?: strin
 				return ok(`Saved the plan as revision ${plan.revision}. ${planMarker(plan.revision)} The learner sees it as a card in the chat; do not repeat it, say in a sentence or two what changed.`);
 			}),
 			{ annotations: { title: "Save the course plan", ...WRITE } },
+		),
+		tool(
+			"archive_extract",
+			"Extract an attached .zip: the archive is replaced by the files in it, which become course references. Returns their absolute paths.",
+			{ file: z.string().describe("The attached .zip: its name, or its absolute path as plan_get lists it.") },
+			guarded(async ({ file }) => {
+				const zip = draftFile(store, sessionId, file);
+				const files = await store.extractDraftArchive(sessionId, zip.name, owner);
+				return ok([`Extracted ${zip.name}, which is replaced by these files (the learner's data; they become the course's references):`, ...files.map(fileLine)].join("\n"));
+			}),
+			{ annotations: { title: "Extract an attached archive", ...WRITE } },
+		),
+		tool(
+			"pdf_read",
+			`Read the text of an attached PDF: its page count, outline and a range of pages (at most ${PDF_MAX_PAGES} per call). Works on PDFs too large for Read. It shows no figures and no text of scanned pages: use Read with \`pages\` for those.`,
+			{
+				file: z.string().describe("The attached PDF: its name, or its absolute path as plan_get lists it."),
+				pages: z.string().optional().describe('One page ("3") or a range ("1-20"), counting from 1; the first 20 by default.'),
+			},
+			guarded(async ({ file, pages }) => ok(await readPdf(await readFile(draftFile(store, sessionId, file).path), pages))),
+			{ annotations: { title: "Read an attached PDF", ...READ } },
 		),
 	];
 }
