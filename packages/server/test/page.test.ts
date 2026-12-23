@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LearnStore, createTerminalRunner, type TerminalRunner, formatSubmission, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST } from "@get-ouroboros/metalearn-core";
+import { LearnStore, createTerminalRunner, type TerminalRunner, formatSubmission, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, PLANNER_TITLE } from "@get-ouroboros/metalearn-core";
 import { learnPage } from "../src/page.ts";
 import { MAX_COMMAND_CHARS, MAX_TERMINAL_OUTPUT, DEFAULT_REFERENCE_BYTES, MAX_TERMINAL_ENTRIES, TUTOR, type LearnServerMessage } from "@get-ouroboros/metalearn-protocol";
 
@@ -20,9 +20,11 @@ function setup(terminal?: TerminalRunner, vm?: boolean, hostTerminal?: (principa
 	stores.push(store);
 	const calls: { id: string; role: string; text: string; options?: unknown }[] = [];
 	const live = new Map<string, { cwd: string; busy?: boolean }>();
+	const renamed: [string, string][] = [];
 	const fakeSession = (id: string, cwd: string, busy = false) => ({
 		cwd,
 		busy,
+		rename: (title: string) => void renamed.push([id, title]),
 		after: async (role: string, text: string, _images?: unknown, _files?: unknown, options?: unknown) => void calls.push({ id, role, text, options }),
 	});
 	const sessions = { all: () => [...live].map(([id, s]) => ({ id, session: fakeSession(id, s.cwd, s.busy) })) };
@@ -42,7 +44,7 @@ function setup(terminal?: TerminalRunner, vm?: boolean, hostTerminal?: (principa
 	const send = (msg: Record<string, unknown>) => page.onMessage(msg as never, { reply: (m) => void replies.push(m) });
 	const ws = store.createWorkspace({ name: "Algebra", goal: "groups" });
 	live.set("s1", { cwd: store.dirOf(ws.id) });
-	return { store, page, send, replies, calls, live, ws, errors, opened };
+	return { store, page, send, replies, calls, live, ws, errors, opened, renamed };
 }
 
 const refused = (send: (m: Record<string, unknown>) => unknown, msg: Record<string, unknown>) => {
@@ -100,7 +102,7 @@ const b64 = (s: string) => Buffer.from(s).toString("base64");
 const planInput = { name: "Calculus", goal: "limits", target: 5 as const, topic: "Calculus", technical: false, subskills: [{ id: "limits", name: "Limits", description: "d" }, { id: "derivs", name: "Derivatives", description: "d" }] };
 
 test("planning: only a live lobby session may get, attach, remove and create", () => {
-	const { send, replies, store, live, ws, opened } = setup();
+	const { send, replies, store, live, ws, opened, renamed } = setup();
 	live.set("lobby-1", { cwd: store.workspacesRoot });
 	send({ type: "learn.getPlan", sessionId: "lobby-1" });
 	expect(replies.at(-1)).toEqual({ type: "learn.plan", snapshot: { sessionId: "lobby-1", files: [] } });
@@ -135,6 +137,7 @@ test("planning: only a live lobby session may get, attach, remove and create", (
 	expect(replies.at(-1)).toEqual({ type: "learn.opened", workspaceId: created.id, sessionId: `session-${created.id}` });
 	expect(opened).toEqual([created.id]);
 	expect(refused(send, { type: "learn.createFromPlan", sessionId: "lobby-1" })).toContain("already created");
+	expect(renamed).toEqual([["lobby-1", PLANNER_TITLE]]);
 	expect(ws.id).not.toBe(created.id);
 });
 
@@ -531,7 +534,7 @@ function multiSetup(multiUser = true, canAuthor?: (p: string | undefined) => boo
 	stores.push(store);
 	const live = new Map<string, { cwd: string; owner?: string }>();
 	const calls: string[] = [];
-	const session = (id: string, cwd: string) => ({ cwd, busy: false, after: async () => void calls.push(id) });
+	const session = (id: string, cwd: string) => ({ cwd, busy: false, rename: () => {}, after: async () => void calls.push(id) });
 	const listeners = new Set<(e: { type: string; owner?: string }) => void>();
 	const sessions = {
 		all: (principal?: string) => [...live].filter(([, s]) => principal === undefined || s.owner === principal).map(([id, s]) => ({ id, owner: s.owner, session: session(id, s.cwd) })),
@@ -935,11 +938,11 @@ test("learn.chats: the principal's workspace chats and the cap on connect; lobby
 	const sent: any[] = [];
 	page.onConnect((m) => sent.push(m), { sessionId: "sa", session: { cwd: store.dirOf(alice.id) }, principal: "alice" });
 	const chats = sent.find((m) => m.type === "learn.chats");
-	expect(chats).toEqual({ type: "learn.chats", chats: [{ sessionId: "sa", workspaceId: alice.id }, { sessionId: "sa2", workspaceId: alice.id }], maxPerWorkspace: 3 });
+	expect(chats).toEqual({ type: "learn.chats", chats: [{ sessionId: "sa", workspaceId: alice.id }, { sessionId: "sa2", workspaceId: alice.id }], planners: [], maxPerWorkspace: 3 });
 	const none = multiSetup();
 	const s2: any[] = [];
 	none.page.onConnect((m) => s2.push(m), { sessionId: "sb", session: { cwd: none.store.dirOf(none.bob.id) }, principal: "bob" });
-	expect(s2.find((m) => m.type === "learn.chats")).toEqual({ type: "learn.chats", chats: [{ sessionId: "sb", workspaceId: none.bob.id }] });
+	expect(s2.find((m) => m.type === "learn.chats")).toEqual({ type: "learn.chats", chats: [{ sessionId: "sb", workspaceId: none.bob.id }], planners: [] });
 });
 
 test("learn.chats is published to the owner when a session is added, removed or reordered, not when it changes; stop unsubscribes", () => {

@@ -5,13 +5,14 @@
 
 import type { Session } from "@get-ouroboros/ouroboros-core";
 import type { CustomMessage, MessageContext, ServerExtension } from "@get-ouroboros/ouroboros-server";
-import { AGY_MCP_PATH, type AgyToolBridge, DEMOS, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, demoExercise, formatSubmission, isDemo, setupFailedNotice, type TerminalRunner } from "@get-ouroboros/metalearn-core";
+import { AGY_MCP_PATH, type AgyToolBridge, DEMOS, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, demoExercise, formatSubmission, isDemo, PLANNER_TITLE, setupFailedNotice, type TerminalRunner } from "@get-ouroboros/metalearn-core";
 import { vmHandler } from "@get-ouroboros/metalearn-vm/server";
 import {
 	type LearnClientMessage,
 	type LearnServerMessage,
 	type LearnStoreApi,
 	type PlanSnapshot,
+	hasProposal,
 	isPlacementExam,
 	isTerminalExercise,
 	isVmExercise,
@@ -42,7 +43,7 @@ export interface LearnPageOptions {
 	/** The live sessions (SessionManager): looked up by id for startPlacement and submit. With a principal, `all` returns
 	 *  only that user's. */
 	sessions: {
-		all(principal?: string): { id: string; owner?: string; session: Pick<Session, "cwd" | "after" | "busy"> }[];
+		all(principal?: string): { id: string; owner?: string; session: Pick<Session, "cwd" | "after" | "busy" | "rename"> }[];
 		/** Told of every change to the set of sessions (SessionManager.subscribe); the page publishes `learn.chats` after
 		 *  an "added", "removed" or "reordered" one (publishTo). Without it the list is sent on connect only. */
 		subscribe?(fn: (e: { type: string; owner?: string }) => void): () => void;
@@ -50,6 +51,9 @@ export interface LearnPageOptions {
 	/** Opens the workspace's session (session.ts, openWorkspace); throws a sentence when it can't, or when the workspace
 	 *  is not the principal's. */
 	openWorkspace: (workspaceId: string, principal?: string) => { sessionId: string };
+	/** Opens the course's planner chat (session.ts, openPlanner) for `learn.openPlanner`; throws a sentence when it can't.
+	 *  Without it the message is refused. */
+	openPlanner?: (workspaceId: string, principal?: string) => { sessionId: string };
 	/** Deletes the principal's workspace and closes its chats (session.ts, deleteWorkspace with `replace: true`, so the
 	 *  learner's socket stays open) for `learn.deleteWorkspace`; throws a sentence when it can't. Without it the message is
 	 *  refused. */
@@ -88,7 +92,8 @@ export interface LearnPageOptions {
 	 *  page on connect (`learn.config`); while off the server refuses `learn.demoExercise`. Default false. */
 	demos?: boolean;
 	/** Whether `principal` (undefined in single-user use) may author courses; default: everyone may. For one who may not,
-	 *  `learn.createFromPlan`, `learn.addDraftFile` and `learn.removeDraftFile` are refused, and the page is told
+	 *  `learn.createFromPlan`, `learn.updateFromPlan`, `learn.openPlanner`, `learn.addDraftFile` and
+	 *  `learn.removeDraftFile` are refused, and the page is told
 	 *  (`canAuthor: false` in learn.workspaces) to hide the plan card's controls. */
 	canAuthor?: (principal: string | undefined) => boolean;
 	/** Serves the agy tutor's HTTP MCP tools under /ext/learn/mcp/ (core's AgyToolBridge); tried before the VM routes.
@@ -283,14 +288,34 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 	};
 	const existing = (id: string, principal?: string) => owned(id, principal).id;
 
-	/** `principal`'s live sessions that are in a workspace (lobby sessions are not listed), with the cap. */
+	/** The course lobby session `id` of `owner` plans, when it is theirs. */
+	const plannedCourse = (id: string, owner: string | undefined): string | undefined => {
+		try {
+			const course = store.plan(id)?.workspaceId;
+			const ws = course === undefined ? undefined : store.workspace(course);
+			return ws && ws.owner === owner ? ws.id : undefined;
+		} catch {
+			return undefined; // not a plannable session id
+		}
+	};
+
+	/** The planner chats as the pages were last told of them (session id to course), to tell when a plan change moves one. */
+	const links = new Map<string, string>();
+	const noteLink = (id: string, course: string | undefined) => void (course === undefined ? links.delete(id) : links.set(id, course));
+
+	/** `principal`'s live sessions that are in a workspace, with the cap, and their live planner chats (lobby sessions). */
 	const chatsMessage = (principal?: string): LearnServerMessage => {
 		const chats: { sessionId: string; workspaceId: string }[] = [];
+		const planners: { sessionId: string; workspaceId: string }[] = [];
 		for (const e of opts.sessions.all(principal)) {
 			const ws = store.workspaceByDir(e.session.cwd);
 			if (ws && ws.owner === e.owner) chats.push({ sessionId: e.id, workspaceId: ws.id });
+			const lobby = ws ? undefined : store.lobbyOwner(e.session.cwd);
+			const course = lobby && lobby.owner === e.owner ? plannedCourse(e.id, e.owner) : undefined;
+			noteLink(e.id, course);
+			if (course !== undefined) planners.push({ sessionId: e.id, workspaceId: course });
 		}
-		return { type: "learn.chats", chats, ...(opts.maxChatsPerWorkspace !== undefined && { maxPerWorkspace: opts.maxChatsPerWorkspace }) };
+		return { type: "learn.chats", chats, planners, ...(opts.maxChatsPerWorkspace !== undefined && { maxPerWorkspace: opts.maxChatsPerWorkspace }) };
 	};
 
 	/** The live session `id`, which must be in workspace `wid`'s folder: the learner is talking to that workspace's tutor. */
@@ -408,7 +433,29 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					authoring(ctx.principal);
 					const id = lobbySession(msg, ctx.principal);
 					const ws = store.createFromPlan(id);
+					// The chat stays on as the course's planner.
+					opts.sessions.all(ctx.principal).find((e) => e.id === id)?.session.rename(PLANNER_TITLE);
 					ctx.reply({ type: "learn.opened", workspaceId: ws.id, sessionId: opts.openWorkspace(ws.id, ctx.principal).sessionId } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.updateFromPlan": {
+					authoring(ctx.principal);
+					const id = lobbySession(msg, ctx.principal);
+					const plan = store.plan(id);
+					if (plan?.workspaceId) {
+						const course = existing(plan.workspaceId, ctx.principal);
+						// A revision changes the skill map under a tutor mid-turn; attached files alone don't.
+						if (hasProposal(plan) && opts.sessions.all(ctx.principal).some((e) => e.session.busy && store.workspaceByDir(e.session.cwd)?.id === course)) throw new Error("The tutor is working in this course; wait for it to finish or stop it, then update the course.");
+					}
+					store.updateFromPlan(id);
+					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+					return true;
+				}
+				case "learn.openPlanner": {
+					authoring(ctx.principal);
+					const id = existing(workspaceId(msg), ctx.principal);
+					if (!opts.openPlanner) throw new Error("Planner chats can't be opened here.");
+					ctx.reply({ type: "learn.opened", workspaceId: id, sessionId: opts.openPlanner(id, ctx.principal).sessionId } satisfies LearnServerMessage);
 					return true;
 				}
 				case "learn.update": {
@@ -590,6 +637,9 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 				if (id === undefined) return;
 				try {
 					to(snapshotMessage(store.snapshot(id)));
+					// An open planner chat's card follows the course.
+					const live = new Set(opts.sessions.all(owner).map((e) => e.id));
+					for (const sid of store.plannersOf(id)) if (live.has(sid)) to(planMessage(store.planSnapshot(sid)));
 				} catch {
 					// the workspace is gone; the list above already says so
 				}
@@ -598,6 +648,12 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 				if (hidden(owner)) return;
 				try {
 					publish(planMessage(store.planSnapshot(sid)), owner);
+					// The chat may have got or lost its course.
+					const course = plannedCourse(sid, owner);
+					if (course !== links.get(sid)) {
+						publish(chatsMessage(owner), owner);
+						noteLink(sid, course);
+					}
 				} catch {
 					// not a plannable session id
 				}

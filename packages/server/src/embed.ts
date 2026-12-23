@@ -33,6 +33,7 @@ import {
 	deleteWorkspace,
 	openWorkspace,
 	openStartSessions,
+	openPlanner,
 	newWorkspaceChat,
 	assertCanFork,
 	type CodeMode,
@@ -104,8 +105,8 @@ export interface MetalearnOptions {
 	 *  true. False: none do (`settingSources: []`), so a shared host's own account settings never reach its users. */
 	userSettings?: boolean;
 	/** Whether `owner` (the principal from `authenticate`; undefined in single-user use) may author courses. Default:
-	 *  everyone may. For one who may not: the page refuses learn.createFromPlan, learn.addDraftFile and
-	 *  learn.removeDraftFile, hides the plan card's attachments and create button, and the lobby chat gets no plan tools
+	 *  everyone may. For one who may not: the page refuses learn.createFromPlan, learn.updateFromPlan, learn.openPlanner,
+	 *  learn.addDraftFile and learn.removeDraftFile, hides the plan card's attachments and create button, and the lobby chat gets no plan tools
 	 *  and no file reading (it tells them courses are given to them and appear in their workspace list). Courses made
 	 *  through `store` by the host are unaffected. Choosing the model and effort per owner is `tutor`'s. */
 	canAuthor?: (owner: string | undefined) => boolean;
@@ -239,6 +240,10 @@ export interface Metalearn {
 	 *  its live ones: the same tutor context, and progress is shared. Throws a sentence when the workspace is not theirs
 	 *  or `maxChatsPerWorkspace` is reached (what `learn.newChat` does). */
 	newChat(workspaceId: string, principal?: string): { sessionId: string };
+	/** Opens the planner chat of course `workspaceId` for `principal` (undefined in single-user use): a lobby session, its
+	 *  live one, else the saved one, else a new one (what `learn.openPlanner` does, without its `canAuthor` check). Throws
+	 *  a sentence when the workspace is not theirs. */
+	openPlanner(workspaceId: string, principal?: string): { sessionId: string };
 	/** Deletes workspace `workspaceId` of `principal` (undefined in single-user use): closes and saves that user's chats
 	 *  in it, without opening a replacement (with `authenticate`; single-user use keeps a session), then removes the
 	 *  workspace, its folder, progress, references and widgets. Connected pages get the updated learn.workspaces and
@@ -370,7 +375,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 		// own lobby.
 		const openFirst = (principal?: string) => openStartSessions(deps, manager, { owner: principal });
 		if (!authenticate) openFirst();
-		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, demos: options.demos ?? false, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), newChat: (id, principal) => newWorkspaceChat(deps, manager, id, principal), ...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }), multiUser: !!authenticate, deleteWorkspace: (id, principal) => deleteWorkspace(deps, manager, id, principal, { replace: true }), canAuthor: options.canAuthor, canLeave: options.canLeave, ...(maxFileBytes && { maxFileBytes }), ...(agy && { agyTools: agy }), onError: (e) => warn(e.message) });
+		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, demos: options.demos ?? false, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), newChat: (id, principal) => newWorkspaceChat(deps, manager, id, principal), openPlanner: (id, principal) => openPlanner(deps, manager, id, principal), ...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }), multiUser: !!authenticate, deleteWorkspace: (id, principal) => deleteWorkspace(deps, manager, id, principal, { replace: true }), canAuthor: options.canAuthor, canLeave: options.canLeave, ...(maxFileBytes && { maxFileBytes }), ...(agy && { agyTools: agy }), onError: (e) => warn(e.message) });
 		const s = (server = startServer({
 			sessions: manager,
 			port: options.port ?? 0,
@@ -410,6 +415,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			sessions: manager,
 			open: (workspaceId, principal) => openWorkspace(deps, manager, workspaceId, principal),
 			newChat: (workspaceId, principal) => newWorkspaceChat(deps, manager, workspaceId, principal),
+			openPlanner: (workspaceId, principal) => openPlanner(deps, manager, workspaceId, principal),
 			deleteWorkspace: (workspaceId, principal) => deleteWorkspace(deps, manager, workspaceId, principal, { replace: !authenticate }),
 			publish: (msg, principal) => s.publish(msg, principal),
 			listFeedback: (principal, limit) => (authenticate && principal !== undefined ? feedbackOf(principal) : feedback).list(limit),
