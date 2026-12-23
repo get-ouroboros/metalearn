@@ -356,6 +356,12 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 	return {
 		extension: () => ({ name: "learn", onRequest, ...(agyTools && { publicRoutes: (url: URL) => url.pathname.startsWith(AGY_MCP_PATH) }) }),
 		onConnect: (send, ctx) => {
+			// Every switch of session in the page connects again, so this is the chat being viewed.
+			try {
+				store.setViewedSession(ctx.sessionId, ctx.principal);
+			} catch (e) {
+				opts.onError?.(e as Error);
+			}
 			send({ type: "learn.config", demos: !!opts.demos, ...(maxFileBytes(ctx.principal) === Infinity && { unlimitedUploads: true }) } satisfies LearnServerMessage);
 			send(workspacesMessage(ctx.principal));
 			send(chatsMessage(ctx.principal));

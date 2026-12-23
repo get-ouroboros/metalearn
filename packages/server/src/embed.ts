@@ -32,6 +32,7 @@ import {
 	resolveExerciseKnobs,
 	deleteWorkspace,
 	openWorkspace,
+	openStartSessions,
 	newWorkspaceChat,
 	assertCanFork,
 	type CodeMode,
@@ -251,7 +252,8 @@ export interface Metalearn {
 	 *  `authenticate` every user has their own store, so a principal is needed to read theirs. */
 	listFeedback(principal?: string, limit?: number): FeedbackEntry[];
 	/** Closes and saves every live session of `principal` and closes their open sockets, without opening a replacement;
-	 *  the user's next connection starts afresh (their newest workspace's session, else a new lobby). To shut a user out,
+	 *  the user's next connection starts afresh (their newest workspace's session, else a new lobby; the planning chats closed
+	 *  here don't come back). To shut a user out,
 	 *  make `authenticate` refuse them first, then call this: a connection already past `authenticate` may still open a
 	 *  new session. */
 	closeUser(principal: string): Promise<void>;
@@ -260,8 +262,9 @@ export interface Metalearn {
 	stop(): Promise<void>;
 }
 
-/** Starts metalearn: opens the store, the first session (the newest workspace's, else a new lobby) and the server. With
- *  `authenticate` no session is opened at start: each user's first connection opens their own the same way. */
+/** Starts metalearn: opens the store, the first sessions (the newest workspace's and the planning chats left open, the
+ *  one being viewed first; else a new lobby) and the server. With `authenticate` no session is opened at start: each
+ *  user's first connection opens their own the same way. */
 export async function startMetalearn(options: MetalearnOptions = {}): Promise<Metalearn> {
 	const warn = options.onWarning ?? ((m: string) => console.warn(m));
 	const maxChats = options.maxChatsPerWorkspace;
@@ -363,12 +366,9 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 					}
 				: undefined;
 		if (wakeLock) manager.subscribe(() => wakeLock.setBusy(manager.busy));
-		// A user's first session: their newest workspace's, else a new chat in their own lobby.
-		const openFirst = (principal?: string) => {
-			const latest = store.listWorkspaces(principal)[0];
-			if (latest) openWorkspace(deps, manager, latest.id, principal);
-			else manager.create(undefined, principal);
-		};
+		// A user's first sessions: their newest workspace's and the planning chats they had open, else a new chat in their
+		// own lobby.
+		const openFirst = (principal?: string) => openStartSessions(deps, manager, { owner: principal });
 		if (!authenticate) openFirst();
 		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, demos: options.demos ?? false, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), newChat: (id, principal) => newWorkspaceChat(deps, manager, id, principal), ...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }), multiUser: !!authenticate, deleteWorkspace: (id, principal) => deleteWorkspace(deps, manager, id, principal, { replace: true }), canAuthor: options.canAuthor, canLeave: options.canLeave, ...(maxFileBytes && { maxFileBytes }), ...(agy && { agyTools: agy }), onError: (e) => warn(e.message) });
 		const s = (server = startServer({

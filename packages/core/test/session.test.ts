@@ -1,12 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ApiUsage, ClaudeBackend, loadSaved } from "@get-ouroboros/ouroboros-core";
 import { LearnStore } from "../src/db.ts";
 import { TUTOR } from "../src/defaults.ts";
 import type { FixedRole } from "@get-ouroboros/ouroboros-protocol";
-import { assertCanFork, deleteWorkspace, buildSession, LOBBY_TITLE, PLAN_TITLE_PROMPT, newWorkspaceChat, workspaceChats, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, pauseSideChatsOnClosedBook, SIDE_REFUSED, syncTutorFixed } from "../src/session.ts";
+import { assertCanFork, deleteWorkspace, buildSession, LOBBY_TITLE, PLAN_TITLE_PROMPT, newWorkspaceChat, workspaceChats, openWorkspace, peerNote, resumeSession, createSessionManager, SessionStores, type SessionDeps, backendFactory, pauseSideChatsOnClosedBook, SIDE_REFUSED, syncTutorFixed, openStartSessions } from "../src/session.ts";
 import { FakeTutor } from "../src/testing.ts";
 
 const dirs: string[] = [];
@@ -889,4 +889,130 @@ test("deleteWorkspace skips a chat of the workspace closed while it was closing 
 	expect(store.workspace(ws.id)).toBeUndefined();
 	expect([...live.keys()]).toEqual(["lobby"]);
 	expect(existsSync(dir)).toBe(false);
+});
+
+/** A new process on `first`'s home: the same store and saved sessions, no live sessions. */
+function relaunch(first: ReturnType<typeof setup>) {
+	first.deps.stores.flushHistory();
+	const notices: string[] = [];
+	const tutors: FakeTutor[] = [];
+	const deps: SessionDeps = { ...first.deps, stores: new SessionStores(), onNotice: (t) => void notices.push(t), createTutor: (o) => (tutors.push(new FakeTutor(o)), tutors.at(-1)!) };
+	const sessions = createSessionManager(deps);
+	closers.push(() => sessions.closeAll());
+	const ids = () => sessions.all().map((e) => e.id);
+	return { ...first, deps, sessions, tutors, notices, ids };
+}
+
+test("openStartSessions: a launch with nothing opens one lobby chat, and the next reopens it only as needed", () => {
+	const first = setup();
+	openStartSessions(first.deps, first.sessions);
+	expect(first.sessions.all()).toHaveLength(1);
+	// never used and never viewed: dropped for a new one
+	const next = relaunch(first);
+	openStartSessions(next.deps, next.sessions);
+	expect(next.ids()).toHaveLength(1);
+	expect(next.ids()[0]).not.toBe(first.sessions.all()[0]!.id);
+	expect(next.store.lobbyChats().map((c) => c.sessionId)).toEqual(next.ids());
+});
+
+test("openStartSessions: a relaunch restores a planner chat, first when it was viewed, after the course otherwise", async () => {
+	const first = setup();
+	const ws = first.store.createWorkspace({ name: "A" });
+	const course = openWorkspace(first.deps, first.sessions, ws.id).sessionId;
+	await first.sessions.get(course).session.chat(TUTOR, "teach me");
+	await first.sessions.add("plan").session.chat(TUTOR, "plan a course");
+	first.store.setViewedSession("plan");
+
+	const second = relaunch(first);
+	openStartSessions(second.deps, second.sessions);
+	expect(second.ids()).toEqual(["plan", course]);
+	expect(second.tutors[0]!.opts.resumeSessionId).toBe("c-1");
+	expect(second.sessions.get("plan").session.history().some((e) => e.type === "user" && e.text === "plan a course")).toBe(true);
+	expect(second.store.lobbyChats()).toEqual([{ sessionId: "plan", viewed: true }]);
+
+	// shutting down keeps the record; a course chat was viewed
+	await second.sessions.closeAll();
+	second.store.setViewedSession(course);
+	const third = relaunch(second);
+	openStartSessions(third.deps, third.sessions);
+	expect(third.ids()).toEqual([course, "plan"]);
+
+	// closed by the learner: not reopened
+	await third.sessions.close("plan");
+	const fourth = relaunch(third);
+	openStartSessions(fourth.deps, fourth.sessions);
+	expect(fourth.ids()).toEqual([course]);
+});
+
+test("openStartSessions: blank planner chats come back under their id only when viewed or with files", () => {
+	const first = setup();
+	for (const id of ["empty", "files", "seen"]) first.sessions.add(id);
+	first.store.addDraftFile("files", { name: "a.txt", data: Buffer.from("a") });
+	first.store.setViewedSession("seen");
+	const next = relaunch(first);
+	openStartSessions(next.deps, next.sessions);
+	expect(next.ids()).toEqual(["seen", "files"]);
+	expect(next.store.lobbyChats().map((c) => c.sessionId)).toEqual(["files", "seen"]);
+	expect(next.notices).toEqual([]);
+});
+
+test("openStartSessions: after a /restart the resume order is kept, then the other planner chats", async () => {
+	const first = setup();
+	const ws = first.store.createWorkspace({ name: "A" });
+	const course = openWorkspace(first.deps, first.sessions, ws.id).sessionId;
+	await first.sessions.get(course).session.chat(TUTOR, "teach me");
+	await first.sessions.add("plan").session.chat(TUTOR, "plan a course");
+	first.sessions.add("blank");
+	first.store.setViewedSession("plan");
+	const next = relaunch(first);
+	openStartSessions(next.deps, next.sessions, { resume: [course, "plan"] });
+	expect(next.ids()).toEqual([course, "plan"]);
+});
+
+test("openStartSessions: an unreadable saved planner chat is forgotten, not overwritten; a cleared one reopens", async () => {
+	const first = setup();
+	await first.sessions.add("broken").session.chat(TUTOR, "hi");
+	await first.sessions.add("cleared").session.chat(TUTOR, "hi");
+	first.store.setViewedSession("broken");
+	const file = join(first.deps.sessionsDir, "broken.json");
+	writeFileSync(file, "{");
+	const saved = JSON.parse(readFileSync(join(first.deps.sessionsDir, "cleared.json"), "utf8"));
+	delete saved.roles[TUTOR].sessionId;
+	writeFileSync(join(first.deps.sessionsDir, "cleared.json"), JSON.stringify(saved));
+	const next = relaunch(first);
+	openStartSessions(next.deps, next.sessions);
+	expect(next.ids()).toEqual(["cleared"]);
+	expect(next.notices).toHaveLength(1);
+	expect(readFileSync(file, "utf8")).toBe("{");
+	expect(next.store.lobbyChats().map((c) => c.sessionId)).toEqual(["cleared"]);
+});
+
+test("openStartSessions: a planner chat that can't be resumed after a /restart is reported once and forgotten", async () => {
+	const first = setup();
+	for (const id of ["broken", "missing"]) await first.sessions.add(id).session.chat(TUTOR, "hi");
+	first.store.setViewedSession("missing");
+	const next = relaunch(first);
+	writeFileSync(join(first.deps.sessionsDir, "broken.json"), "{");
+	rmSync(join(first.deps.sessionsDir, "missing.json"));
+	openStartSessions(next.deps, next.sessions, { resume: ["broken", "missing"] });
+	expect(next.notices).toHaveLength(2);
+	// neither comes back blank: only the new lobby chat is open
+	expect(next.ids()).toHaveLength(1);
+	expect(["broken", "missing"]).not.toContain(next.ids()[0]);
+	expect(next.store.lobbyChats().map((c) => c.sessionId)).toEqual(next.ids());
+});
+
+test("openStartSessions: each owner gets only their own planner chats", async () => {
+	const first = setup();
+	await first.sessions.add("a", undefined, undefined, undefined, "alice").session.chat(TUTOR, "hi");
+	await first.sessions.add("b", undefined, undefined, undefined, "bob").session.chat(TUTOR, "hi");
+	// a row naming another owner's saved session is not opened under this one
+	first.store.addLobbyChat("x", "alice");
+	writeFileSync(join(first.deps.sessionsDir, "x.json"), readFileSync(join(first.deps.sessionsDir, "b.json"), "utf8").replace('"id": "b"', '"id": "x"'));
+	const next = relaunch(first);
+	openStartSessions(next.deps, next.sessions, { owner: "alice" });
+	expect(next.sessions.all().map((e) => [e.id, e.owner])).toEqual([["a", "alice"]]);
+	expect(next.notices).toHaveLength(1);
+	openStartSessions(next.deps, next.sessions, { owner: "bob" });
+	expect(next.sessions.all("bob").map((e) => e.id)).toEqual(["b"]);
 });

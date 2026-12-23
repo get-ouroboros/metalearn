@@ -42,7 +42,7 @@ The server starts on `127.0.0.1` and prints a URL with an access token. `--open`
 
 The page opens in a **lobby** chat. Tell the Planner what you want to learn and why; it drafts a course plan as a card in the chat, which you reshape by asking for changes, then press **Create course**. You can attach files in the card above the chat for the Planner to read. See [How it works](./how-it-works) for what happens next.
 
-Type `/restart` in the chat to restart the server on the same URL (open pages reconnect); it resumes every chat that had a conversation. When running from source it rebuilds the page first, which picks up code changes. The installed executable offers `/restart` only once it has downloaded an update, and restarts into it.
+Type `/restart` in the chat to restart the server on the same URL (open pages reconnect); it resumes every chat that had a conversation. Open planner chats also reopen when you quit and launch metalearn again. When running from source it rebuilds the page first, which picks up code changes. The installed executable offers `/restart` only once it has downloaded an update, and restarts into it.
 
 ## Build from source {#build-from-source}
 

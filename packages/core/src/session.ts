@@ -1,7 +1,8 @@
 // How a metalearn session is put together from upstream's parts: one role (the Tutor) on upstream's Session with the
 // loop turned off, the backend factory, the saved-session store and transcript saving, and opening a workspace's session.
 
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import {
 	type BackendFactory,
 	type FeedbackStore,
@@ -375,7 +376,14 @@ export function sessionBuilder(deps: SessionDeps, sessions: () => SessionManager
 export function createSessionManager(deps: SessionDeps): SessionManager {
 	const sessions: SessionManager = new SessionManager(sessionBuilder(deps, () => sessions), newSessionId);
 	sessions.subscribe((e) => {
+		// The open lobby chats are recorded to reopen them at the next launch (openStartSessions). closeAll emits no
+		// "removed", so shutting down keeps them.
+		if (e.type === "added") {
+			const cwd = sessions.all().find((x) => x.id === e.id)?.session.cwd;
+			if (cwd !== undefined && deps.store.lobbyOwner(cwd)) save(deps, () => deps.store.addLobbyChat(e.id, e.owner));
+		}
 		if (e.type === "removed") {
+			save(deps, () => deps.store.removeLobbyChat(e.id));
 			deps.stores.flushHistory(e.id);
 			// A closed session's tool URLs stop working.
 			deps.agy?.remove(agyKey(e.id, false));
@@ -422,6 +430,58 @@ export function resumeSession(deps: SessionDeps, sessions: Sessions, id: string)
 	const ws = deps.store.workspaceByDir(saved.cwd);
 	if (!ws) throw new Error(`saved session ${id} belongs to ${saved.cwd}, which is not a workspace`);
 	return addSaved(deps, sessions, id, saved, deps.store.dirOf(ws.id), ws.owner);
+}
+
+/** Reopens a recorded lobby chat of `owner` under its id: its saved session, or, when it never had a conversation, a
+ *  blank one if it was the viewed chat or has files attached. Otherwise, and when its saved session can't be resumed
+ *  (a blank one would overwrite it), it is forgotten. Never throws. */
+function reopenLobbyChat(deps: SessionDeps, sessions: Sessions, { sessionId: id, viewed }: { sessionId: string; viewed: boolean }, owner: string | undefined): void {
+	try {
+		if (existsSync(join(deps.sessionsDir, `${id}.json`))) {
+			const saved = loadSaved(id, deps.sessionsDir, [TUTOR]);
+			// The folder must exist to be told apart from others (lobbyOwner).
+			deps.store.rootOf(owner);
+			const lobby = deps.store.lobbyOwner(saved.cwd);
+			if (!lobby || lobby.owner !== owner) throw new Error(`saved session ${id} belongs to ${saved.cwd}`);
+			addSaved(deps, sessions, id, saved, undefined, owner);
+		} else if (viewed || deps.store.listDraftFiles(id).length) sessions.add(id, undefined, undefined, undefined, owner);
+		else save(deps, () => deps.store.removeLobbyChat(id));
+	} catch (e) {
+		deps.onNotice?.(`could not resume session ${id}: ${(e as Error).message}`);
+		save(deps, () => deps.store.removeLobbyChat(id));
+	}
+}
+
+/**
+ * Opens `owner`'s sessions at a launch, or at their first connection: the `resume` ids in order (after a /restart),
+ * else their newest workspace's session; their open lobby chats, the viewed one first (the page shows the first session
+ * when its URL names none); and a new lobby chat when that leaves them none. `resume` is for single-user use only.
+ */
+export function openStartSessions(deps: SessionDeps, sessions: Sessions, opts: { owner?: string; resume?: never } | { owner?: undefined; resume?: string[] } = {}): void {
+	const { owner, resume = [] } = opts;
+	const chats = deps.store.lobbyChats(owner);
+	const live = (id: string) => sessions.all().some((e) => e.id === id);
+	const first = chats.find((c) => c.viewed && !resume.includes(c.sessionId));
+	if (first && !live(first.sessionId)) reopenLobbyChat(deps, sessions, first, owner);
+	let resumed = 0;
+	for (const id of resume) {
+		if (live(id)) continue;
+		try {
+			resumeSession(deps, sessions, id);
+			resumed++;
+		} catch (e) {
+			deps.onNotice?.(`could not resume session ${id}: ${(e as Error).message}`);
+			// Forgotten if it is a recorded lobby chat, as in reopenLobbyChat.
+			save(deps, () => deps.store.removeLobbyChat(id));
+		}
+	}
+	if (!resumed) {
+		// listWorkspaces is newest first.
+		const latest = deps.store.listWorkspaces(owner)[0];
+		if (latest) openWorkspace(deps, sessions, latest.id, owner);
+	}
+	for (const chat of chats) if (chat !== first && !resume.includes(chat.sessionId) && !live(chat.sessionId)) reopenLobbyChat(deps, sessions, chat, owner);
+	if (!sessions.all(owner).length) sessions.add(newSessionId(), undefined, undefined, undefined, owner);
 }
 
 /** The live sessions of `owner` that are in workspace `workspaceId`'s folder, in the manager's order. */

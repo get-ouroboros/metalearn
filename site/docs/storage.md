@@ -15,7 +15,7 @@ The browser VM for [VM exercises](./running-code#vm-exercises) downloads its Alp
 
 Files attached to a chat or added to a course can be up to the Settings page's **Max upload size** (10 MB by default, at most 100). When metalearn runs from a source checkout (`bun start` or `bun run install-dev`), course files have no size limit; files attached to a chat still follow the setting.
 
-Sessions run in their workspace's folder; the sidebar lists them all together, titled with their workspace's name. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) is where courses are planned: its Planner can read only the files attached to that chat, and the card above the chat lists your existing workspaces to open.
+Sessions run in their workspace's folder; the sidebar lists them all together, titled with their workspace's name. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) is where courses are planned: its Planner can read only the files attached to that chat, and the card above the chat lists your existing workspaces to open. Open planning chats come back at the next launch, and metalearn starts on the one you were viewing; a chat you close stays closed, and one you never used is dropped.
 
 Leaving a course deletes its workspace: the database rows, the folder under `workspaces/`, and the chats open in it. The saved transcripts of those chats stay in `sessions/`.
 

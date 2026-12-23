@@ -82,6 +82,33 @@ test("a second launch on the same home reopens the newest workspace's session", 
 	expect(again.sessions.all().some((e) => e.session.cwd === again.store.dirOf(ws.id))).toBe(true);
 });
 
+test("a relaunch reopens the planning chat the page was viewing, first", async () => {
+	const { m, base } = await startMulti();
+	const course = m.store.createWorkspace({ name: "Algebra", owner: "alice" });
+	const a = await connect(m, "alice");
+	await a.waitFor((x) => x.type === "learn.workspaces");
+	// a planning chat next to the course's, which the page then switches to
+	const planner = m.sessions.create(undefined, "alice");
+	await planner.session.chat("tutor", "plan a course");
+	const b = await connect(m, "alice", planner.id);
+	await b.waitFor((x) => x.type === "learn.plan");
+	a.close();
+	b.close();
+	await m.stop();
+
+	const again = await startMetalearn({ home: join(base, "home"), onWarning: () => {}, createTutor: (o) => new FakeTutor(o), authenticate: (req) => req.headers.get("x-user") ?? undefined });
+	running.push(again);
+	const c = await connect(again, "alice");
+	try {
+		const replay = await c.waitFor((x) => x.type === "replay");
+		expect(replay.sessionId).toBe(planner.id);
+		expect(replay.events.some((e: { type: string; text?: string }) => e.type === "user" && e.text === "plan a course")).toBe(true);
+		expect(again.sessions.all("alice").map((e) => e.session.cwd)).toEqual([again.store.rootOf("alice"), again.store.dirOf(course.id)]);
+	} finally {
+		c.close();
+	}
+});
+
 test("rejects a model that isn't Claude's", async () => {
 	const base = mkdtempSync(join(tmpdir(), "metalearn-embed-"));
 	dirs.push(base);

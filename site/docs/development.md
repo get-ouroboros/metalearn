@@ -21,7 +21,7 @@ bun src/index.ts   # starts it without rebuilding, after one `bun run build`
 
 Or run `bun run install-dev` once and then use `metalearn`: it builds the page and installs a `metalearn` shim that runs this checkout into `~/.local/bin` (or `$METALEARN_INSTALL_DIR`). It replaces nothing but an earlier dev shim unless you pass `--force` (for example, to replace the release binary), and `--uninstall` removes it. If the directory is not on your `PATH`, it prints the line to add to your shell profile.
 
-The server prints a URL with an access token; see [CLI options](./cli) for the flags. Type `/restart` in the chat to pick up code changes: from source it rebuilds the page first, then restarts the server on the same URL (open pages reconnect) and resumes every chat that had a conversation.
+The server prints a URL with an access token; see [CLI options](./cli) for the flags. Type `/restart` in the chat to pick up code changes: from source it rebuilds the page first, then restarts the server on the same URL (open pages reconnect) and resumes every chat that had a conversation. Open planner chats also reopen at the next launch.
 
 The repository is a Bun workspace. The `metalearn` command is at the root (`src/`), and the libraries are under `packages/` (see [Architecture](./architecture#packages)). `bun install` links them, and `bun test` runs the tests of the root and of every package.
 

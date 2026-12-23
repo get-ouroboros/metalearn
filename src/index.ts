@@ -8,7 +8,6 @@ import {
 	appHome,
 	FeedbackStore,
 	feedbackPath,
-	newSessionId,
 	sessionsDir as appSessionsDir,
 	SettingsStore,
 	settingsPath,
@@ -28,7 +27,7 @@ import { compiled } from "@get-ouroboros/ouroboros-core/compiled";
 import pkg from "../package.json" with { type: "json" };
 import { banner, fitSize, formatHelp, formatRemote, formatRunning, printError, printStatus, printWarning } from "./banner.ts";
 import { type CliCommand, type CliConfig, CliError, HELP, parseCli, relaunchArgs } from "./cli.ts";
-import { AgyToolBridge, APP_NAME, createSessionManager, createTerminalRunner, deleteWorkspace, LearnStore, newWorkspaceChat, openWorkspace, resumeSession, SessionStores, type SessionDeps } from "@get-ouroboros/metalearn-core";
+import { AgyToolBridge, APP_NAME, createSessionManager, createTerminalRunner, deleteWorkspace, LearnStore, newWorkspaceChat, openStartSessions, openWorkspace, SessionStores, type SessionDeps } from "@get-ouroboros/metalearn-core";
 import { learnPage } from "@get-ouroboros/metalearn-server";
 import { vmPageCsp, vmPageHeaders } from "@get-ouroboros/metalearn-vm/server";
 
@@ -162,23 +161,9 @@ sessions.subscribe(() => {
 	wakeLock.setBusy(sessions.busy);
 });
 
-// After a /restart, every chat that had a conversation comes back; else the first session is the most recently
-// updated workspace's (listWorkspaces is newest first), else the lobby.
-let resumed = 0;
-for (const id of restartInfo.sessions ?? []) {
-	if (sessions.all().some((e) => e.id === id)) continue;
-	try {
-		resumeSession(deps, sessions, id);
-		resumed++;
-	} catch (e) {
-		printWarning(`could not resume session ${id}: ${(e as Error).message}`);
-	}
-}
-if (!resumed) {
-	const latest = store.listWorkspaces()[0];
-	if (latest) openWorkspace(deps, sessions, latest.id);
-	else sessions.add(newSessionId());
-}
+// The planning chats left open come back (the one being viewed first), with the most recently updated workspace's
+// session; after a /restart, every chat that had a conversation instead of that one. With none of these, a new lobby.
+openStartSessions(deps, sessions, { resume: restartInfo.sessions });
 
 const flushHistory = () => stores.flushHistory();
 const printResumeHint = () => {
