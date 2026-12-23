@@ -2,13 +2,15 @@
 // lobby chats and one group per course, each with its open chats and a "New chat" button. Host groups replace
 // upstream's folder headings and their "+", so the lobby group carries its own "New chat" (upstream's newSession,
 // which starts a chat in the lobby and switches to it): it is the way to plan a course, or to reach the lobby's course
-// list. Chats that belong to neither (not yet known to the server's learn.chats, or in other folders) fall into
-// upstream's last group, whose heading main.ts sets.
+// list. While an author has no lobby chats, a "Create a new course" button above the groups, which does the same,
+// stands in for the group: a host group can only have icon buttons in its heading. Chats that belong to neither (not
+// yet known to the server's learn.chats, or in other folders) fall into upstream's last group, whose heading main.ts
+// sets.
 
 import { send } from "@get-ouroboros/ouroboros-client";
 import { refreshSessionGrouping, setSessionGrouping, type HostSessionGroup } from "@get-ouroboros/ouroboros-web/extend";
 import { courseGroups, excerpt, leaveCourse, learn, newChat, subscribe } from "@get-ouroboros/metalearn-client";
-import { confirmDialog } from "@get-ouroboros/ouroboros-web/ui";
+import { confirmDialog, el, ui } from "@get-ouroboros/ouroboros-web/ui";
 import { failure } from "./parts.ts";
 
 /** Courses whose new chat is being started, so a second click does not start two. */
@@ -57,19 +59,35 @@ async function leave(id: string, name: string) {
 	}
 }
 
+/** Starts a chat in the lobby and switches to it. */
+const startLobbyChat = () => void send({ type: "newSession" });
+
 /** Registers the course grouping on the sidebar and keeps it current as the store changes. Call once, after initMetalearn. */
 export function initCourseSidebar(): void {
+	const create = el("button", ui.primary, "Create a new course");
+	create.type = "button";
+	create.hidden = true;
+	create.addEventListener("click", startLobbyChat);
+	// Right above the groups, where the lobby group would be: below a host's top links.
+	const sidebar = document.getElementById("sessions");
+	const list = sidebar?.querySelector(":scope > ul");
+	if (list) list.before(create);
+	else sidebar?.prepend(create);
 	setSessionGrouping((sessions) => {
 		const { lobby, courses } = courseGroups({ sessions, workspaces: learn.workspaces, chats: learn.chats, root: learn.root, max: learn.maxChatsPerWorkspace });
-		const groups: HostSessionGroup[] = [
-			{
+		// Until the root is known no chat counts as a lobby chat, so the group stays.
+		const showCreate = learn.canAuthor && learn.root !== undefined && !lobby.length;
+		create.hidden = !showCreate;
+		const groups: HostSessionGroup[] = [];
+		if (!showCreate) {
+			groups.push({
 				key: "lobby",
 				label: learn.canAuthor ? "Planning" : "Welcome",
 				sessions: lobby,
 				empty: learn.canAuthor ? "Start a chat to plan a new course" : "Start a chat to see your courses",
-				actions: [{ id: "new-lobby-chat", label: learn.canAuthor ? "New planning chat" : "New chat", onClick: () => void send({ type: "newSession" }) }],
-			},
-		];
+				actions: [{ id: "new-lobby-chat", label: learn.canAuthor ? "New planning chat" : "New chat", onClick: startLobbyChat }],
+			});
+		}
 		for (const { workspace: w, sessions: own, atCap } of courses) {
 			groups.push({
 				key: `course:${w.id}`,
