@@ -800,6 +800,9 @@ export interface LearnStoreApi {
 	 *  gets a numbered one ("notes-2.md"). */
 	addDraftFile(sessionId: string, input: { name: string; data: Uint8Array }, owner?: string): DraftFile;
 	removeDraftFile(sessionId: string, name: string, owner?: string): void;
+	/** Replaces an attached .zip with the files in it (folders flattened into the names) and returns them. All or none:
+	 *  refused once the plan was created, or when the files do not fit the limits, and then the archive stays. */
+	extractDraftArchive(sessionId: string, name: string, owner?: string): Promise<DraftFile[]>;
 	planSnapshot(sessionId: string): PlanSnapshot;
 	/** Creates the workspace from the plan (name, goal, target; the subskills as its skill map with `technical`; the
 	 *  draft files as file references, then the draft folder is removed) and records its id on the plan. Phase stays

@@ -4,9 +4,14 @@
 // the page bridge share it, including the evidence rules that decide when a skill level may rise.
 
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { isPartsAnswer, ANSWER_FORMATS, CHOICE_FORMATS, type Answers, type Attempt, type CoursePlan, type DraftFile, MAX_PLAN_NOTES_CHARS, type PlanSnapshot, type PlannedSubskill, CHECKS, type Check, DEFAULT_TARGET, EXAM_PURPOSES, type ExamPayload, type Grade, LEVELS, type Level, type TargetLevel, type LearnStoreApi, type ExerciseSettings, isClosedBook, ITEM_FORMATS, MAX_CHOICES, MAX_ITEMS, MAX_NOTE_CHARS, MAX_PARTS, MIN_PARTS, PART_FORMATS, MAX_REFERENCE_BYTES, MAX_REFERENCES, DONT_KNOW, EXERCISE_FORMATS, isTerminalExercise, isVmExercise, MAX_VM_SCRIPT_CHARS, TERMINAL_ENVIRONMENTS, VM_FEATURES, VM_MAX_NODES, VM_MIN_NODES, VM_NODE_NAME, terminalEnvironment, type VmScriptResult, SCRATCH_DIR, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, type TerminalEntry, MAX_SUBSKILLS, MAX_SUGGESTIONS, MIN_SUGGESTIONS, SUGGESTION_FORMATS, MIN_CHOICES, MIN_ITEMS, MIN_SUBSKILLS, type Misconception, type Phase, PHASES, type QuestionSpec, type Reference, type SkillMap, type Subskill, UNPROMPTED_CHECKS, VERDICTS, type Verdict, type Widget, type WidgetPayload, type WidgetStatus, type LevelEvidenceReport, type WorkspaceContent, type WorkspaceContentReference, type WorkspaceSnapshot, type WorkspaceSummary } from "@get-ouroboros/metalearn-protocol";
+import { sanitizeFileName } from "./file-name.ts";
+import { unzip, UnzipError } from "./unzip.ts";
+
+export { sanitizeFileName };
 
 /** Thrown for a refused write; message is the problems as plain sentences. */
 /** The problems with a list of subskills (count, slugs, duplicates, names, descriptions); `noun` names the owner ("plan"). */
@@ -44,6 +49,8 @@ export class ValidationError extends Error {
 
 /** Longest answer, in characters, a learner may submit for one question. */
 export const MAX_ANSWER_CHARS = 50_000;
+/** Most bytes the files of one attached archive may add up to. */
+export const MAX_ARCHIVE_BYTES = 500 * 1024 * 1024;
 /** Ids of subskills: a short slug. */
 export const SUBSKILL_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** The widget check an exam's answers are recorded under, by exam purpose. */
@@ -490,13 +497,6 @@ const planOf = (r: PlanRow): CoursePlan => ({
 	...(r.workspace_id ? { workspaceId: r.workspace_id } : {}),
 	updatedAt: r.updated_at,
 });
-
-/** Turns a file name into a safe one for references/: no path parts, no leading dots, no control characters. */
-export function sanitizeFileName(name: string): string {
-	// eslint-disable-next-line no-control-regex
-	const base = (name.split(/[\\/]/).pop() ?? "").replace(/[\u0000-\u001f\u007f:*?"<>|]/g, "").trim().replace(/^\.+/, "").trim();
-	return base.slice(0, 120) || "file";
-}
 
 /** "report.pdf" -> "report (2).pdf" for n = 2. */
 function numbered(name: string, n: number): string {
@@ -1055,6 +1055,56 @@ export class LearnStore implements LearnStoreApi {
 		if (!name || name !== basename(name) || name === "." || name === ".." || !existsSync(join(dir, name))) refuse(`There is no attached file "${name}"`);
 		rmSync(join(dir, name), { force: true });
 		this.emitPlan(sessionId, owner);
+	}
+
+	/** Replaces an attached .zip with the files in it: all of them, or (on any failure) none, keeping the archive. */
+	async extractDraftArchive(sessionId: string, name: string, owner?: string): Promise<DraftFile[]> {
+		const dir = this.draftDir(sessionId);
+		const archive = join(dir, name);
+		// the files that may take the archive's place; refuses when it can no longer be extracted
+		const room = () => {
+			if (this.plan(sessionId)?.workspaceId) refuse("The course was already created from this chat; its files can no longer change");
+			const files = this.listDraftFiles(sessionId);
+			if (!files.some((f) => f.name === name)) refuse(`There is no attached file "${name}"`);
+			return MAX_REFERENCES - (files.length - 1);
+		};
+		const maxFiles = room();
+		if (!/\.zip$/i.test(name)) refuse(`"${name}" is not a .zip archive`);
+		const { ino } = statSync(archive);
+		// "." is not allowed in a session id, so this is no chat's folder
+		const staging = mkdtempSync(join(dirname(dir), ".unzip-"));
+		const added: string[] = [];
+		try {
+			const names: string[] = [];
+			for await (const file of unzip(await readFile(archive), { maxFiles, maxFileBytes: this.maxReferenceBytes, maxTotalBytes: MAX_ARCHIVE_BYTES })) {
+				await writeFile(join(staging, String(names.length)), file.data);
+				names.push(sanitizeFileName(file.name));
+			}
+			// another call or a course creation may have run meanwhile
+			if (names.length > room()) refuse(`At most ${MAX_REFERENCES} files can be attached; remove one first`);
+			if (statSync(archive).ino !== ino) refuse(`"${name}" changed while it was being extracted; try again`);
+			const start = Date.now();
+			for (const [i, wanted] of names.entries()) {
+				let target = wanted;
+				for (let n = 2; existsSync(join(dir, target)); n++) target = numbered(wanted, n);
+				const staged = join(staging, String(i));
+				// listDraftFiles goes by time, so this keeps the archive's order
+				const at = new Date(start + 2 * i);
+				utimesSync(staged, at, at);
+				renameSync(staged, join(dir, target));
+				added.push(target);
+			}
+			rmSync(archive);
+		} catch (e) {
+			for (const f of added) rmSync(join(dir, f), { force: true });
+			if (e instanceof UnzipError) return refuse(e.message);
+			throw e;
+		} finally {
+			rmSync(staging, { recursive: true, force: true });
+		}
+		this.emitPlan(sessionId, owner);
+		const files = new Map(this.listDraftFiles(sessionId).map((f) => [f.name, f]));
+		return added.map((f) => files.get(f) as DraftFile);
 	}
 
 	planSnapshot(sessionId: string): PlanSnapshot {

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync as mkdir, mkdtempSync, readdirSync, readFileSync,
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { LearnStore, MAX_ANSWER_CHARS, ValidationError } from "../src/db.ts";
+import { makeZip } from "./zip.ts";
 import { type Check, DONT_KNOW, MAX_VM_SCRIPT_CHARS, MAX_REFERENCE_BYTES, MAX_REFERENCES, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, isClosedBook, openClosedBook, type QuestionSpec, type Verdict, type Widget } from "@get-ouroboros/metalearn-protocol";
 
 const homes: string[] = [];
@@ -1304,4 +1305,60 @@ test("lobby chats: per owner, oldest first; adding again keeps the row; one view
 	const again = new LearnStore(home);
 	stores.push(again);
 	expect(again.lobbyChats()).toEqual([{ sessionId: "b", viewed: false }]);
+});
+
+test("draft archives: replaced by their files in order, names taken are numbered, notified once", async () => {
+	const { home, store } = makeStore();
+	store.addDraftFile("s1", { name: "a.md", data: bytes("mine") });
+	store.addDraftFile("s1", { name: "Lectures.ZIP", data: makeZip([{ name: "c/10.md", data: "ten", deflate: true }, { name: "c/2.md", data: "two" }, { name: "c/a.md", data: "theirs" }]) });
+	const seen: [string, string | undefined][] = [];
+	store.subscribePlans((id, owner) => seen.push([id, owner]));
+	const files = await store.extractDraftArchive("s1", "Lectures.ZIP", "alice");
+	expect(files.map((f) => f.name)).toEqual(["2.md", "10.md", "a (2).md"]);
+	expect(store.listDraftFiles("s1").map((f) => f.name)).toEqual(["a.md", "2.md", "10.md", "a (2).md"]);
+	expect(readFileSync(join(store.draftDir("s1"), "10.md"), "utf8")).toBe("ten");
+	expect(seen).toEqual([["s1", "alice"]]);
+	expect(readdirSync(join(home, "drafts"))).toEqual(["s1"]);
+});
+
+test("draft archives: any failure keeps the archive and leaves nothing else", async () => {
+	const { home, store } = makeStore();
+	const zip = makeZip([{ name: "a", data: "x" }, { name: "b", data: "y", crc: 1 }]);
+	store.addDraftFile("s1", { name: "bad.zip", data: zip });
+	store.addDraftFile("s1", { name: "notes.md", data: bytes("x") });
+	await expect(store.extractDraftArchive("s1", "bad.zip")).rejects.toThrow(ValidationError);
+	await expect(store.extractDraftArchive("s1", "notes.md")).rejects.toThrow("not a .zip");
+	await expect(store.extractDraftArchive("s1", "nope.zip")).rejects.toThrow("no attached file");
+	await expect(store.extractDraftArchive("s1", "../s1/bad.zip")).rejects.toThrow("no attached file");
+	expect(store.listDraftFiles("s1").map((f) => f.name).toSorted()).toEqual(["bad.zip", "notes.md"]);
+	expect(readdirSync(join(home, "drafts"))).toEqual(["s1"]);
+});
+
+test("draft archives: the other attached files count toward the limit", async () => {
+	const { store } = makeStore();
+	const pair = makeZip([{ name: "a", data: "x" }, { name: "b", data: "y" }]);
+	store.addDraftFile("s1", { name: "two.zip", data: pair });
+	for (let i = 1; i < MAX_REFERENCES; i++) writeFileSync(join(store.draftDir("s1"), `f${i}`), "x");
+	await expect(store.extractDraftArchive("s1", "two.zip")).rejects.toThrow("at most 1 more");
+	store.removeDraftFile("s1", "f1");
+	expect(await store.extractDraftArchive("s1", "two.zip")).toHaveLength(2);
+});
+
+test("draft archives: concurrent calls extract once; a course created meanwhile or before refuses", async () => {
+	const { home, store } = makeStore();
+	const zip = makeZip([{ name: "a", data: "x", deflate: true }, { name: "b", data: "y" }]);
+	store.addDraftFile("s1", { name: "l.zip", data: zip });
+	const results = await Promise.allSettled([store.extractDraftArchive("s1", "l.zip"), store.extractDraftArchive("s1", "l.zip")]);
+	expect(results.map((r) => r.status).toSorted()).toEqual(["fulfilled", "rejected"]);
+	expect(store.listDraftFiles("s1").map((f) => f.name)).toEqual(["a", "b"]);
+
+	store.savePlan("s2", { name: "LA", goal: "g", target: 4, topic: "Linear algebra", technical: false, subskills: subs });
+	store.addDraftFile("s2", { name: "l.zip", data: zip });
+	const running = store.extractDraftArchive("s2", "l.zip");
+	const ws = store.createFromPlan("s2");
+	await expect(running).rejects.toThrow("already created");
+	expect(existsSync(store.draftDir("s2"))).toBe(false);
+	expect(store.listReferences(ws.id).map((r) => r.name)).toEqual(["l.zip"]);
+	await expect(store.extractDraftArchive("s2", "l.zip")).rejects.toThrow("already created");
+	expect(readdirSync(join(home, "drafts"))).toEqual(["s1"]);
 });
