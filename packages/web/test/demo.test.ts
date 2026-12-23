@@ -1,4 +1,4 @@
-// learn.config reaches both the store and the /demo command when the whole page is set up.
+// learn.config reaches both the store and the /demo command: neither may replace the other's handler.
 import { expect, mock, test } from "bun:test";
 
 // Like upstream's bus for a type its page does not know: a later registration replaces an earlier one.
@@ -22,17 +22,17 @@ mock.module("@get-ouroboros/ouroboros-web/extend", () => ({
 
 const config = (m: object) => handlers.get("learn.config")!({ type: "learn.config", ...m });
 
-test("learn.config sets the file limit and the /demo command together", async () => {
+test("learn.config updates the store and the /demo command together", async () => {
 	const { initState, learn } = await import("@get-ouroboros/metalearn-client");
 	// A path tsc can't follow: this folder is checked by the root tsconfig, which lacks the web package's CSS module types.
 	const demoModule = "../src/demo.ts";
 	const { initDemo } = (await import(demoModule)) as { initDemo: () => void };
 	initState();
 	initDemo();
-	config({ demos: true, unlimitedUploads: true });
-	expect(learn.maxFileBytes).toBe(Infinity);
+	config({ demos: true });
+	expect(learn.demos).toBe(true);
 	expect([...commands]).toEqual(["/demo"]);
 	config({ demos: false });
-	expect(learn.maxFileBytes).toBeLessThan(Infinity);
+	expect(learn.demos).toBe(false);
 	expect(commands.size).toBe(0);
 });

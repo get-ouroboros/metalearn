@@ -108,7 +108,7 @@ if (wantRemote) {
 	}
 }
 
-// Dev mode (a source checkout, e.g. through `bun run install-dev`): course files have no size limit.
+// Dev mode (a source checkout, e.g. through `bun run install-dev`): uploads have no size limit.
 const unlimitedUploads = !compiled;
 let store: LearnStore;
 try {
@@ -134,8 +134,8 @@ const stores = new SessionStores(onSaveError);
 const settings = new SettingsStore(settingsPath(APP_NAME));
 // The agy tutor reaches the tutor's tools over HTTP MCP on this server; the base is set once it is listening.
 const agyBridge = new AgyToolBridge();
-// The Settings page's attachment limit, for the files of messages and of courses.
-const maxFileBytes = () => settings.get().maxUploadMB * 1024 * 1024;
+// The limit for the files of messages and of courses: the Settings page's, or none in dev mode.
+const maxFileBytes = () => (unlimitedUploads ? Infinity : settings.get().maxUploadMB * 1024 * 1024);
 const deps: SessionDeps = {
 	agy: agyBridge,
 	store,
@@ -190,7 +190,7 @@ process.on("unhandledRejection", crash);
 // The learner's shells for terminal exercises; --no-run-code turns them off.
 const terminal = cfg.code === "off" ? undefined : createTerminalRunner();
 process.on("exit", () => terminal?.closeAll());
-const page = learnPage(store, { sessions, agyTools: agyBridge, terminal, vm: cfg.vm, demos: !compiled, maxFileBytes: unlimitedUploads ? () => Infinity : maxFileBytes, openWorkspace: (id) => openWorkspace(deps, sessions, id), newChat: (id) => newWorkspaceChat(deps, sessions, id), deleteWorkspace: (id) => deleteWorkspace(deps, sessions, id, undefined, { replace: true }), onError: (e) => printWarning(e.message) });
+const page = learnPage(store, { sessions, agyTools: agyBridge, terminal, vm: cfg.vm, demos: !compiled, maxFileBytes, openWorkspace: (id) => openWorkspace(deps, sessions, id), newChat: (id) => newWorkspaceChat(deps, sessions, id), deleteWorkspace: (id) => deleteWorkspace(deps, sessions, id, undefined, { replace: true }), onError: (e) => printWarning(e.message) });
 const isPortTaken = (e: unknown) => (e as { code?: string }).code === "EADDRINUSE";
 // Set when a /restart or a quit begins; the key handler, rebuild and restart check it.
 let quitting = false;
@@ -216,6 +216,8 @@ const serve = (p: number) =>
 		token: restartAddress?.token,
 		settings,
 		wakeLock,
+		// Tells the page to use this limit instead of the setting, which Settings then hides.
+		...(unlimitedUploads && { maxFileBytes }),
 		feedback,
 		updater,
 		webDir,

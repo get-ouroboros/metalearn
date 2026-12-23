@@ -649,7 +649,7 @@ export type LearnClientMessage =
 /** Server -> client. */
 export type LearnServerMessage =
 	/** What the page may offer; sent first on connect. `demos`: the composer's /demo command is enabled (dev mode). */
-	| { type: "learn.config"; id?: string; demos: boolean; /** Course files have no size limit here (dev mode), whatever the settings say. Absent: they have one. */ unlimitedUploads?: boolean }
+	| { type: "learn.config"; id?: string; demos: boolean }
 	/** Every workspace, most recently updated first; sent on connect and after any change. */
 	| { type: "learn.workspaces"; id?: string; workspaces: WorkspaceSummary[]; root: string; /** False when the host does not let this user author courses (LearnPageOptions.canAuthor): the page hides the plan card's attachments and create button. Absent: true. */ canAuthor?: boolean; /** False when the host does not let this user leave courses (LearnPageOptions.canLeave): the page hides the "Leave course" action. Absent: true. */ canLeave?: boolean }
 	/** One workspace in full; sent on learn.get (as the reply) and to every client after a change to it. */

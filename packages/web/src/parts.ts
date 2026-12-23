@@ -65,8 +65,8 @@ export function failure(e: unknown): string {
 	return message;
 }
 
-/** " Up to 10 MB each." for a drop zone's hint; empty when files have no size limit. */
-export const sizeHint = () => (learn.maxFileBytes === Infinity ? "" : ` Up to ${learn.maxFileBytes / 1024 / 1024} MB each.`);
+/** " Up to 10 MB each." for a drop zone's hint. */
+export const sizeHint = () => ` Up to ${learn.maxFileBytes / 1024 / 1024} MB each.`;
 
 /**
  * A drop zone with a "Choose files" button (the hidden picker's trigger) and depth-tracked drag highlighting.

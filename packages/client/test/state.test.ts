@@ -2,13 +2,17 @@
 import { beforeAll, expect, mock, test } from "bun:test";
 
 const handlers = new Map<string, (m: any) => void>();
+let connection: (online: boolean) => void = () => {};
 const sent: any[] = [];
 const switched: string[] = [];
 /** How the next request is answered; default: learn.ok at once. */
 let answer: (msg: any, opts?: { signal?: AbortSignal }) => Promise<any> = async () => ({ type: "learn.ok" });
 mock.module("@get-ouroboros/ouroboros-client", () => ({
 	isOnline: () => true,
-	onConnection: () => () => {},
+	onConnection: (fn: (online: boolean) => void) => {
+		connection = fn;
+		return () => {};
+	},
 	onServerMessage: (type: string, fn: (m: any) => void) => void handlers.set(type, fn),
 	onState: () => {},
 	request: (msg: any, opts?: { signal?: AbortSignal }) => {
@@ -102,14 +106,20 @@ test("the settings message sets the course file limit; one without maxUploadMB l
 	off();
 });
 
-test("learn.config's unlimitedUploads lifts the course file limit, whichever message comes first", () => {
+test("the host's uploadLimit wins over the setting until a reconnect, up to what one message carries", () => {
+	const MB = 1024 * 1024;
 	const setting = (maxUploadMB: number) => handlers.get("settings")!({ type: "settings", settings: { maxUploadMB } });
-	const config = (m: object) => handlers.get("learn.config")!({ type: "learn.config", demos: false, ...m });
+	const host = (maxFileBytes: number | "unlimited") => handlers.get("uploadLimit")!({ type: "uploadLimit", maxFileBytes });
 	setting(40);
-	config({ unlimitedUploads: true });
-	expect(state.learn.maxFileBytes).toBe(Infinity);
+	host("unlimited");
+	expect(state.learn.maxFileBytes).toBe(380 * MB);
 	setting(20);
-	expect(state.learn.maxFileBytes).toBe(Infinity);
-	config({});
-	expect(state.learn.maxFileBytes).toBe(20 * 1024 * 1024);
+	expect(state.learn.maxFileBytes).toBe(380 * MB);
+	host(5 * MB);
+	expect(state.learn.maxFileBytes).toBe(5 * MB);
+	host(500 * MB);
+	expect(state.learn.maxFileBytes).toBe(380 * MB);
+	connection(false);
+	connection(true);
+	expect(state.learn.maxFileBytes).toBe(20 * MB);
 });

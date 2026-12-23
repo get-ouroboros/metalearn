@@ -13,7 +13,7 @@
 
 The browser VM for [VM exercises](./running-code#vm-exercises) downloads its Alpine image to `~/.cache/unkernel`, and the server keeps immutable VM downloads in `metalearn/vm` next to it (capped by `METALEARN_VM_CACHE_MAX_MB`). Neither is under `$METALEARN_HOME`.
 
-Files attached to a chat or added to a course can be up to the Settings page's **Max upload size** (10 MB by default, at most 100). When metalearn runs from a source checkout (`bun start` or `bun run install-dev`), course files have no size limit; files attached to a chat still follow the setting.
+Files attached to a chat or added to a course can be up to the Settings page's **Max upload size** (10 MB by default, at most 100). When metalearn runs from a source checkout (`bun start` or `bun run install-dev`), the setting is hidden and doesn't apply: a course file can be up to 380 MB, and so can the files of one message together, which is about the most a browser can send at once.
 
 Sessions run in their workspace's folder; the sidebar lists them all together, titled with their workspace's name. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) is where courses are planned: its Planner can read only the files attached to that chat, and the card above the chat lists your existing workspaces to open. Open planning chats come back at the next launch, and metalearn starts on the one you were viewing; a chat you close stays closed, and one you never used is dropped.
 

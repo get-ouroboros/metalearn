@@ -2,6 +2,7 @@
 // Fed by the server's learn.* messages and upstream's session state (its cwd). Components subscribe and re-render.
 
 import type { SessionState, SessionSummary } from "@get-ouroboros/ouroboros-protocol";
+import { MAX_ATTACHMENTS_BYTES } from "@get-ouroboros/ouroboros-protocol/types";
 import { isOnline, onConnection, onServerMessage, onState, request, sessionId, switchSession } from "@get-ouroboros/ouroboros-client";
 import { DEFAULT_REFERENCE_BYTES, type LearnClientMessage, type LearnServerMessage, type PlanSnapshot, type WorkspaceSnapshot, type WorkspaceSummary } from "@get-ouroboros/metalearn-protocol";
 import { isLobby, workspaceForCwd } from "./learn.ts";
@@ -18,8 +19,8 @@ export const learn = {
 	canLeave: true,
 	/** Whether the composer's /demo command is enabled (dev mode), from learn.config. */
 	demos: false,
-	/** The largest course file this user may upload, from upstream's `settings` message (their maxUploadMB); a server
-	 *  without settings sends none. Infinity when learn.config says there is no limit (dev mode). */
+	/** The largest course file this user may upload, from upstream's `settings` message (their maxUploadMB; a server
+	 *  without settings sends none) or its `uploadLimit` message (the host's own limit, which wins). */
 	maxFileBytes: DEFAULT_REFERENCE_BYTES,
 	snapshots: new Map<string, WorkspaceSnapshot>(),
 	/** The viewed session's working directory, once the first state arrived. */
@@ -186,11 +187,12 @@ function requestSnapshot(id: string) {
 	ask({ type: "learn.get", workspaceId: id }).catch(() => asked.delete(id));
 }
 
-/** What `learn.maxFileBytes` comes from; the two messages arrive in either order. */
+/** What `learn.maxFileBytes` comes from: the user's setting, unless the host sent its own limit. */
 let settingBytes = DEFAULT_REFERENCE_BYTES;
-let unlimitedUploads = false;
+let hostLimit: number | "unlimited" | undefined;
 function applyFileLimit() {
-	learn.maxFileBytes = unlimitedUploads ? Infinity : settingBytes;
+	// A file is sent in one message, so even without a limit it can't be larger than upstream lets a message carry.
+	learn.maxFileBytes = hostLimit === undefined ? settingBytes : hostLimit === "unlimited" ? MAX_ATTACHMENTS_BYTES : Math.min(hostLimit, MAX_ATTACHMENTS_BYTES);
 	notify();
 }
 
@@ -243,11 +245,14 @@ export function initState() {
 		settingBytes = mb * 1024 * 1024;
 		applyFileLimit();
 	});
+	onServerMessage<{ type: "uploadLimit"; maxFileBytes: number | "unlimited" }>("uploadLimit", (m) => {
+		hostLimit = m.maxFileBytes;
+		applyFileLimit();
+	});
 	// Upstream runs only the last handler registered for a learn.* type: read `learn` elsewhere, don't register another.
 	onServerMessage<LearnServerMessage & { type: "learn.config" }>("learn.config", (m) => {
 		learn.demos = m.demos;
-		unlimitedUploads = !!m.unlimitedUploads;
-		applyFileLimit();
+		notify();
 	});
 	onState((state: SessionState) => {
 		learn.cwd = state.cwd;
@@ -258,11 +263,13 @@ export function initState() {
 	});
 	onConnection((online) => {
 		learn.online = online;
+		// The server sends its limit again on connect, if it still has one.
+		if (online) hostLimit = undefined;
 		// A reconnect brings fresh snapshots; allow a new learn.get meanwhile.
 		if (!online) {
 			asked.clear();
 			planSession = undefined;
 		}
-		notify();
+		applyFileLimit();
 	});
 }
