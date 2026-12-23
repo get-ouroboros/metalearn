@@ -28,6 +28,8 @@ import {
 	answerKey,
 	answerProgress,
 	blankMessage,
+	blankParts,
+	canSubmitQuestion,
 	buildAnswers,
 	caretOnEdge,
 	choiceLetter,
@@ -1553,7 +1555,7 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 		}
 		progress.textContent = progressText(p.kind, questions, values);
 		submit.dataset.blank = answered < total ? "1" : "";
-		if (p.kind !== "exam") submit.disabled = answered < total || !learn.online || entry.sending;
+		if (p.kind !== "exam") submit.disabled = !canSubmitQuestion(questions[0]!, values[answerKey(questions[0]!)]) || !learn.online || entry.sending;
 	};
 	const changed = () => {
 		saveDraft(w.workspaceId, w.id, values);
@@ -1606,15 +1608,18 @@ async function send(entry: Entry, w: Widget, questions: QuestionSpec[], values: 
 			error.textContent = "Run a command or write a note first.";
 			return;
 		}
-	} else if (blank.length && w.payload.kind !== "exam") {
+	} else if (blank.length && w.payload.kind !== "exam" && !canSubmitQuestion(blank[0]!, values[answerKey(blank[0]!)])) {
 		error.textContent = blankMessage(blank[0]!);
 		return;
 	}
 	if (blank.length && !term) {
 		const n = blank.length;
+		// A single question gets here only with some of its parts written: name the others.
+		const left = w.payload.kind === "exam" ? [] : blankParts(blank[0]!, values[answerKey(blank[0]!)]);
+		const what = left.length ? `${left.length === 1 ? "Part" : "Parts"} ${left.join(", ")} ${left.length === 1 ? "is" : "are"} still blank.` : `${n} ${n === 1 ? "question is" : "questions are"} still blank or unfinished.`;
 		const ok = await confirmDialog({
 			title: "Submit with unfinished answers?",
-			body: `${n} ${n === 1 ? "question is" : "questions are"} still blank or unfinished. You can't change your answers after submitting.`,
+			body: `${what} You can't change your answers after submitting.`,
 			confirmLabel: "Submit anyway",
 		});
 		if (!ok) return;

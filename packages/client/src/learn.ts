@@ -104,6 +104,15 @@ export function isAnswered(q: Pick<QuestionSpec, "format" | "starter"> & Partial
 	return text !== "" && text !== (q.starter ?? "").trim();
 }
 
+/** The labels of the parts still blank in a begun answer to a question with `parts` ("(b)"); [] for any other answer. */
+export function blankParts(q: Pick<QuestionSpec, "parts">, value: string | undefined): string[] {
+	if (!q.parts?.length || value === DONT_KNOW || !filledParts(q.parts, value)) return [];
+	return decodeParts(value, q.parts.length).flatMap((t, i) => (t.trim() ? [] : [partLabel(i)]));
+}
+
+/** Whether a single question can be submitted: it is answered or, when it has parts, at least one of them is written. */
+export const canSubmitQuestion = (q: QuestionSpec, value: string | undefined) => isAnswered(q, value) || blankParts(q, value).length > 0;
+
 /** How many of the questions are answered, which are blank or unfinished, and how many of those are partly placed. */
 export function answerProgress(questions: readonly QuestionSpec[], answers: Answers) {
 	const blank = questions.filter((q) => !isAnswered(q, answers[answerKey(q)]));
@@ -123,14 +132,14 @@ export function progressText(kind: Widget["payload"]["kind"], questions: readonl
 	if (answered) return "";
 	if (q.parts?.length) {
 		const filled = values[answerKey(q)] === DONT_KNOW ? 0 : filledParts(q.parts, values[answerKey(q)]);
-		return filled ? `${filled} of ${q.parts.length} parts answered` : "Answer every part to submit.";
+		return filled ? `${filled} of ${q.parts.length} parts answered` : "Answer at least one part to submit.";
 	}
 	return q.format === "match" || q.format === "order" ? placementHint(q, values[answerKey(q)]) : "Write your answer to submit.";
 }
 
-/** What to tell the learner who submits a single question that is still blank. */
+/** What to tell the learner who submits a single question that can't be submitted yet (see canSubmitQuestion). */
 export const blankMessage = (q: Pick<QuestionSpec, "format"> & Partial<Pick<QuestionSpec, "parts">>) =>
-	q.parts?.length ? "Answer every part first." : q.format === "match" ? "Place every item first." : q.format === "order" ? "Drag the items into order first." : "Write your answer first.";
+	q.parts?.length ? "Answer at least one part first." : q.format === "match" ? "Place every item first." : q.format === "order" ? "Drag the items into order first." : "Write your answer first.";
 
 /**
  * The answers to send: every question's key. "I don't know" stays as it is; a match or order answer is always re-encoded

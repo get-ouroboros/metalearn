@@ -8,6 +8,8 @@ import {
 	blankMessage,
 	buildAnswers,
 	progressText,
+	blankParts,
+	canSubmitQuestion,
 	chooseAttachments,
 	closedBookCutoffs,
 	closedBookNotice,
@@ -138,7 +140,7 @@ test("a question with parts is answered only when every part is written, and unf
 	expect(answerProgress(qs, { p: JSON.stringify(["90", ""]), t: "x" })).toMatchObject({ answered: 1, total: 2, unfinished: 1 });
 	expect(progressText("exam", qs, { p: JSON.stringify(["90", ""]), t: "x" })).toBe("1 of 2 answered, 1 unfinished");
 	// A single question with parts counts its parts.
-	expect(progressText("question", [parts], { p: "" })).toBe("Answer every part to submit.");
+	expect(progressText("question", [parts], { p: "" })).toBe("Answer at least one part to submit.");
 	expect(progressText("question", [parts], { p: JSON.stringify(["", "yes"]) })).toBe("1 of 2 parts answered");
 	expect(progressText("question", [parts], { p: JSON.stringify(["90", "yes"]) })).toBe("");
 	expect(answerProgress(qs, { p: "junk", t: "" })).toMatchObject({ answered: 0, unfinished: 0 });
@@ -150,6 +152,24 @@ test("a question with parts is answered only when every part is written, and unf
 
 test("drafts: key per workspace and widget; malformed data is dropped; other questions pruned", () => {
 	expect(draftKey("algebra", 7)).not.toBe(draftKey("algebra", 8));
+test("a single question with parts can be submitted with some parts blank, others only when answered", () => {
+	const parts = q({ id: "p", parts: ["One?", "Two?", "Three?"] });
+	const some = JSON.stringify(["", "yes", " "]);
+	expect(canSubmitQuestion(parts, some)).toBe(true);
+	expect(blankParts(parts, some)).toEqual(["(a)", "(c)"]);
+	for (const done of [JSON.stringify(["1", "2", "3"]), DONT_KNOW]) {
+		expect(canSubmitQuestion(parts, done)).toBe(true);
+		expect(blankParts(parts, done)).toEqual([]);
+	}
+	for (const none of [undefined, "", "junk", JSON.stringify(["", " ", ""])]) {
+		expect(canSubmitQuestion(parts, none)).toBe(false);
+		expect(blankParts(parts, none)).toEqual([]);
+	}
+	expect(canSubmitQuestion(q({ id: "t" }), " ")).toBe(false);
+	expect(canSubmitQuestion(q({ id: "t" }), "x")).toBe(true);
+	expect(canSubmitQuestion(q({ id: "m", format: "match", choices: ["A", "B"], items: ["x", "y"] }), "0,")).toBe(false);
+});
+
 	expect(draftKey("a", 7)).not.toBe(draftKey("b", 7));
 	expect(parseDraft('{"a":"1","b":2,"c":"x"}')).toEqual({ a: "1", c: "x" });
 	expect(parseDraft("not json")).toEqual({});
@@ -320,7 +340,7 @@ test("blankMessage names what to do per format", () => {
 	expect(blankMessage(matchQ)).toBe("Place every item first.");
 	expect(blankMessage(orderQ)).toBe("Drag the items into order first.");
 	expect(blankMessage(q({ id: "t" }))).toBe("Write your answer first.");
-	expect(blankMessage(q({ id: "p", parts: ["a?", "b?"] }))).toBe("Answer every part first.");
+	expect(blankMessage(q({ id: "p", parts: ["a?", "b?"] }))).toBe("Answer at least one part first.");
 });
 
 test("buildAnswers sends partial match and order answers, and counts them as unfinished", () => {
