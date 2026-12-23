@@ -123,3 +123,20 @@ test("the host's uploadLimit wins over the setting until a reconnect, up to what
 	connection(true);
 	expect(state.learn.maxFileBytes).toBe(20 * MB);
 });
+
+test("learn.chats carries the planner chats; absent means none", () => {
+	const receive = handlers.get("learn.chats")!;
+	receive({ type: "learn.chats", chats: [], planners: [{ sessionId: "p", workspaceId: "w1" }] });
+	expect([...state.learn.planners]).toEqual([["p", "w1"]]);
+	receive({ type: "learn.chats", chats: [] });
+	expect(state.learn.planners.size).toBe(0);
+});
+
+test("openPlanner switches to the session the server names", async () => {
+	switched.length = 0;
+	answer = async () => ({ type: "learn.opened", workspaceId: "w1", sessionId: "p" });
+	await state.openPlanner("w1");
+	expect(sent.at(-1)).toEqual({ type: "learn.openPlanner", workspaceId: "w1" });
+	expect(switched).toEqual(["p"]);
+	answer = async () => ({ type: "learn.ok" });
+});

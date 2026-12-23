@@ -1,7 +1,8 @@
 // The Workspace panel: the current learning workspace in tabs, docked beside the chat (upstream's extend API gives the
 // header button with its badge, the heading, Escape, focus handling and the fixed header around the scrolling body).
 //
-// Progress: the phase, the goal and the skill map. References: what the tutor teaches from (files, notes, links).
+// Progress: the phase, the goal and the skill map. References: what the tutor teaches from (files, notes, links). Both
+// offer an author "Revise the course with the Planner" (the Progress tab under the skill map).
 // Activity: recent checks and open misconceptions. Everything the tutor or the learner wrote reaches the page as
 // textContent; the page builds the DOM from the snapshot and replaces a tab's content when the snapshot changes
 // (the reference forms are built once, so a half-written note survives). Files upload one by one through
@@ -34,7 +35,7 @@ import {
 	openSession,
 	subscribe,
 } from "@get-ouroboros/metalearn-client";
-import { failure, field, fileDropZone, input, LINK_ICON, phaseBadge, progressBar, readBase64, sizeHint, textarea, verdictChip } from "./parts.ts";
+import { failure, field, fileDropZone, input, isRevising, LINK_ICON, phaseBadge, progressBar, readBase64, reviseCourse, sizeHint, textarea, verdictChip } from "./parts.ts";
 import { onOpenCount } from "./widgets.ts";
 import s from "./workspace.module.css";
 
@@ -50,6 +51,9 @@ let activityCount: HTMLElement;
 let refList: HTMLElement;
 let refEmpty: HTMLElement;
 let uploads: HTMLElement;
+/** Under the References tab's forms: that the tutor hears of changes, and the way to the Planner. Built once, shown by `render`. */
+let toldNote: HTMLElement;
+let reviseRefs: ReturnType<typeof reviseBlock>;
 /** What each tab was last drawn from, so an unchanged tab is left alone (an expanded skill stays expanded). */
 const drawn: { progress?: string; references?: WorkspaceSnapshot; activity?: WorkspaceSnapshot } = {};
 const snapshotIds = new WeakMap<WorkspaceSnapshot, number>();
@@ -155,6 +159,27 @@ function startButton(retry = false): HTMLButtonElement {
 	return b;
 }
 
+// --- revising the course ---
+
+/** The "Revise the course with the Planner" button and a line on when to use it. */
+function reviseBlock() {
+	const root = el("div", s.section);
+	const button = root.appendChild(el("button", `${ui.ghost} ${s.secondary}`, "Revise the course with the Planner"));
+	button.type = "button";
+	button.addEventListener("click", () => {
+		const id = learn.currentId;
+		if (id) void reviseCourse(id, render);
+	});
+	root.append(el("p", s.muted, "Use it when new material or a new aim should change what you study."));
+	/** Shows the block to an author, with the button's state. */
+	const update = () => {
+		root.hidden = !learn.canAuthor;
+		button.disabled = isRevising(learn.currentId ?? "") || !learn.online;
+	};
+	update();
+	return { root, update };
+}
+
 // --- Progress ---
 
 function checklist(snap: WorkspaceSnapshot): HTMLElement {
@@ -247,7 +272,7 @@ function renderProgress(snap: WorkspaceSnapshot, stalled: boolean) {
 	goal.append(el("h3", s.h, "Goal"), el("p", s.text, w.goal || "No goal written yet."));
 	goal.append(el("p", s.muted, `Target: ${targetLabel(w.target)}`));
 	children.push(goal);
-	if (snap.skillMap) children.push(skillMap(snap));
+	if (snap.skillMap) children.push(skillMap(snap), reviseBlock().root);
 	root.replaceChildren(...children);
 }
 
@@ -442,7 +467,9 @@ function buildReferences(): HTMLElement {
 	refList = el("ul", s.refs);
 	const added = el("div", s.section);
 	added.append(el("h3", s.h, "Added"), refEmpty, refList);
-	root.append(drop, uploads, noteBox, linkBox, added);
+	toldNote = el("p", s.muted, "The tutor is told about what you add before its next turn.");
+	reviseRefs = reviseBlock();
+	root.append(drop, uploads, noteBox, linkBox, toldNote, added, reviseRefs.root);
 	return root;
 }
 
@@ -512,13 +539,15 @@ function render() {
 	}
 
 	for (const row of uploads.children) (row as HTMLElement).hidden = (row as HTMLElement).dataset.workspaceId !== learn.currentId;
+	toldNote.hidden = !snap || inSetup;
+	reviseRefs.update();
 	if (!snap) return;
 	const misconceptions = openMisconceptions(snap.misconceptions).length;
 	activityCount.hidden = !misconceptions;
 	activityCount.textContent = String(misconceptions);
 	if (tab === "progress") {
 		// The Progress tab holds the start button, so it is also redrawn when the connection or the request changes.
-		const key = `${idOf(snap)}|${busyLabel()}|${learn.online}|${stalled}`;
+		const key = `${idOf(snap)}|${busyLabel()}|${learn.online}|${stalled}|${learn.canAuthor}|${isRevising(snap.workspace.id)}`;
 		if (drawn.progress !== key) {
 			drawn.progress = key;
 			renderProgress(snap, stalled);

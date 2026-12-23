@@ -36,6 +36,8 @@ export const learn = {
 	plan: undefined as PlanSnapshot | undefined,
 	/** The user's live sessions that belong to a course, by session id (workspace id as value), from learn.chats. */
 	chats: new Map<string, string>(),
+	/** The live planner chats of courses (lobby sessions), by session id (workspace id as value), from learn.chats. */
+	planners: new Map<string, string>(),
 	/** How many chats a course may have open at once, from learn.chats (absent: no cap). */
 	maxChatsPerWorkspace: undefined as number | undefined,
 };
@@ -78,6 +80,12 @@ export async function openWorkspace(workspaceId: string): Promise<void> {
 /** Starts another chat in the workspace and switches the page to it (rejects when the course is at its cap). */
 export async function newChat(workspaceId: string): Promise<void> {
 	const r = await ask<LearnServerMessage & { type: "learn.opened" }>({ type: "learn.newChat", workspaceId });
+	await openSession(r.sessionId);
+}
+
+/** Opens the course's Planner chat and switches the page to it. */
+export async function openPlanner(workspaceId: string): Promise<void> {
+	const r = await ask<LearnServerMessage & { type: "learn.opened" }>({ type: "learn.openPlanner", workspaceId });
 	await openSession(r.sessionId);
 }
 
@@ -227,6 +235,7 @@ export function initState() {
 	});
 	onServerMessage<LearnServerMessage & { type: "learn.chats" }>("learn.chats", (m) => {
 		learn.chats = new Map(m.chats.map((c) => [c.sessionId, c.workspaceId]));
+		learn.planners = new Map((m.planners ?? []).map((c) => [c.sessionId, c.workspaceId]));
 		learn.maxChatsPerWorkspace = m.maxPerWorkspace;
 		notify();
 	});

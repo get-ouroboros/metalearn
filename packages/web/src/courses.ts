@@ -1,5 +1,6 @@
 // The sidebar's course groups: replaces upstream's one group of chats with a "Planning" (or "Welcome") group for the
-// lobby chats and one group per course, each with its open chats and a "New chat" button. Host groups replace
+// lobby chats and one group per course, each with its open chats and planner chats, a "New chat" button and, for an
+// author, "Revise with the Planner" (which opens the course's planner chat). Host groups replace
 // upstream's folder headings and their "+", so the lobby group carries its own "New chat" (upstream's newSession,
 // which starts a chat in the lobby and switches to it): it is the way to plan a course, or to reach the lobby's course
 // list. While an author has no lobby chats, a "Create a new course" button above the groups, which does the same,
@@ -11,7 +12,7 @@ import { send } from "@get-ouroboros/ouroboros-client";
 import { refreshSessionGrouping, setSessionGrouping, type HostSessionGroup } from "@get-ouroboros/ouroboros-web/extend";
 import { courseGroups, excerpt, leaveCourse, learn, newChat, subscribe } from "@get-ouroboros/metalearn-client";
 import { confirmDialog, el, ui } from "@get-ouroboros/ouroboros-web/ui";
-import { failure } from "./parts.ts";
+import { failure, isRevising, reviseCourse } from "./parts.ts";
 
 /** Courses whose new chat is being started, so a second click does not start two. */
 const starting = new Set<string>();
@@ -23,7 +24,8 @@ const leaving = new Set<string>();
 function signature(): string {
 	const ws = learn.workspaces.map((w) => `${w.id}\u0001${w.name}\u0001${w.goal}`).join("\u0002");
 	const chats = Array.from(learn.chats, ([s, w]) => `${s}=${w}`).join(",");
-	return [ws, chats, learn.maxChatsPerWorkspace ?? "", learn.canAuthor, learn.canLeave, learn.root ?? ""].join("\u0003");
+	const planners = Array.from(learn.planners, ([s, w]) => `${s}=${w}`).join(",");
+	return [ws, chats, planners, learn.maxChatsPerWorkspace ?? "", learn.canAuthor, learn.canLeave, learn.root ?? ""].join("\u0003");
 }
 
 /** Starts a chat in course `id` and switches to it; the button is disabled meanwhile. */
@@ -74,7 +76,7 @@ export function initCourseSidebar(): void {
 	if (list) list.before(create);
 	else sidebar?.prepend(create);
 	setSessionGrouping((sessions) => {
-		const { lobby, courses } = courseGroups({ sessions, workspaces: learn.workspaces, chats: learn.chats, root: learn.root, max: learn.maxChatsPerWorkspace });
+		const { lobby, courses } = courseGroups({ sessions, workspaces: learn.workspaces, chats: learn.chats, planners: learn.planners, root: learn.root, max: learn.maxChatsPerWorkspace });
 		// Until the root is known no chat counts as a lobby chat, so the group stays.
 		const showCreate = learn.canAuthor && learn.root !== undefined && !lobby.length;
 		create.hidden = !showCreate;
@@ -105,6 +107,7 @@ export function initCourseSidebar(): void {
 							if (!atCap) startChat(w.id);
 						},
 					},
+					...(learn.canAuthor ? [{ id: "revise-course", label: "Revise with the Planner", icon: "edit" as const, disabled: isRevising(w.id), onClick: () => void reviseCourse(w.id, refreshSessionGrouping) }] : []),
 					...(learn.canLeave ? [{ id: "leave-course", label: "Leave course", icon: "cross" as const, disabled: leaving.has(w.id), onClick: () => void leave(w.id, w.name) }] : []),
 				],
 			});

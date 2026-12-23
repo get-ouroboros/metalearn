@@ -33,6 +33,7 @@ button.tab[aria-selected="true"] { background: var(--raised); color: var(--text)
 .error { color: var(--danger); font-size: 13px; margin: 0; }
 .error:empty { display: none; }
 .primary { align-self: flex-start; padding: 7px 16px; }
+.secondary { align-self: flex-start; padding: 6px 15px; border: 1px solid var(--line-strong); }
 
 /* forms */
 .form { display: flex; flex-direction: column; gap: 12px; }

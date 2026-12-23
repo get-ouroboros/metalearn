@@ -2,7 +2,7 @@
 
 import { el, flash, icon, ui } from "@get-ouroboros/ouroboros-web/ui";
 import type { Phase, Verdict } from "@get-ouroboros/metalearn-protocol";
-import { learn, PHASE_LABEL, percent, stripDataUrl, subscribe, VERDICT_LABEL } from "@get-ouroboros/metalearn-client";
+import { learn, openPlanner, PHASE_LABEL, percent, stripDataUrl, subscribe, VERDICT_LABEL } from "@get-ouroboros/metalearn-client";
 import s from "./workspace.module.css";
 
 export const DASH_ICON = { d: "M4.5 8h7" };
@@ -63,6 +63,25 @@ export function failure(e: unknown): string {
 	const message = e instanceof Error ? e.message : String(e);
 	flash(message);
 	return message;
+}
+
+/** Courses whose planner chat is being opened, shared by the sidebar and the Workspace panel so a second click does not send a second request. */
+const revising = new Set<string>();
+export const isRevising = (workspaceId: string) => revising.has(workspaceId);
+
+/** Opens the course's Planner chat; `changed` redraws the caller's button when the request starts and ends. */
+export async function reviseCourse(workspaceId: string, changed: () => void): Promise<void> {
+	if (revising.has(workspaceId)) return;
+	revising.add(workspaceId);
+	changed();
+	try {
+		await openPlanner(workspaceId);
+	} catch (e) {
+		failure(e);
+	} finally {
+		revising.delete(workspaceId);
+		changed();
+	}
 }
 
 /** " Up to 10 MB each." for a drop zone's hint. */

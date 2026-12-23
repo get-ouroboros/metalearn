@@ -527,6 +527,17 @@ test("a session in a course is not in the lobby; the cap marks full courses", ()
 	expect(g.courses.map((c) => c.atCap)).toEqual([true, true]);
 });
 
+test("a planner chat follows its course's chats and doesn't count for the cap", () => {
+	const g = courseGroups({ sessions, workspaces, chats: new Map([["b", "x"]]), planners: new Map([["a", "x"]]), root: "/r", max: 2 });
+	expect(g.lobby.map((s) => s.id)).not.toContain("a");
+	expect(g.courses[0]!.sessions.map((s) => s.id)).toEqual(["b", "a"]);
+	expect(g.courses[0]!.atCap).toBe(false);
+});
+test("a planner chat of an unlisted course stays in the lobby", () => {
+	const g = courseGroups({ sessions, workspaces, chats: new Map(), planners: new Map([["a", "gone"]]), root: "/r" });
+	expect(g.lobby.map((s) => s.id)).toContain("a");
+});
+
 const footW = (id: number, o: Partial<Widget> = {}) => ({ id, sessionId: "s1", status: "open", ...o }) as Widget;
 
 test("footWidget: the chat's latest non-superseded widget, when it is tool-less and no card shows it", () => {

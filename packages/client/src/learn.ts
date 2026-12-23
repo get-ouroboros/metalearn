@@ -484,20 +484,25 @@ export interface CourseGroup<S, W> {
 /**
  * Splits the sessions for the sidebar: the lobby's (in the workspaces root and in no course) and one entry per
  * workspace, in the workspaces' order and also those with no open chat, holding the sessions `chats` (session id to
- * workspace id) assigns to it, in the sessions' order. Sessions in neither are left out for upstream's fallback group.
+ * workspace id) assigns to it, in the sessions' order, then its planner chats (`planners`, same shape). Those are lobby
+ * sessions, so they don't count for the cap, and stay in the lobby's group while their workspace is not listed.
+ * Sessions in none of these are left out for upstream's fallback group.
  */
 export function courseGroups<S extends { id: string; cwd: string }, W extends Pick<WorkspaceSummary, "id">>(opts: {
 	sessions: readonly S[];
 	workspaces: readonly W[];
 	chats: ReadonlyMap<string, string>;
+	planners?: ReadonlyMap<string, string>;
 	root: string | undefined;
 	max?: number;
 }): { lobby: S[]; courses: CourseGroup<S, W>[] } {
-	const { sessions, workspaces, chats, root, max } = opts;
-	const lobby = sessions.filter((s) => !chats.has(s.id) && isLobby(s.cwd, root));
+	const { sessions, workspaces, chats, planners = new Map<string, string>(), root, max } = opts;
+	const listed = new Set(workspaces.map((w) => w.id));
+	const lobby = sessions.filter((s) => !chats.has(s.id) && !listed.has(planners.get(s.id) ?? "") && isLobby(s.cwd, root));
 	const courses = workspaces.map((workspace) => {
 		const own = sessions.filter((s) => chats.get(s.id) === workspace.id);
-		return { workspace, sessions: own, atCap: max !== undefined && own.length >= max };
+		const planning = sessions.filter((s) => !chats.has(s.id) && planners.get(s.id) === workspace.id);
+		return { workspace, sessions: [...own, ...planning], atCap: max !== undefined && own.length >= max };
 	});
 	return { lobby, courses };
 }
