@@ -42,7 +42,7 @@ Levels run from 0 (unaware) to 5 (can teach it and handle edge cases). The tutor
 
 The tutor calls `show_exam` (placement, checkpoint or final), `show_question` or `show_exercise`. The page draws the widget inline in the chat, where the tool call happened.
 
-Supported answer formats are multiple choice, multi-select, match (sort items into categories), order (arrange items into a sequence), short answer, long answer and code. An exercise's format is code, text, math or **terminal** (see [Running code & terminal exercises](./running-code)).
+Supported answer formats are multiple choice, multi-select, match (sort items into categories), order (arrange items into a sequence), short answer, long answer and code. A short or long answer can be split into parts, each answered in a text box or by selecting from choices. An exercise's format is code, text, math or **terminal** (see [Running code & terminal exercises](./running-code)).
 
 The tutor asks every question through a widget rather than in plain chat: if a learning-phase turn ends on a plain-chat question while no widget is open, the tutor is sent back to put it in one, and `show_question` refuses a prompt that asks more than one question. Half-finished answers are kept as drafts in the browser.
 
