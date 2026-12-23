@@ -17,7 +17,7 @@ In the chat you can say "show progress", "harder" / "easier", or "just tell me" 
 
 **Add references** in the **Workspace** panel's **References** tab: drop in files, paste notes, or add links. The tutor is told about what you add or remove before its next turn.
 
-**Revise the course with the Planner** when new material or a new aim should change what you study. The chat where the course was planned stays its **planner chat**. It is listed under the course in the sidebar, after the course's chats, and doesn't count towards the cap on chats. Open it with **Revise with the Planner** on the course in the sidebar, or **Revise the course with the Planner** in the Workspace panel. A course without one gets a new one.
+**Revise the course with the Planner** when new material or a new aim should change what you study. The chat where the course was planned stays its **planner chat**. It is pinned under the course in the sidebar, above the course's chats, and doesn't count towards the cap on chats. Open it with **Revise with the Planner** on the course in the sidebar, or **Revise the course with the Planner** in the Workspace panel. A course without one gets a new one.
 
 In the planner chat, ask for changes in plain words or attach new material. Nothing changes until you press the button on the plan card:
 
