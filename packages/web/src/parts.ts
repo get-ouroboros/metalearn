@@ -126,7 +126,11 @@ export function readBase64(file: File, onProgress: (fraction: number) => void = 
 		const reader = new FileReader();
 		reader.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
 		reader.onerror = () => reject(reader.error ?? new Error("Could not read the file."));
-		reader.onload = () => resolve(stripDataUrl(String(reader.result)));
+		reader.onload = () => {
+			// A file whose base64 is over the browser's longest string (about 380 MB of file in Chrome) loads as nothing.
+			if (file.size && !reader.result) reject(new Error("The file is too large for this browser to upload."));
+			else resolve(stripDataUrl(String(reader.result)));
+		};
 		reader.readAsDataURL(file);
 	});
 }
