@@ -1263,3 +1263,17 @@ test("deleteWorkspace unlinks the plan that made the workspace and tells the pla
 	expect(store.plan("s1")!.workspaceId).toBeUndefined();
 	expect(seen).toEqual(["s1"]);
 });
+
+test("maxReferenceBytes replaces the store's file size cap", () => {
+	const home = mkdtempSync(join(tmpdir(), "metalearn-cap-"));
+	const over = { name: "big", data: new Uint8Array(MAX_REFERENCE_BYTES + 1) };
+	const store = new LearnStore(home, { maxReferenceBytes: Infinity });
+	try {
+		expect(store.addDraftFile("s1", over).size).toBe(MAX_REFERENCE_BYTES + 1);
+		const ws = store.createWorkspace({ name: "W" });
+		expect(store.addFile(ws.id, over).size).toBe(MAX_REFERENCE_BYTES + 1);
+	} finally {
+		store.close();
+		rmSync(home, { recursive: true, force: true });
+	}
+});

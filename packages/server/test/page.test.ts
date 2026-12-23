@@ -227,6 +227,19 @@ test("course files: maxFileBytes is asked per principal at each upload, below or
 	for (const msg of messages("alice")) sendAs("alice")({ ...msg, name: "now-fits", data: sized(MB + 1) });
 });
 
+test("course files: an infinite maxFileBytes tells the page there is no limit", () => {
+	const { store } = setup();
+	const config = (maxFileBytes?: () => number) => {
+		const sent: LearnServerMessage[] = [];
+		const page = learnPage(store, { sessions: { all: () => [] }, openWorkspace: () => ({ sessionId: "s" }), newChat: () => ({ sessionId: "c" }), ...(maxFileBytes && { maxFileBytes }) });
+		page.onConnect((m) => sent.push(m as LearnServerMessage), { sessionId: "s", session: { cwd: store.workspacesRoot } });
+		return sent[0];
+	};
+	expect(config(() => Infinity)).toEqual({ type: "learn.config", demos: false, unlimitedUploads: true });
+	expect(config(() => MB)).toEqual({ type: "learn.config", demos: false });
+	expect(config()).toEqual({ type: "learn.config", demos: false });
+});
+
 test("references: notes, links, removal", () => {
 	const { send, ws, store } = setup();
 	send({ type: "learn.addNote", workspaceId: ws.id, title: "Notes", text: "body" });

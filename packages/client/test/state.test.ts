@@ -101,3 +101,15 @@ test("the settings message sets the course file limit; one without maxUploadMB l
 	expect(notified).toBe(1);
 	off();
 });
+
+test("learn.config's unlimitedUploads lifts the course file limit, whichever message comes first", () => {
+	const setting = (maxUploadMB: number) => handlers.get("settings")!({ type: "settings", settings: { maxUploadMB } });
+	const config = (m: object) => handlers.get("learn.config")!({ type: "learn.config", demos: false, ...m });
+	setting(40);
+	config({ unlimitedUploads: true });
+	expect(state.learn.maxFileBytes).toBe(Infinity);
+	setting(20);
+	expect(state.learn.maxFileBytes).toBe(Infinity);
+	config({});
+	expect(state.learn.maxFileBytes).toBe(20 * 1024 * 1024);
+});

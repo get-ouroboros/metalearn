@@ -109,9 +109,11 @@ if (wantRemote) {
 	}
 }
 
+// Dev mode (a source checkout, e.g. through `bun run install-dev`): course files have no size limit.
+const unlimitedUploads = !compiled;
 let store: LearnStore;
 try {
-	store = new LearnStore(home);
+	store = new LearnStore(home, unlimitedUploads ? { maxReferenceBytes: Infinity } : {});
 	mkdirSync(store.workspacesRoot, { recursive: true });
 } catch (e) {
 	fail(`could not open the learning store in ${home}: ${(e as Error).message}`);
@@ -203,7 +205,7 @@ process.on("unhandledRejection", crash);
 // The learner's shells for terminal exercises; --no-run-code turns them off.
 const terminal = cfg.code === "off" ? undefined : createTerminalRunner();
 process.on("exit", () => terminal?.closeAll());
-const page = learnPage(store, { sessions, agyTools: agyBridge, terminal, vm: cfg.vm, demos: !compiled, maxFileBytes, openWorkspace: (id) => openWorkspace(deps, sessions, id), newChat: (id) => newWorkspaceChat(deps, sessions, id), deleteWorkspace: (id) => deleteWorkspace(deps, sessions, id, undefined, { replace: true }), onError: (e) => printWarning(e.message) });
+const page = learnPage(store, { sessions, agyTools: agyBridge, terminal, vm: cfg.vm, demos: !compiled, maxFileBytes: unlimitedUploads ? () => Infinity : maxFileBytes, openWorkspace: (id) => openWorkspace(deps, sessions, id), newChat: (id) => newWorkspaceChat(deps, sessions, id), deleteWorkspace: (id) => deleteWorkspace(deps, sessions, id, undefined, { replace: true }), onError: (e) => printWarning(e.message) });
 const isPortTaken = (e: unknown) => (e as { code?: string }).code === "EADDRINUSE";
 // Set when a /restart or a quit begins; the key handler, rebuild and restart check it.
 let quitting = false;

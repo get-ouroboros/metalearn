@@ -19,7 +19,7 @@ export const learn = {
 	/** Whether the composer's /demo command is enabled (dev mode), from learn.config. */
 	demos: false,
 	/** The largest course file this user may upload, from upstream's `settings` message (their maxUploadMB); a server
-	 *  without settings sends none. */
+	 *  without settings sends none. Infinity when learn.config says there is no limit (dev mode). */
 	maxFileBytes: DEFAULT_REFERENCE_BYTES,
 	snapshots: new Map<string, WorkspaceSnapshot>(),
 	/** The viewed session's working directory, once the first state arrived. */
@@ -186,6 +186,14 @@ function requestSnapshot(id: string) {
 	ask({ type: "learn.get", workspaceId: id }).catch(() => asked.delete(id));
 }
 
+/** What `learn.maxFileBytes` comes from; the two messages arrive in either order. */
+let settingBytes = DEFAULT_REFERENCE_BYTES;
+let unlimitedUploads = false;
+function applyFileLimit() {
+	learn.maxFileBytes = unlimitedUploads ? Infinity : settingBytes;
+	notify();
+}
+
 /** Registers the handlers; call once at startup. */
 export function initState() {
 	onServerMessage<LearnServerMessage & { type: "learn.workspaces" }>("learn.workspaces", (m) => {
@@ -232,13 +240,14 @@ export function initState() {
 	onServerMessage<{ type: "settings"; settings: { maxUploadMB?: number } }>("settings", (m) => {
 		const mb = m.settings.maxUploadMB;
 		if (mb === undefined) return;
-		learn.maxFileBytes = mb * 1024 * 1024;
-		notify();
+		settingBytes = mb * 1024 * 1024;
+		applyFileLimit();
 	});
 	// Upstream runs only the last handler registered for a learn.* type: read `learn` elsewhere, don't register another.
 	onServerMessage<LearnServerMessage & { type: "learn.config" }>("learn.config", (m) => {
 		learn.demos = m.demos;
-		notify();
+		unlimitedUploads = !!m.unlimitedUploads;
+		applyFileLimit();
 	});
 	onState((state: SessionState) => {
 		learn.cwd = state.cwd;

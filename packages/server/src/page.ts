@@ -68,7 +68,9 @@ export interface LearnPageOptions {
 	 *  cap itself is enforced by `newChat`. Default: no cap. */
 	maxChatsPerWorkspace?: number;
 	/** The largest course file (`learn.addDraftFile`, `learn.addFile`) `principal` may upload, in bytes, asked at each
-	 *  upload so a changed setting applies at once (the Settings page's maxUploadMB). Default: DEFAULT_REFERENCE_BYTES. */
+	 *  upload so a changed setting applies at once (the Settings page's maxUploadMB). Infinity: no limit,
+	 *  which the page is told on connect (`learn.config`); the store has its own cap (LearnStore's `maxReferenceBytes`).
+	 *  Default: DEFAULT_REFERENCE_BYTES. */
 	maxFileBytes?: (principal: string | undefined) => number;
 	/** Where a failed background turn is reported. Default: console.error. */
 	onError?: (e: Error) => void;
@@ -354,7 +356,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 	return {
 		extension: () => ({ name: "learn", onRequest, ...(agyTools && { publicRoutes: (url: URL) => url.pathname.startsWith(AGY_MCP_PATH) }) }),
 		onConnect: (send, ctx) => {
-			send({ type: "learn.config", demos: !!opts.demos } satisfies LearnServerMessage);
+			send({ type: "learn.config", demos: !!opts.demos, ...(maxFileBytes(ctx.principal) === Infinity && { unlimitedUploads: true }) } satisfies LearnServerMessage);
 			send(workspacesMessage(ctx.principal));
 			send(chatsMessage(ctx.principal));
 			const ws = store.workspaceByDir(ctx.session.cwd);

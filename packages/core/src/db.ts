@@ -503,7 +503,11 @@ export class LearnStore implements LearnStoreApi {
 	private readonly planListeners = new Set<(sessionId: string, owner?: string) => void>();
 	private lastStamp = 0;
 
-	constructor(readonly home: string) {
+	/** The largest file the store accepts, in bytes; Infinity for no limit. */
+	private readonly maxReferenceBytes: number;
+
+	constructor(readonly home: string, opts: { /** Default: MAX_REFERENCE_BYTES. */ maxReferenceBytes?: number } = {}) {
+		this.maxReferenceBytes = opts.maxReferenceBytes ?? MAX_REFERENCE_BYTES;
 		mkdirSync(home, { recursive: true });
 		this.workspacesRoot = join(home, "workspaces");
 		mkdirSync(this.workspacesRoot, { recursive: true });
@@ -791,7 +795,7 @@ export class LearnStore implements LearnStoreApi {
 		this.row(id);
 		this.checkRoom(id);
 		if (!input.data.byteLength) refuse("The file is empty");
-		if (input.data.byteLength > MAX_REFERENCE_BYTES) refuse(`The file is larger than the ${Math.round(MAX_REFERENCE_BYTES / 1024 / 1024)} MB limit`);
+		if (input.data.byteLength > this.maxReferenceBytes) refuse(`The file is larger than the ${Math.round(this.maxReferenceBytes / 1024 / 1024)} MB limit`);
 		const name = this.writeReference(id, sanitizeFileName(input.name), input.data);
 		return this.insertReference(id, { kind: "file", name, path: `references/${name}`, url: null, size: input.data.byteLength, mime_type: input.mimeType || null });
 	}
@@ -1007,7 +1011,7 @@ export class LearnStore implements LearnStoreApi {
 		if (plan?.workspaceId) refuse("The course was already created from this chat; files can no longer be attached");
 		if (this.listDraftFiles(sessionId).length >= MAX_REFERENCES) refuse(`At most ${MAX_REFERENCES} files can be attached; remove one first`);
 		if (!input.data.byteLength) refuse("The file is empty");
-		if (input.data.byteLength > MAX_REFERENCE_BYTES) refuse(`The file is larger than the ${Math.round(MAX_REFERENCE_BYTES / 1024 / 1024)} MB limit`);
+		if (input.data.byteLength > this.maxReferenceBytes) refuse(`The file is larger than the ${Math.round(this.maxReferenceBytes / 1024 / 1024)} MB limit`);
 		mkdirSync(dir, { recursive: true });
 		const wanted = sanitizeFileName(input.name);
 		let name = wanted;
@@ -1119,7 +1123,7 @@ export class LearnStore implements LearnStoreApi {
 			const at = `Reference ${i + 1}`;
 			if (r.kind === "file") {
 				if (!(r.data instanceof Uint8Array) || !r.data.byteLength) problems.push(`${at} (file) is empty`);
-				else if (r.data.byteLength > MAX_REFERENCE_BYTES) problems.push(`${at} (file) is larger than the ${Math.round(MAX_REFERENCE_BYTES / 1024 / 1024)} MB limit`);
+				else if (r.data.byteLength > this.maxReferenceBytes) problems.push(`${at} (file) is larger than the ${Math.round(this.maxReferenceBytes / 1024 / 1024)} MB limit`);
 				if (!r.name?.trim()) problems.push(`${at} (file) needs a name`);
 			} else if (r.kind === "note") {
 				if (!r.title?.trim()) problems.push(`${at} (note) needs a title`);
