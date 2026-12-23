@@ -22,6 +22,7 @@ import {
 	generateTitle as upstreamGenerateTitle,
 } from "@get-ouroboros/ouroboros-core";
 import type { Backend, Effort, FixedRole } from "@get-ouroboros/ouroboros-protocol";
+import { noteCourseChanges } from "./course-note.ts";
 import { TUTOR } from "./defaults.ts";
 import { noteExerciseSettings } from "./exercise-note.ts";
 import { type AgyToolBridge, agyKey } from "./agy-tools.ts";
@@ -31,6 +32,9 @@ import { type LearnStoreApi, openClosedBook } from "@get-ouroboros/metalearn-pro
 
 /** The title of a session outside any workspace. */
 export const LOBBY_TITLE = "Welcome";
+
+/** The title of a lobby chat that is a course's planner (LearnStoreApi.linkPlanner, createFromPlan). */
+export const PLANNER_TITLE = "Planner";
 
 /** The system prompt for a lobby session's title: the first message is a learner's to the course Planner. Like
  *  upstream's TITLE_PROMPT, but the title names the course being planned. */
@@ -259,6 +263,8 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 		// A workspace's tutor learns of a change in the exercise settings through a note before its next turn. The tutor on
 		// agy has no code and no host terminal, so its noter sees code off and hostTerminal false.
 		const noter = workspaceId ? noteExerciseSettings({ store: deps.store, workspaceId, code: isAgy ? "off" : deps.code, vm: deps.vm, hostTerminal: isAgy ? () => false : host.hostTerminal }, resumed?.sessionId, deps.onNotice) : undefined;
+		// It is also told of changes made to the course outside its chat.
+		const course = workspaceId ? noteCourseChanges({ store: deps.store, workspaceId }, resumed?.sessionId, deps.onNotice) : undefined;
 		const tutor = {
 			vm: deps.vm,
 			resumeSessionId: resumed?.sessionId,
@@ -266,13 +272,15 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 			onSessionCost: (usd: number) => save(deps, () => store.setSessionCost(TUTOR, usd)),
 			onSessionId: (sid: string | undefined) => {
 				noter?.onSessionId(sid);
+				course?.onSessionId(sid);
 				save(deps, () => store.setSessionId(TUTOR, sid));
 				// A workspace session that has a conversation is the one to reopen.
 				if (sid) save(deps, () => ((w) => w && deps.store.setLastSession(w.id, id))(deps.store.workspaceByDir(cwd)));
 			},
 		};
 		const backend = isAgy ? noOpenCode(makeAgy({ ...agyCommon(), ...tutor, key: agyKey(id, false) })) : make({ ...common, ...tutor, code: deps.code, ...(plannerWork && { showWork: plannerWork }), ...(onFeedback && { onFeedback }), ...(listFeedback && { listFeedback }) });
-		return redacting(noter ? noter.wrap(backend) : backend, { show: plannerWork });
+		const noted = noter ? noter.wrap(backend) : backend;
+		return redacting(course ? course.wrap(noted) : noted, { show: plannerWork });
 	};
 }
 
@@ -337,10 +345,21 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 		store.scheduleHistory(savedHistory);
 	});
 	deps.stores.add(store);
+	// A course's planner chat without a title yet is named for what it is, not from its next message.
+	if (!session.title && deps.store.lobbyOwner(cwd) && plannedCourse(deps.store, id)) session.rename(PLANNER_TITLE);
 	// A session built (or restored) while a closed-book test is open starts with the side chat off.
 	const workspaceId = deps.store.workspaceByDir(cwd)?.id;
 	if (workspaceId && openClosedBook(deps.store.listWidgets(workspaceId, { status: "open" }))) void session.setSideChat(TUTOR, false, SIDE_REFUSED).catch(() => {});
 	return session;
+}
+
+/** The course lobby session `id` is the planner of. A host's session id may be one that no plan can have. */
+function plannedCourse(store: Pick<LearnStoreApi, "plan">, id: string): string | undefined {
+	try {
+		return store.plan(id)?.workspaceId;
+	} catch {
+		return undefined;
+	}
 }
 
 /**
@@ -518,8 +537,46 @@ export function openWorkspace(deps: SessionDeps, sessions: Sessions, workspaceId
 }
 
 /**
+ * Opens the planner chat of a workspace: a live one, else the latest saved one (resumed in the owner's lobby), else a
+ * linked chat that never had a conversation (under its id), else a new one linked to the course. Throws a sentence when
+ * the workspace does not exist (or, with `principal`, is not theirs).
+ */
+export function openPlanner(deps: SessionDeps, sessions: Sessions, workspaceId: string, principal?: string): { sessionId: string } {
+	const ws = deps.store.workspace(workspaceId);
+	if (!ws || (principal !== undefined && ws.owner !== principal)) throw new Error(`There is no workspace "${workspaceId}".`);
+	// The folder must exist to be told apart from others (lobbyOwner).
+	deps.store.rootOf(ws.owner);
+	const planners = deps.store.plannersOf(workspaceId);
+	const open = sessions.all();
+	for (const id of planners) {
+		const live = open.find((e) => e.id === id && e.owner === ws.owner);
+		if (live && deps.store.lobbyOwner(live.session.cwd)) return { sessionId: id };
+	}
+	const closed = planners.filter((id) => !open.some((e) => e.id === id));
+	const saved = (id: string) => existsSync(join(deps.sessionsDir, `${id}.json`));
+	for (const id of closed.filter(saved)) {
+		try {
+			const session = loadSaved(id, deps.sessionsDir, [TUTOR]);
+			const lobby = deps.store.lobbyOwner(session.cwd);
+			if (!lobby || lobby.owner !== ws.owner) throw new Error(`saved session ${id} belongs to ${session.cwd}`);
+			return addSaved(deps, sessions, id, session, undefined, ws.owner);
+		} catch (e) {
+			// An unreadable saved session is left as it is; the course still gets a planner.
+			deps.onNotice?.(`could not resume the planner chat of ${workspaceId}: ${(e as Error).message}`);
+		}
+	}
+	const blank = closed.find((id) => !saved(id));
+	if (blank) return { sessionId: sessions.add(blank, undefined, undefined, undefined, ws.owner).id };
+	const id = newSessionId();
+	// Linked first, so whoever hears of the new session already sees it as a planner.
+	deps.store.linkPlanner(id, workspaceId);
+	return { sessionId: sessions.add(id, undefined, undefined, undefined, ws.owner).id };
+}
+
+/**
  * Deletes workspace `workspaceId` of `principal`: closes the owner's live chats in its folder (their transcripts are
- * saved as on any close and stay in sessions/), then removes the workspace, its folder and its progress. Throws a
+ * saved as on any close and stay in sessions/), then removes the workspace, its folder and its progress. Its planner
+ * chats stay open as ordinary planning chats. Throws a
  * sentence when the workspace does not exist (or, with `principal`, is not theirs).
  *
  * `replace: true` keeps the owner a session (for a page that stays connected): when these chats are all they have, a
@@ -551,7 +608,10 @@ export async function deleteWorkspace(deps: SessionDeps, sessions: DeleteSession
 		}
 	};
 	await closeAll(workspaceChats(deps.store, sessions, workspaceId, ws.owner));
+	const planners = deps.store.plannersOf(workspaceId);
 	deps.store.deleteWorkspace(workspaceId, ws.owner);
+	// "Planner" names a course's planner; a chat without one is titled with its plan again.
+	for (const e of sessions.all()) if (e.owner === ws.owner && planners.includes(e.id) && e.session.title === PLANNER_TITLE) e.session.rename(deps.store.plan(e.id)?.name ?? "");
 	// A chat added during the awaits above is left in a folder that is gone: the row is gone too, so match by cwd.
 	await closeAll(sessions.all().filter((e) => e.owner === ws.owner && e.session.cwd.replace(/\/+$/, "") === dir));
 	rmSync(dir, { recursive: true, force: true });

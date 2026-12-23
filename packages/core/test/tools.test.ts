@@ -511,10 +511,10 @@ test("plan tools: plan_get shows the plan and the files, plan_save validates and
 	expect(got.text).toContain("- eigen: Eigenvalues");
 	expect(got.text).toContain(join(store.draftDir("lobby-1"), "notes.md"));
 	store.createFromPlan("lobby-1");
-	expect((await call("plan_get")).text).toContain("ALREADY CREATED");
-	const refused = await call("plan_save", { name: "LA", goal: "PCA", target: 5, topic: "t", technical: false, subskills: subs });
-	expect(refused.isError).toBe(true);
-	expect(refused.text).toContain("already turned into a course");
+	expect((await call("plan_get")).text).toContain("planner of the existing course");
+	const proposed = await call("plan_save", { name: "LA", goal: "PCA", target: 5, topic: "t", technical: false, subskills: subs });
+	expect(proposed.isError).toBe(false);
+	expect(proposed.text).toContain("proposed update");
 	expect(createPlanServer(store, "lobby-1").name).toBe("plan");
 });
 

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { LearnStore, MAX_ANSWER_CHARS, ValidationError } from "../src/db.ts";
 import { makeZip } from "./zip.ts";
-import { type Check, DONT_KNOW, MAX_VM_SCRIPT_CHARS, MAX_REFERENCE_BYTES, MAX_REFERENCES, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, isClosedBook, openClosedBook, type QuestionSpec, type Verdict, type Widget } from "@get-ouroboros/metalearn-protocol";
+import { type Check, DONT_KNOW, type DraftCoursePlan, MAX_VM_SCRIPT_CHARS, MAX_REFERENCE_BYTES, MAX_REFERENCES, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, isClosedBook, openClosedBook, type QuestionSpec, type Verdict, type Widget } from "@get-ouroboros/metalearn-protocol";
 
 const homes: string[] = [];
 const stores: LearnStore[] = [];
@@ -700,7 +700,7 @@ test("a database from before terminal exercises and plans migrates", () => {
 	const id = store.createWorkspace({ name: "Old" }).id;
 	store.close();
 	const raw = new Database(join(home, "metalearn.db"));
-	raw.exec("DROP TABLE lobby_chats; DROP TABLE tutor_prompts; DROP TABLE plans; DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; PRAGMA user_version = 1");
+	raw.exec("DROP TABLE course_changes; DROP TABLE course_changes_seen; DROP TABLE lobby_chats; DROP TABLE tutor_prompts; DROP TABLE plans; DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; PRAGMA user_version = 1");
 	raw.close();
 	const again = new LearnStore(home);
 	stores.push(again);
@@ -771,7 +771,7 @@ test("savePlan: validates everything at once, counts revisions, snapshots", () =
 	expect(two.notes).toBeUndefined();
 	expect(two.subskills[0]).toEqual({ ...subs[0]!, branch: "Core" });
 	expect(store.plan("lobby-1")).toEqual(two);
-	expect(store.planSnapshot("lobby-1")).toEqual({ sessionId: "lobby-1", plan: two, files: [] });
+	expect(store.planSnapshot("lobby-1")).toEqual({ sessionId: "lobby-1", plan: two as DraftCoursePlan, files: [] });
 	expect(store.planSnapshot("other")).toEqual({ sessionId: "other", files: [] });
 
 	let msg = "";
@@ -850,9 +850,6 @@ test("createFromPlan: workspace, skill map, technical and references from the dr
 	expect(planSeen).toEqual(["s1"]);
 	expect(wsSeen).toEqual([ws.id]);
 	expect(() => store.createFromPlan("s1")).toThrow("already created");
-	expect(() => store.savePlan("s1", plan())).toThrow("already turned into a course");
-	expect(() => store.addDraftFile("s1", { name: "late", data: bytes("x") })).toThrow("already created");
-	expect(() => store.removeDraftFile("s1", "book.md")).toThrow("already created");
 	// the placement can start: the phase is setup and the map is there
 	store.setPhase(ws.id, "placement", "learner");
 });
@@ -1096,7 +1093,7 @@ test("migration: a database created before owners gets the owner columns", () =>
 	first.close();
 	const raw = new Database(join(home, "metalearn.db"));
 	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
-	raw.exec(`DROP TABLE lobby_chats; DROP TABLE tutor_prompts; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE plans DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 5}`);
+	raw.exec(`DROP TABLE course_changes; DROP TABLE course_changes_seen; ALTER TABLE plans DROP COLUMN applied_revision; ALTER TABLE plans DROP COLUMN base_map_at; DROP TABLE lobby_chats; DROP TABLE tutor_prompts; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE plans DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 6}`);
 	raw.close();
 	const store = new LearnStore(home);
 	stores.push(store);
@@ -1169,7 +1166,7 @@ test("migration: a database from before vm exercises gets the setup, verify and 
 	first.close();
 	const raw = new Database(join(home, "metalearn.db"));
 	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
-	raw.exec(`DROP TABLE lobby_chats; DROP TABLE tutor_prompts; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 4}`);
+	raw.exec(`DROP TABLE course_changes; DROP TABLE course_changes_seen; ALTER TABLE plans DROP COLUMN applied_revision; ALTER TABLE plans DROP COLUMN base_map_at; DROP TABLE lobby_chats; DROP TABLE tutor_prompts; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 5}`);
 	raw.close();
 	const store = new LearnStore(home);
 	stores.push(store);
@@ -1211,7 +1208,7 @@ test("promptSettings: round trip, upsert, and a database from before them migrat
 	first.close();
 	const raw = new Database(join(home, "metalearn.db"));
 	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
-	raw.exec(`DROP TABLE lobby_chats; DROP TABLE tutor_prompts; PRAGMA user_version = ${v - 2}`);
+	raw.exec(`DROP TABLE course_changes; DROP TABLE course_changes_seen; ALTER TABLE plans DROP COLUMN applied_revision; ALTER TABLE plans DROP COLUMN base_map_at; DROP TABLE lobby_chats; DROP TABLE tutor_prompts; PRAGMA user_version = ${v - 3}`);
 	raw.close();
 	const store = new LearnStore(home);
 	stores.push(store);
@@ -1344,7 +1341,7 @@ test("draft archives: the other attached files count toward the limit", async ()
 	expect(await store.extractDraftArchive("s1", "two.zip")).toHaveLength(2);
 });
 
-test("draft archives: concurrent calls extract once; a course created meanwhile or before refuses", async () => {
+test("draft archives: concurrent calls extract once; a course created meanwhile or before leaves nothing to extract", async () => {
 	const { home, store } = makeStore();
 	const zip = makeZip([{ name: "a", data: "x", deflate: true }, { name: "b", data: "y" }]);
 	store.addDraftFile("s1", { name: "l.zip", data: zip });
@@ -1356,9 +1353,9 @@ test("draft archives: concurrent calls extract once; a course created meanwhile 
 	store.addDraftFile("s2", { name: "l.zip", data: zip });
 	const running = store.extractDraftArchive("s2", "l.zip");
 	const ws = store.createFromPlan("s2");
-	await expect(running).rejects.toThrow("already created");
+	await expect(running).rejects.toThrow("no attached file");
 	expect(existsSync(store.draftDir("s2"))).toBe(false);
 	expect(store.listReferences(ws.id).map((r) => r.name)).toEqual(["l.zip"]);
-	await expect(store.extractDraftArchive("s2", "l.zip")).rejects.toThrow("already created");
+	await expect(store.extractDraftArchive("s2", "l.zip")).rejects.toThrow("no attached file");
 	expect(readdirSync(join(home, "drafts"))).toEqual(["s1"]);
 });

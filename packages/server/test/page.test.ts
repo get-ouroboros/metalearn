@@ -135,7 +135,6 @@ test("planning: only a live lobby session may get, attach, remove and create", (
 	expect(replies.at(-1)).toEqual({ type: "learn.opened", workspaceId: created.id, sessionId: `session-${created.id}` });
 	expect(opened).toEqual([created.id]);
 	expect(refused(send, { type: "learn.createFromPlan", sessionId: "lobby-1" })).toContain("already created");
-	expect(refused(send, { type: "learn.addDraftFile", sessionId: "lobby-1", name: "late", data: b64("x") })).toContain("already created");
 	expect(ws.id).not.toBe(created.id);
 });
 

@@ -269,25 +269,30 @@ export const scratchOnly =
 		return {};
 	};
 
-/** A PreToolUse hook confining Read, Grep and Glob to `drafts` (the chat's draft folder; resolved per call, symlinks
- *  followed). Denies a path outside it, a Grep/Glob without a path (it would search the cwd), a Glob pattern that is
- *  absolute or climbs out with "..", and a folder that does not exist; allows the rest, so reads inside never prompt. */
+/** A PreToolUse hook confining Read, Grep and Glob to `drafts` (the chat's draft folder) and the folders `more` names,
+ *  asked at each call (a course's references, once the chat is its planner); a folder that does not exist is ignored.
+ *  Symlinks are followed. Denies a path outside them, a Grep/Glob without a path (it would search the cwd), a Glob
+ *  pattern that is absolute or climbs out with "..", and everything when none of the folders exists; allows the rest, so
+ *  reads inside never prompt. */
 export const draftsOnly =
-	(drafts: string): HookCallback =>
+	(drafts: string, ...more: (() => string | undefined)[]): HookCallback =>
 	async (h) => {
 		const input = h as { tool_name?: string; tool_input?: { file_path?: unknown; path?: unknown; pattern?: unknown }; cwd?: string };
-		const root = realTarget(drafts);
-		if (root === undefined || !existsSync(root)) return denyTool("There are no attached files to read.");
+		const roots = [drafts, ...more.map((f) => f())]
+			.map((dir) => (dir === undefined ? undefined : realTarget(dir)))
+			.filter((root): root is string => root !== undefined && existsSync(root));
+		if (!roots.length) return denyTool("There are no attached files to read.");
+		const where = roots.join(" or ");
 		const given = input.tool_name === "Read" ? input.tool_input?.file_path : input.tool_input?.path;
-		if (typeof given !== "string" || !given) return denyTool(`Give a path under ${root}.`);
+		if (typeof given !== "string" || !given) return denyTool(`Give a path under ${where}.`);
 		const target = realTarget(isAbsolute(given) ? given : `${input.cwd ?? process.cwd()}${sep}${given}`);
-		if (target === undefined || !isWithin(root, target)) return denyTool(`You may read only the attached files under ${root}.`);
+		if (target === undefined || !roots.some((root) => isWithin(root, target))) return denyTool(`You may read only the attached files under ${where}.`);
 		if (input.tool_name === "Glob") {
 			// A Glob pattern is resolved against `path`, so an absolute, home-relative or ".." pattern would leave the folder.
 			const pattern = input.tool_input?.pattern;
-			if (typeof pattern !== "string" || !pattern || /^[/\\~]/.test(pattern) || pattern.split(/[\\/]/).includes("..")) return denyTool(`Give a relative Glob pattern without ".." segments; it is matched under ${root}.`);
+			if (typeof pattern !== "string" || !pattern || /^[/\\~]/.test(pattern) || pattern.split(/[\\/]/).includes("..")) return denyTool(`Give a relative Glob pattern without ".." segments; it is matched under ${where}.`);
 		}
-		return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, permissionDecisionReason: "An attached file of this chat." } };
+		return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, permissionDecisionReason: "A file of this planning chat." } };
 	};
 
 /** A PreToolUse hook that allows WebFetch of the workspace's link references (their hosts, looked up per call so a
@@ -332,8 +337,9 @@ export function sandboxFor(dir: string, scratch: string, blocked: string[] = [])
 export type TutorSetup =
 	/** A workspace tutor or side chat: its folders, the exercise settings in force and the learn tools it has. */
 	| { kind: "workspace"; prompt: string; servers: McpSdkServerConfigWithInstance[]; workspace: { id: string; dir: string; scratch: string; exercise: ExerciseSettings; tools: readonly LearnToolName[] } }
-	/** The lobby Planner: the chat's draft folder (as the store names it; it may not exist). */
-	| { kind: "planner"; prompt: string; servers: McpSdkServerConfigWithInstance[]; drafts: string }
+	/** The lobby Planner: the chat's draft folder (as the store names it; it may not exist) and, asked when needed since a
+	 *  chat can get its course mid-conversation, the references folder of the course it plans. */
+	| { kind: "planner"; prompt: string; servers: McpSdkServerConfigWithInstance[]; drafts: string; references: () => string | undefined }
 	/** A lobby side chat, or a chat that can't author: the lobby prompt and no servers. */
 	| { kind: "lobby"; prompt: string; servers: [] };
 
@@ -347,7 +353,12 @@ export function tutorSetup(o: TutorBackendConfig, side: boolean, agy = false): T
 	if (!workspace) {
 		const author = o.canAuthor?.() ?? true;
 		if (side || !o.sessionId || !author) return { kind: "lobby", prompt: author ? lobbySidePrompt() : lobbyLearnerPrompt(), servers: [] };
-		return { kind: "planner", prompt: plannerPrompt(), servers: [createPlanServer(o.store, o.sessionId, o.owner)], drafts: o.store.draftDir(o.sessionId) };
+		const sessionId = o.sessionId;
+		const references = () => {
+			const course = o.store.plan(sessionId)?.workspaceId;
+			return course === undefined ? undefined : join(o.store.dirOf(course), "references");
+		};
+		return { kind: "planner", prompt: plannerPrompt(), servers: [createPlanServer(o.store, sessionId, o.owner)], drafts: o.store.draftDir(sessionId), references };
 	}
 	// The backend's cwd is the scratch folder (the sandbox makes the cwd writable); the workspace folder is `dir`.
 	const dir = realDir(o.store.dirOf(workspace.id));
@@ -369,7 +380,7 @@ const byName = (servers: McpSdkServerConfigWithInstance[]) => Object.fromEntries
  *  The workspace tutor (not a side chat) gets one more Stop hook, after upstream's: askInWidgets.
  *  Upstream's tools are replaced; it brings no agents, as tutorBackendOptions leaves the reviewers out.
  *  A session without a workspace (the lobby) gets the Planner: the `plan` tools (PLAN_TOOLS), Read, Grep and Glob
- *  limited by rule to the chat's draft files, no shell, no edits. Its /btw side chat has no tools at all.
+ *  limited to the chat's draft files (and its course's references), no shell, no edits. Its /btw side chat has no tools at all.
  *  The prompt and servers come from tutorSetup, shared with the agy backend. */
 export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean): Options {
 	const iso = isolation(o.userSettings);
@@ -395,12 +406,14 @@ export function tutorOptions(o: TutorBackendConfig, up: Options, side: boolean):
 			options.settings = { ...iso.settings, permissions: { allow: [] } };
 			return options;
 		}
-		// The Planner: its tools read and save the course plan, Read/Grep/Glob reach only the chat's attached files.
+		// The Planner: its tools read and save the course plan, Read/Grep/Glob reach only the chat's attached files and, once
+		// it plans a course, that course's references (not its scratch folder).
 		// The folder may not exist (nothing attached, or the course was created): it is never created here.
 		const drafts = realTarget(setup.drafts) ?? setup.drafts;
 		options.tools = [...PLANNER_BUILTIN_TOOLS];
-		options.settings = { ...iso.settings, permissions: { allow: [...PLAN_TOOLS.map(planTool), readRule(drafts)] } };
-		options.hooks = { ...options.hooks, PreToolUse: [...upPre, { matcher: "Read|Grep|Glob", hooks: [draftsOnly(setup.drafts)] }] };
+		const references = setup.references();
+		options.settings = { ...iso.settings, permissions: { allow: [...PLAN_TOOLS.map(planTool), readRule(drafts), ...(references ? [readRule(realDir(references))] : [])] } };
+		options.hooks = { ...options.hooks, PreToolUse: [...upPre, { matcher: "Read|Grep|Glob", hooks: [draftsOnly(setup.drafts, setup.references)] }] };
 		options.systemPrompt = { type: "preset", preset: "claude_code", append: withFeedback(setup.prompt) };
 		return options;
 	}

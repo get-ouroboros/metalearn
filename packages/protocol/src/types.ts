@@ -524,6 +524,10 @@ export const WIDGET_MARKER_RE = /\[metalearn-widget:(\d+)\]/;
  * `plan_save` and revises it as the learner asks; the page shows the latest revision as a card in that chat. The learner
  * creates the course from it (learn.createFromPlan): the workspace gets the plan's name, goal and target, the subskills
  * become its skill map, and the chat's draft files become its references. One plan per lobby session.
+ *
+ * The chat then stays the course's planner: a later plan_save is a proposed revision (revision > appliedRevision), and
+ * files attached to it wait as drafts, until the learner applies both to the course (learn.updateFromPlan). With nothing
+ * proposed the plan mirrors the course as it is now. A course without a planner chat gets one with learn.openPlanner.
  */
 export interface PlannedSubskill {
 	/** A short slug, unique in the plan ("eigenvalues"); kept as the skill map's subskill id. */
@@ -534,7 +538,7 @@ export interface PlannedSubskill {
 	branch?: string;
 }
 
-export interface CoursePlan {
+interface CoursePlanContent {
 	/** The lobby session it is drafted in. */
 	sessionId: string;
 	/** Who drafts it (an opaque user id); the workspace made from it gets the same owner. Absent in single-user use. */
@@ -543,21 +547,36 @@ export interface CoursePlan {
 	name: string;
 	/** What the learner wants to learn and why, in their words as far as possible. */
 	goal: string;
-	target: TargetLevel;
+	/** A saved plan's is a TargetLevel; one that mirrors its course has the course's, which may be lower. */
+	target: Level;
 	/** The skill map's topic. */
 	topic: string;
 	/** Technical preparation (see WorkspaceSummary.technical). */
 	technical: boolean;
-	/** In teaching order. MIN_SUBSKILLS..MAX_SUBSKILLS. */
+	/** In teaching order. MIN_SUBSKILLS..MAX_SUBSKILLS ([] only when it mirrors a course that has no skill map yet). */
 	subskills: PlannedSubskill[];
 	/** Markdown: the Planner's short note on approach, scope, order or what is left out. */
 	notes?: string;
 	/** 1 for the first save, one more for each later save. */
 	revision: number;
-	/** Set once the course was created from this plan: its workspace. A created plan can't change any more. */
-	workspaceId?: string;
 	updatedAt: string;
 }
+
+/** A plan whose course does not exist yet. */
+export interface DraftCoursePlan extends CoursePlanContent {
+	workspaceId?: undefined;
+	appliedRevision?: undefined;
+}
+
+/** The plan of a course's planner chat. */
+export interface LinkedCoursePlan extends CoursePlanContent {
+	/** The workspace this plan made, or whose planner chat this is. */
+	workspaceId: string;
+	/** The last revision the course took over. A higher `revision` is a proposed update (hasProposal). */
+	appliedRevision: number;
+}
+
+export type CoursePlan = DraftCoursePlan | LinkedCoursePlan;
 
 /** Most characters in a plan's notes. */
 export const MAX_PLAN_NOTES_CHARS = 4000;
@@ -574,10 +593,36 @@ export interface DraftFile {
 }
 
 /** What the page shows of a lobby chat's planning: the plan (once saved) and the attached files. */
-export interface PlanSnapshot {
+export type PlanSnapshot = {
 	sessionId: string;
-	plan?: CoursePlan;
+	/** The attached files; once the course exists, those not yet added to its references. */
 	files: DraftFile[];
+} & (
+	| { plan?: DraftCoursePlan; course?: undefined }
+	/** Once the course exists: with the course as it is now, to compare a proposed revision with. */
+	| { plan: LinkedCoursePlan; course: PlanCourse }
+);
+
+/** The course a planner chat belongs to, as it is now. */
+export interface PlanCourse {
+	id: string;
+	name: string;
+	goal: string;
+	target: Level;
+	phase: Phase;
+	technical: boolean;
+	/** The skill map's topic; absent without a skill map. */
+	topic?: string;
+	subskills: (PlannedSubskill & { level: Level })[];
+	referenceCount: number;
+}
+
+/** A change to a course in progress made outside the tutor's chat (a reference added or removed, an applied plan
+ *  revision), which the tutor is told about before its next turn. Ids grow. */
+export interface CourseChange {
+	id: number;
+	/** One plain sentence or a few, for the tutor. */
+	text: string;
 }
 
 /** The marker plan_save's result text contains (with the revision saved). The page no longer reads it (the plan card is placed by its tool renderer); it stays so the text the Planner sees does not change. */
@@ -607,13 +652,17 @@ export type LearnClientMessage =
 	| { type: "learn.get"; id?: string; workspaceId: string }
 	/** The plan snapshot of lobby session `sessionId`; replies learn.plan. */
 	| { type: "learn.getPlan"; id?: string; sessionId: string }
-	/** Attaches a file to lobby session `sessionId` for its Planner (data: base64 without a data: prefix); refused once
-	 *  the course was created. */
+	/** Attaches a file to lobby session `sessionId` for its Planner (data: base64 without a data: prefix). */
 	| { type: "learn.addDraftFile"; id?: string; sessionId: string; name: string; data: string }
 	| { type: "learn.removeDraftFile"; id?: string; sessionId: string; name: string }
 	/** Creates the course from lobby session `sessionId`'s plan (workspace, skill map, references from the draft files)
 	 *  and opens its session; replies learn.opened. The page then starts the placement (learn.startPlacement). */
 	| { type: "learn.createFromPlan"; id?: string; sessionId: string }
+	/** Applies the planner chat's proposed revision and attached files to its course (LearnStoreApi.updateFromPlan);
+	 *  replies learn.ok. A revision is refused while a chat of the course is running a turn. */
+	| { type: "learn.updateFromPlan"; id?: string; sessionId: string }
+	/** Opens the course's planner chat (its live one, else the saved one, else a new one); replies learn.opened. */
+	| { type: "learn.openPlanner"; id?: string; workspaceId: string }
 	| { type: "learn.update"; id?: string; workspaceId: string; name?: string; goal?: string; target?: Level }
 	/** Opens the workspace's session (its live one, else the latest saved one, else a new one); replies learn.opened. */
 	| { type: "learn.open"; id?: string; workspaceId: string }
@@ -654,11 +703,12 @@ export type LearnServerMessage =
 	| { type: "learn.workspaces"; id?: string; workspaces: WorkspaceSummary[]; root: string; /** False when the host does not let this user author courses (LearnPageOptions.canAuthor): the page hides the plan card's attachments and create button. Absent: true. */ canAuthor?: boolean; /** False when the host does not let this user leave courses (LearnPageOptions.canLeave): the page hides the "Leave course" action. Absent: true. */ canLeave?: boolean }
 	/** One workspace in full; sent on learn.get (as the reply) and to every client after a change to it. */
 	| { type: "learn.workspace"; id?: string; snapshot: WorkspaceSnapshot }
-	/** Reply to learn.createFromPlan / learn.open / learn.newChat: the session to switch to. */
+	/** Reply to learn.createFromPlan / learn.open / learn.newChat / learn.openPlanner: the session to switch to. */
 	| { type: "learn.opened"; id?: string; workspaceId: string; sessionId: string }
 	/** The principal's live sessions that are in a workspace (lobby sessions are not listed), and the cap on them per
-	 *  workspace; sent on connect and to the owner whenever a session is added or removed. */
-	| { type: "learn.chats"; id?: string; chats: { sessionId: string; workspaceId: string }[]; /** Most open chats one workspace may have (the host's `maxChatsPerWorkspace`). Absent: no cap. */ maxPerWorkspace?: number }
+	 *  workspace; sent on connect and to the owner whenever a session is added or removed or a planner chat gets or
+	 *  loses its course. */
+	| { type: "learn.chats"; id?: string; chats: { sessionId: string; workspaceId: string }[]; /** The live planner chats of courses: lobby sessions, so not in `chats` and not counted by the cap. */ planners?: { sessionId: string; workspaceId: string }[]; /** Most open chats one workspace may have (the host's `maxChatsPerWorkspace`). Absent: no cap. */ maxPerWorkspace?: number }
 	/** A lobby chat's planning; sent on connect to a lobby session's client, as the reply to learn.getPlan, and to every
 	 *  client after any change to that chat's plan or files (the page keeps the one for the session it shows). */
 	| { type: "learn.plan"; id?: string; snapshot: PlanSnapshot }
@@ -790,24 +840,41 @@ export interface LearnStoreApi {
 
 	// course plans (lobby sessions; a session id must match /^[A-Za-z0-9_-]{1,100}$/, else these throw)
 	plan(sessionId: string): CoursePlan | undefined;
-	/** Saves a revision (validated like a skill map: MIN..MAX_SUBSKILLS, unique slug ids; target 4 or 5); refused once
-	 *  created. */
+	/** Saves a revision (validated like a skill map: MIN..MAX_SUBSKILLS, unique slug ids; target 4 or 5). Once the course
+	 *  exists it is a proposal: the course changes only with updateFromPlan. */
 	savePlan(sessionId: string, input: { name: string; goal: string; target: TargetLevel; topic: string; technical: boolean; subskills: PlannedSubskill[]; notes?: string }, owner?: string): CoursePlan;
 	/** <home>/drafts/<sessionId>. */
 	draftDir(sessionId: string): string;
 	listDraftFiles(sessionId: string): DraftFile[];
-	/** Refused once the plan was created, past MAX_REFERENCES files, or over MAX_REFERENCE_BYTES. A name already taken
+	/** Refused past MAX_REFERENCES files (with the course's references, once it exists), or over MAX_REFERENCE_BYTES. A name already taken
 	 *  gets a numbered one ("notes-2.md"). */
 	addDraftFile(sessionId: string, input: { name: string; data: Uint8Array }, owner?: string): DraftFile;
 	removeDraftFile(sessionId: string, name: string, owner?: string): void;
 	/** Replaces an attached .zip with the files in it (folders flattened into the names) and returns them. All or none:
-	 *  refused once the plan was created, or when the files do not fit the limits, and then the archive stays. */
+	 *  refused when the files do not fit the limits, and then the archive stays. */
 	extractDraftArchive(sessionId: string, name: string, owner?: string): Promise<DraftFile[]>;
 	planSnapshot(sessionId: string): PlanSnapshot;
 	/** Creates the workspace from the plan (name, goal, target; the subskills as its skill map with `technical`; the
 	 *  draft files as file references, then the draft folder is removed) and records its id on the plan. Phase stays
 	 *  setup. Refused without a plan or when it was already created. */
 	createFromPlan(sessionId: string): WorkspaceSummary;
+	/** Applies the proposed revision (if any) and the draft files to the plan's course, all or nothing: name, goal, target,
+	 *  technical and the skill map (kept subskill ids keep level and history, the others are dropped), and the files as
+	 *  references. A complete course with a subskill below the target goes back to learning. Refused without a course or
+	 *  anything to apply; a revision also when the skill map changed since it was saved, in the final phase, or when an
+	 *  open or submitted widget tests a subskill it drops. */
+	updateFromPlan(sessionId: string): WorkspaceSummary;
+	/** Makes lobby session `sessionId` (without a plan) the planner chat of workspace `id`, its plan mirroring the course. */
+	linkPlanner(sessionId: string, id: string): LinkedCoursePlan;
+	/** The planner chats of a workspace (session ids, live or not), the most recently used first. */
+	plannersOf(id: string): string[];
+
+	// what changed in a course in progress, for its tutor
+	/** The changes logged after change `after` (0: all), oldest first. Nothing is logged in the setup phase. */
+	courseChanges(id: string, after: number): CourseChange[];
+	/** The id of the latest change a Claude conversation's tutor was told about; undefined when none was recorded. */
+	seenCourseChange(claudeSessionId: string): number | undefined;
+	setSeenCourseChange(claudeSessionId: string, changeId: number): void;
 	/** Called after every change to a lobby session's plan or draft files, with its session id. */
 	subscribePlans(fn: (sessionId: string, owner?: string) => void): () => void;
 }

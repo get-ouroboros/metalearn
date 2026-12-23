@@ -7,7 +7,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { isPartsAnswer, ANSWER_FORMATS, CHOICE_FORMATS, type Answers, type Attempt, type CoursePlan, type DraftFile, MAX_PLAN_NOTES_CHARS, type PlanSnapshot, type PlannedSubskill, CHECKS, type Check, DEFAULT_TARGET, EXAM_PURPOSES, type ExamPayload, type Grade, LEVELS, type Level, type TargetLevel, type LearnStoreApi, type ExerciseSettings, isClosedBook, ITEM_FORMATS, MAX_CHOICES, MAX_ITEMS, MAX_NOTE_CHARS, MAX_PARTS, MIN_PARTS, PART_FORMATS, MAX_REFERENCE_BYTES, MAX_REFERENCES, DONT_KNOW, EXERCISE_FORMATS, isTerminalExercise, isVmExercise, MAX_VM_SCRIPT_CHARS, TERMINAL_ENVIRONMENTS, VM_FEATURES, VM_MAX_NODES, VM_MIN_NODES, VM_NODE_NAME, terminalEnvironment, type VmScriptResult, SCRATCH_DIR, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, type TerminalEntry, MAX_SUBSKILLS, MAX_SUGGESTIONS, MIN_SUGGESTIONS, SUGGESTION_FORMATS, MIN_CHOICES, MIN_ITEMS, MIN_SUBSKILLS, type Misconception, type Phase, PHASES, type QuestionSpec, type Reference, type SkillMap, type Subskill, UNPROMPTED_CHECKS, VERDICTS, type Verdict, type Widget, type WidgetPayload, type WidgetStatus, type LevelEvidenceReport, type WorkspaceContent, type WorkspaceContentReference, type WorkspaceSnapshot, type WorkspaceSummary } from "@get-ouroboros/metalearn-protocol";
+import { isPartsAnswer, ANSWER_FORMATS, CHOICE_FORMATS, type Answers, type Attempt, type CourseChange, type CoursePlan, type DraftFile, MAX_PLAN_NOTES_CHARS, type LinkedCoursePlan, type PlanChanges, type PlanCourse, type PlanSnapshot, hasProposal, planChanges, type PlannedSubskill, CHECKS, type Check, DEFAULT_TARGET, EXAM_PURPOSES, type ExamPayload, type Grade, LEVELS, LEVEL_LABELS, type Level, type TargetLevel, type LearnStoreApi, type ExerciseSettings, isClosedBook, ITEM_FORMATS, MAX_CHOICES, MAX_ITEMS, MAX_NOTE_CHARS, MAX_PARTS, MIN_PARTS, PART_FORMATS, MAX_REFERENCE_BYTES, MAX_REFERENCES, DONT_KNOW, EXERCISE_FORMATS, isTerminalExercise, isVmExercise, MAX_VM_SCRIPT_CHARS, TERMINAL_ENVIRONMENTS, VM_FEATURES, VM_MAX_NODES, VM_MIN_NODES, VM_NODE_NAME, terminalEnvironment, type VmScriptResult, SCRATCH_DIR, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, type TerminalEntry, MAX_SUBSKILLS, MAX_SUGGESTIONS, MIN_SUGGESTIONS, SUGGESTION_FORMATS, MIN_CHOICES, MIN_ITEMS, MIN_SUBSKILLS, type Misconception, type Phase, PHASES, type QuestionSpec, type Reference, type SkillMap, type Subskill, UNPROMPTED_CHECKS, VERDICTS, type Verdict, type Widget, type WidgetPayload, type WidgetStatus, type LevelEvidenceReport, type WorkspaceContent, type WorkspaceContentReference, type WorkspaceSnapshot, type WorkspaceSummary } from "@get-ouroboros/metalearn-protocol";
 import { sanitizeFileName } from "./file-name.ts";
 import { unzip, UnzipError } from "./unzip.ts";
 
@@ -458,6 +458,23 @@ CREATE TABLE lobby_chats (
 	opened_at TEXT NOT NULL
 );
 `,
+	// a course in progress can be updated: what the course took over from its planner chat, and what its tutor is told
+	`
+ALTER TABLE plans ADD COLUMN applied_revision INTEGER;
+ALTER TABLE plans ADD COLUMN base_map_at TEXT;
+UPDATE plans SET applied_revision = revision WHERE workspace_id IS NOT NULL;
+CREATE TABLE course_changes (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+	text TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+CREATE INDEX course_changes_by_workspace ON course_changes (workspace_id, id);
+CREATE TABLE course_changes_seen (
+	session_id TEXT PRIMARY KEY,
+	change_id INTEGER NOT NULL
+);
+`,
 ];
 
 /** Owner ids that are safe folder names stay as they are; any other is "~" + lowercase hex of its UTF-8, which cannot
@@ -482,21 +499,50 @@ interface PlanRow {
 	workspace_id: string | null;
 	updated_at: string;
 	owner: string | null;
+	applied_revision: number | null;
+	base_map_at: string | null;
 }
-const planOf = (r: PlanRow): CoursePlan => ({
-	sessionId: r.session_id,
-	...(r.owner !== null ? { owner: r.owner } : {}),
-	name: r.name,
-	goal: r.goal,
-	target: r.target as TargetLevel,
-	topic: r.topic,
-	technical: !!r.technical,
-	subskills: JSON.parse(r.subskills) as PlannedSubskill[],
-	...(r.notes ? { notes: r.notes } : {}),
-	revision: r.revision,
-	...(r.workspace_id ? { workspaceId: r.workspace_id } : {}),
-	updatedAt: r.updated_at,
-});
+function planOf(r: PlanRow): CoursePlan {
+	const content = {
+		sessionId: r.session_id,
+		...(r.owner !== null ? { owner: r.owner } : {}),
+		name: r.name,
+		goal: r.goal,
+		target: r.target as Level,
+		topic: r.topic,
+		technical: !!r.technical,
+		subskills: JSON.parse(r.subskills) as PlannedSubskill[],
+		...(r.notes ? { notes: r.notes } : {}),
+		revision: r.revision,
+		updatedAt: r.updated_at,
+	};
+	// a linked row always has an applied revision (createFromPlan, linkPlanner and the migration set both)
+	return r.workspace_id ? { ...content, workspaceId: r.workspace_id, appliedRevision: r.applied_revision ?? r.revision } : content;
+}
+
+/** A planned or saved subskill without anything but the plan's fields. */
+const plannedOf = (s: PlannedSubskill): PlannedSubskill => ({ id: s.id, name: s.name, description: s.description, ...(s.branch ? { branch: s.branch } : {}) });
+
+/** Text the tutor is shown that came from a learner or a file name: quoted, and unable to close a system-reminder. */
+const untrusted = (text: string, max = 500) => JSON.stringify(text.length > max ? `${text.slice(0, max)}...` : text).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+
+/** What applying `plan` changes in a course, as the tutor is told it; "" when nothing it would notice. */
+function revisionSummary(plan: CoursePlan, changes: PlanChanges, reopened: boolean): string {
+	const out: string[] = [];
+	if (changes.name) out.push(`New name: ${untrusted(plan.name)}.`);
+	if (changes.goal) out.push(`New goal: ${untrusted(plan.goal)}.`);
+	if (changes.target) out.push(`New target level: ${plan.target} (${LEVEL_LABELS[plan.target]}).`);
+	if (changes.technical) out.push(`The course is now ${plan.technical ? "" : "not "}technical.`);
+	if (changes.topic) out.push(`New topic: ${untrusted(plan.topic)}.`);
+	const named = (subs: PlannedSubskill[]) => subs.map((s) => `${s.id} (${untrusted(s.name, 100)})`).join(", ");
+	const planned = (ids: string[]) => named(plan.subskills.filter((s) => ids.includes(s.id)));
+	if (changes.added.length) out.push(`Subskills added: ${planned(changes.added)}.`);
+	if (changes.dropped.length) out.push(`Subskills dropped: ${named(changes.dropped)}.`);
+	if (changes.changed.length) out.push(`Subskills changed: ${planned(changes.changed)}.`);
+	if (changes.reordered) out.push("The order of the subskills changed.");
+	if (reopened) out.push("The course was complete and is reopened for learning.");
+	return out.length ? `The learner applied a revised course plan. ${out.join(" ")}` : "";
+}
 
 /** "report.pdf" -> "report (2).pdf" for n = 2. */
 function numbered(name: string, n: number): string {
@@ -815,6 +861,7 @@ export class LearnStore implements LearnStoreApi {
 		const at = this.now();
 		const res = this.db.query("INSERT INTO refs (workspace_id, kind, name, path, url, size, mime_type, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(id, r.kind, r.name, r.path, r.url, r.size, r.mime_type, at);
 		this.touch(id, at);
+		this.logReference(id, "added", r);
 		this.emit(id);
 		return refOf(this.db.query("SELECT * FROM refs WHERE id = ?").get(Number(res.lastInsertRowid)) as RefRow);
 	}
@@ -870,7 +917,34 @@ export class LearnStore implements LearnStoreApi {
 			rmSync(file, { force: true });
 		}
 		this.touch(id);
+		this.logReference(id, "removed", ref);
 		this.emit(id);
+	}
+
+	// --- changes to a course in progress ---
+
+	/** Records a change made outside the tutor's chat. A course in setup has no tutor conversation to tell. */
+	private logChange(id: string, text: string): void {
+		if (this.row(id).phase === "setup") return;
+		this.db.query("INSERT INTO course_changes (workspace_id, text, created_at) VALUES (?, ?, ?)").run(id, text, this.now());
+	}
+
+	private logReference(id: string, what: "added" | "removed", r: Pick<RefRow, "kind" | "name" | "path" | "url">): void {
+		const where = r.kind === "link" ? untrusted(r.url ?? "", 2000) : untrusted(r.path ?? "");
+		this.logChange(id, `The learner ${what} the ${r.kind} reference ${untrusted(r.name)} (${where}).`);
+	}
+
+	courseChanges(id: string, after: number): CourseChange[] {
+		return this.db.query("SELECT id, text FROM course_changes WHERE workspace_id = ? AND id > ? ORDER BY id").all(id, after) as CourseChange[];
+	}
+
+	seenCourseChange(claudeSessionId: string): number | undefined {
+		const r = this.db.query("SELECT change_id FROM course_changes_seen WHERE session_id = ?").get(claudeSessionId) as { change_id: number } | null;
+		return r?.change_id;
+	}
+
+	setSeenCourseChange(claudeSessionId: string, changeId: number): void {
+		this.db.query("INSERT INTO course_changes_seen (session_id, change_id) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET change_id = excluded.change_id").run(claudeSessionId, changeId);
 	}
 
 	// --- phases ---
@@ -975,16 +1049,30 @@ export class LearnStore implements LearnStoreApi {
 		return sessionId;
 	}
 
+	private planRow(sessionId: string): PlanRow | undefined {
+		return (this.db.query("SELECT * FROM plans WHERE session_id = ?").get(this.sessionId(sessionId)) as PlanRow | null) ?? undefined;
+	}
+
+	/** The course's content in a plan's terms. */
+	private courseContent(ws: WorkspaceSummary): Pick<CoursePlan, "name" | "goal" | "target" | "topic" | "technical" | "subskills"> {
+		const map = this.skillMap(ws.id);
+		return { name: ws.name, goal: ws.goal, target: ws.target, topic: map?.topic ?? ws.name, technical: ws.technical, subskills: map?.subskills.map(plannedOf) ?? [] };
+	}
+
+	/** With nothing proposed, a linked chat's plan is the course as it is now, not as it was last saved. */
 	plan(sessionId: string): CoursePlan | undefined {
-		const r = this.db.query("SELECT * FROM plans WHERE session_id = ?").get(this.sessionId(sessionId)) as PlanRow | null;
-		return r ? planOf(r) : undefined;
+		const r = this.planRow(sessionId);
+		if (!r) return undefined;
+		const saved = planOf(r);
+		if (!saved.workspaceId || hasProposal(saved)) return saved;
+		const ws = this.workspace(saved.workspaceId);
+		return ws ? { ...saved, ...this.courseContent(ws) } : saved;
 	}
 
 	savePlan(sessionId: string, input: { name: string; goal: string; target: TargetLevel; topic: string; technical: boolean; subskills: PlannedSubskill[]; notes?: string }, owner?: string): CoursePlan {
 		this.sessionId(sessionId);
-		const prev = this.plan(sessionId);
+		const prev = this.planRow(sessionId);
 		const problems: string[] = [];
-		if (prev?.workspaceId) refuse(`This plan was already turned into a course (${prev.workspaceId}); it can no longer change. Start a new chat to plan another course`);
 		const name = (input.name ?? "").trim();
 		if (!name || name.length > 100) problems.push("The plan needs a name of 1 to 100 characters");
 		const goal = (input.goal ?? "").trim();
@@ -999,11 +1087,13 @@ export class LearnStore implements LearnStoreApi {
 		if (problems.length) throw new ValidationError(problems);
 		const clean = subs.map((s) => ({ id: s.id, name: s.name.trim(), description: s.description.trim(), ...(s.branch?.trim() ? { branch: s.branch.trim() } : {}) }));
 		const revision = (prev?.revision ?? 0) + 1;
+		// What the proposal was made against: updateFromPlan refuses it once the map has changed under it.
+		const baseMapAt = prev?.workspace_id ? (this.skillMap(prev.workspace_id)?.updatedAt ?? null) : null;
 		this.db
 			.query(
-				"INSERT INTO plans (session_id, name, goal, target, topic, technical, subskills, notes, revision, workspace_id, updated_at, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?) ON CONFLICT(session_id) DO UPDATE SET name = excluded.name, goal = excluded.goal, target = excluded.target, topic = excluded.topic, technical = excluded.technical, subskills = excluded.subskills, notes = excluded.notes, revision = excluded.revision, updated_at = excluded.updated_at, owner = COALESCE(plans.owner, excluded.owner)",
+				"INSERT INTO plans (session_id, name, goal, target, topic, technical, subskills, notes, revision, workspace_id, updated_at, owner, base_map_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET name = excluded.name, goal = excluded.goal, target = excluded.target, topic = excluded.topic, technical = excluded.technical, subskills = excluded.subskills, notes = excluded.notes, revision = excluded.revision, updated_at = excluded.updated_at, owner = COALESCE(plans.owner, excluded.owner), base_map_at = excluded.base_map_at",
 			)
-			.run(sessionId, name, goal, input.target, topic, input.technical ? 1 : 0, JSON.stringify(clean), notes || null, revision, this.now(), owner ?? null);
+			.run(sessionId, name, goal, input.target, topic, input.technical ? 1 : 0, JSON.stringify(clean), notes || null, revision, this.now(), owner ?? null, baseMapAt);
 		this.emitPlan(sessionId);
 		return this.plan(sessionId) as CoursePlan;
 	}
@@ -1032,12 +1122,22 @@ export class LearnStore implements LearnStoreApi {
 		return files.toSorted((a, b) => a.addedAt.localeCompare(b.addedAt) || a.name.localeCompare(b.name));
 	}
 
+	/** The most files that may be attached: the course's references take their share once it exists. */
+	private draftRoom(sessionId: string): number {
+		const wid = this.planRow(sessionId)?.workspace_id;
+		return MAX_REFERENCES - (wid ? this.listReferences(wid).length : 0);
+	}
+
+	private draftsFull(sessionId: string): string {
+		return this.planRow(sessionId)?.workspace_id
+			? `A course holds at most ${MAX_REFERENCES} references, its own and the attached files together; remove one first`
+			: `At most ${MAX_REFERENCES} files can be attached; remove one first`;
+	}
+
 	/** `owner`: the lobby chat's user, so the change reaches them before any plan (which records the owner) is saved. */
 	addDraftFile(sessionId: string, input: { name: string; data: Uint8Array }, owner?: string): DraftFile {
 		const dir = this.draftDir(sessionId);
-		const plan = this.plan(sessionId);
-		if (plan?.workspaceId) refuse("The course was already created from this chat; files can no longer be attached");
-		if (this.listDraftFiles(sessionId).length >= MAX_REFERENCES) refuse(`At most ${MAX_REFERENCES} files can be attached; remove one first`);
+		if (this.listDraftFiles(sessionId).length >= this.draftRoom(sessionId)) refuse(this.draftsFull(sessionId));
 		if (!input.data.byteLength) refuse("The file is empty");
 		if (input.data.byteLength > this.maxReferenceBytes) refuse(`The file is larger than the ${Math.round(this.maxReferenceBytes / 1024 / 1024)} MB limit`);
 		mkdirSync(dir, { recursive: true });
@@ -1051,7 +1151,6 @@ export class LearnStore implements LearnStoreApi {
 
 	removeDraftFile(sessionId: string, name: string, owner?: string): void {
 		const dir = this.draftDir(sessionId);
-		if (this.plan(sessionId)?.workspaceId) refuse("The course was already created from this chat; its files can no longer change");
 		if (!name || name !== basename(name) || name === "." || name === ".." || !existsSync(join(dir, name))) refuse(`There is no attached file "${name}"`);
 		rmSync(join(dir, name), { force: true });
 		this.emitPlan(sessionId, owner);
@@ -1063,10 +1162,10 @@ export class LearnStore implements LearnStoreApi {
 		const archive = join(dir, name);
 		// the files that may take the archive's place; refuses when it can no longer be extracted
 		const room = () => {
-			if (this.plan(sessionId)?.workspaceId) refuse("The course was already created from this chat; its files can no longer change");
+			// gone too when a course was created or updated from this chat meanwhile: its files moved there
 			const files = this.listDraftFiles(sessionId);
 			if (!files.some((f) => f.name === name)) refuse(`There is no attached file "${name}"`);
-			return MAX_REFERENCES - (files.length - 1);
+			return Math.max(0, this.draftRoom(sessionId) - (files.length - 1));
 		};
 		const maxFiles = room();
 		if (!/\.zip$/i.test(name)) refuse(`"${name}" is not a .zip archive`);
@@ -1081,7 +1180,7 @@ export class LearnStore implements LearnStoreApi {
 				names.push(sanitizeFileName(file.name));
 			}
 			// another call or a course creation may have run meanwhile
-			if (names.length > room()) refuse(`At most ${MAX_REFERENCES} files can be attached; remove one first`);
+			if (names.length > room()) refuse(this.draftsFull(sessionId));
 			if (statSync(archive).ino !== ino) refuse(`"${name}" changed while it was being extracted; try again`);
 			const start = Date.now();
 			for (const [i, wanted] of names.entries()) {
@@ -1109,7 +1208,25 @@ export class LearnStore implements LearnStoreApi {
 
 	planSnapshot(sessionId: string): PlanSnapshot {
 		const plan = this.plan(sessionId);
-		return { sessionId, ...(plan ? { plan } : {}), files: this.listDraftFiles(sessionId) };
+		const files = this.listDraftFiles(sessionId);
+		if (!plan) return { sessionId, files };
+		return plan.workspaceId === undefined ? { sessionId, plan, files } : { sessionId, plan, files, course: this.planCourse(plan.workspaceId) };
+	}
+
+	private planCourse(id: string): PlanCourse {
+		const ws = this.summaryOf(this.row(id));
+		const map = this.skillMap(id);
+		return {
+			id,
+			name: ws.name,
+			goal: ws.goal,
+			target: ws.target,
+			phase: ws.phase,
+			technical: ws.technical,
+			...(map ? { topic: map.topic } : {}),
+			subskills: map?.subskills.map((s) => ({ ...plannedOf(s), level: s.level })) ?? [],
+			referenceCount: ws.referenceCount,
+		};
 	}
 
 	/** Creates a workspace and runs `fill` on it without broadcasting. When anything fails the workspace row and its folder
@@ -1140,8 +1257,15 @@ export class LearnStore implements LearnStoreApi {
 		const dir = this.dirOf(id); // before the row goes: the folder depends on the owner
 		let cleared: string[] = [];
 		this.db.transaction(() => {
-			cleared = (this.db.query("SELECT session_id FROM plans WHERE workspace_id = ?").all(id) as { session_id: string }[]).map((r) => r.session_id);
-			this.db.query("UPDATE plans SET workspace_id = NULL WHERE workspace_id = ?").run(id);
+			const rows = this.db.query("SELECT * FROM plans WHERE workspace_id = ?").all(id) as PlanRow[];
+			cleared = rows.map((r) => r.session_id);
+			// The chat goes back to planning: what it shows afterwards is the course's last content, not an outdated plan.
+			const c = this.courseContent(ws);
+			for (const r of rows) {
+				if (r.applied_revision !== r.revision) continue;
+				this.db.query("UPDATE plans SET name = ?, goal = ?, target = ?, topic = ?, technical = ?, subskills = ? WHERE session_id = ?").run(c.name, c.goal, c.target, c.topic, c.technical ? 1 : 0, JSON.stringify(c.subskills), r.session_id);
+			}
+			this.db.query("UPDATE plans SET workspace_id = NULL, applied_revision = NULL, base_map_at = NULL WHERE workspace_id = ?").run(id);
 			this.db.query("DELETE FROM workspaces WHERE id = ?").run(id);
 		})();
 		rmSync(dir, { recursive: true, force: true });
@@ -1233,16 +1357,87 @@ export class LearnStore implements LearnStoreApi {
 		const plan = this.plan(sessionId);
 		if (!plan) return refuse("There is no plan in this chat yet; ask the Planner to draft one first");
 		if (plan.workspaceId) refuse(`The course was already created from this plan (${plan.workspaceId})`);
+		if (!plan.subskills.length) refuse("The plan has no subskills yet; ask the Planner to draft them first");
 		const files = this.listDraftFiles(sessionId);
 		const ws = this.buildWorkspace({ name: plan.name, goal: plan.goal, target: plan.target, ...(plan.owner !== undefined ? { owner: plan.owner } : {}) }, (w) => {
 			this.storeSkillMap(w.id, { topic: plan.topic, technical: plan.technical, subskills: plan.subskills });
 			for (const f of files) this.addFile(w.id, { name: f.name, data: new Uint8Array(readFileSync(f.path)) });
-			this.db.query("UPDATE plans SET workspace_id = ? WHERE session_id = ?").run(w.id, sessionId);
+			this.db.query("UPDATE plans SET workspace_id = ?, applied_revision = revision, base_map_at = NULL WHERE session_id = ?").run(w.id, sessionId);
 		});
 		rmSync(this.draftDir(sessionId), { recursive: true, force: true });
 		this.emit(ws.id);
 		this.emitPlan(sessionId);
 		return this.workspace(ws.id) as WorkspaceSummary;
+	}
+
+	updateFromPlan(sessionId: string): WorkspaceSummary {
+		const row = this.planRow(sessionId);
+		if (!row?.workspace_id) return refuse("This chat has no course yet; create the course first");
+		const id = row.workspace_id;
+		const ws = this.workspace(id);
+		if (!ws) return refuse(`There is no workspace "${id}"`);
+		const plan = planOf(row);
+		const pending = hasProposal(plan);
+		const changes = planChanges(this.planCourse(id), plan);
+		const files = this.listDraftFiles(sessionId);
+		if (!pending && !files.length) refuse("There is nothing to apply: ask the Planner for a revision or attach a file first");
+		if (pending) {
+			if ((this.skillMap(id)?.updatedAt ?? null) !== row.base_map_at) refuse("The course's skill map changed since this revision was made; ask the Planner to revise it again");
+			if (ws.phase === "final") refuse("The final exam is out; finish it first, then apply the revision");
+			const dropped = new Set(changes.dropped.map((s) => s.id));
+			const tested = new Set<string>();
+			for (const w of this.listWidgets(id)) {
+				if (w.status !== "open" && w.status !== "submitted") continue;
+				for (const subs of subskillsByQuestion(w.payload).values()) for (const s of subs) if (dropped.has(s)) tested.add(s);
+			}
+			if (tested.size) refuse(`A question that is still open or waiting to be graded tests ${[...tested].join(", ")}, which the revision drops; finish it first`);
+		}
+		if (files.length && this.listReferences(id).length + files.length > MAX_REFERENCES) refuse(`A workspace holds at most ${MAX_REFERENCES} references; remove some first`);
+
+		const references = join(this.dirOf(id), "references");
+		mkdirSync(references, { recursive: true });
+		const before = new Set(readdirSync(references));
+		this.quiet++;
+		try {
+			this.db.transaction(() => {
+				if (pending) {
+					this.db.query("UPDATE workspaces SET name = ?, goal = ?, target = ? WHERE id = ?").run(plan.name, plan.goal, plan.target, id);
+					const stored = this.storeSkillMap(id, { topic: plan.topic, technical: plan.technical, subskills: plan.subskills });
+					const reopened = ws.phase === "complete" && stored.subskills.some((s) => s.level < plan.target);
+					if (reopened) this.setPhaseRow(id, "learning", "learner");
+					const summary = revisionSummary(plan, changes, reopened);
+					if (summary) this.logChange(id, summary);
+					this.db.query("UPDATE plans SET applied_revision = revision, base_map_at = NULL WHERE session_id = ?").run(sessionId);
+				}
+				for (const f of files) this.addFile(id, { name: f.name, data: new Uint8Array(readFileSync(f.path)) });
+			})();
+		} catch (e) {
+			// The rows are rolled back; the files written for them are not.
+			for (const name of readdirSync(references)) if (!before.has(name)) rmSync(join(references, name), { force: true });
+			throw e;
+		} finally {
+			this.quiet--;
+		}
+		rmSync(this.draftDir(sessionId), { recursive: true, force: true });
+		this.emit(id);
+		this.emitPlan(sessionId);
+		return this.workspace(id) as WorkspaceSummary;
+	}
+
+	linkPlanner(sessionId: string, id: string): LinkedCoursePlan {
+		if (this.planRow(sessionId)) refuse("This chat already has a plan");
+		const ws = this.workspace(id);
+		if (!ws) return refuse(`There is no workspace "${id}"`);
+		const c = this.courseContent(ws);
+		this.db
+			.query("INSERT INTO plans (session_id, name, goal, target, topic, technical, subskills, revision, applied_revision, workspace_id, updated_at, owner) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)")
+			.run(sessionId, c.name, c.goal, c.target, c.topic, c.technical ? 1 : 0, JSON.stringify(c.subskills), id, this.now(), ws.owner ?? null);
+		this.emitPlan(sessionId);
+		return this.plan(sessionId) as LinkedCoursePlan;
+	}
+
+	plannersOf(id: string): string[] {
+		return (this.db.query("SELECT session_id FROM plans WHERE workspace_id = ? ORDER BY updated_at DESC, rowid DESC").all(id) as { session_id: string }[]).map((r) => r.session_id);
 	}
 
 	setFocus(id: string, subskillId: string | undefined): void {
