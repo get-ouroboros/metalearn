@@ -140,6 +140,9 @@ const introField = z
 	);
 /** The payload part for a tutor's intro: only when it has text. */
 const introPart = (intro?: string): { intro?: string } => (intro?.trim() ? { intro: intro.trim() } : {});
+/** The intro of a show_question call: tutors also put it inside `question`, so both places count (joined when the texts
+ *  differ). */
+const questionIntro = (outer?: string, inner?: string): string => [...new Set([outer, inner].map((t) => t?.trim()).filter(Boolean))].join("\n\n");
 
 /** The suggestions of a question, numbered, for the tutor (the learner sees them only on asking). */
 const suggestionLines = (q: QuestionSpec): string[] => (q.suggestions?.length ? ["Suggestions (hidden until the learner asks):", ...q.suggestions.map((c, i) => `  ${i + 1}. ${c}`)] : []);
@@ -270,6 +273,14 @@ const suggestionsField = z
 	.array(z.string())
 	.optional()
 	.describe("2 to 5 ready-made answers, for a short_answer or long_answer in a probe question that asks the learner to create something personal with no single right answer (a memory hook, mnemonic, analogy or example of their own). The learner may pick one if they cannot come up with their own, and can edit it. Hidden until the learner asks. Plain text, no markdown; one line each for short_answer. Never for a question that tests knowledge: suggestions would give the answer away. Not for exams, closed-book checks or other check kinds.");
+/** The question of show_question. */
+const singleQuestion = z.object({
+	...questionShape,
+	parts: partsField,
+	suggestions: suggestionsField,
+	answer_key: answerKeyField,
+	intro: z.string().optional().describe("Prefer the tool's own `intro`, next to `question`. An intro given here is shown the same way."),
+});
 const toSpec = (q: z.infer<typeof examQuestion> & { suggestions?: string[] }): QuestionSpec => ({
 	id: q.id,
 	prompt: q.prompt,
@@ -373,12 +384,12 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 		tool(
 			"show_question",
 			"Show one question widget in the chat (learning phase; also the final phase, for a follow-up). Use it for a Socratic check: one question at a time, then end your turn. Every question for the learner goes in a widget. Put any explanation, worked example, table or memory hook in `intro`, not in chat prose. Pick the format that fits: match to classify items into categories, order for a sequence, multiple_choice or multi_select sparingly, short_answer, long_answer or code. Name the subskills it tests and what kind of check it is: probe (prompted, right after teaching), recall (unprompted), review (spaced re-test of an earlier subskill), edge_case, teach_back or devils_advocate. Only unprompted checks (recall, review) count toward raising a level the way the rules require. Set closed_book for an unprompted check: the learner then cannot look back at the conversation while it is open. A prompt that asks two or more questions is refused: ask one now and the rest later, or, for steps on one shared setup that each need a short answer, use parts (2 to 6, each one question with its own answer box or choices, the setup in prompt). For a probe that asks the learner to make something of their own (a memory hook, mnemonic, analogy, example), give 2 to 5 suggestions they can pick from if stuck; never on a question that tests knowledge. The learner's answer comes back as the next message.",
-			{ check: nonExamCheck, question: z.object({ ...questionShape, parts: partsField, suggestions: suggestionsField, answer_key: answerKeyField }).describe("The question."), closed_book: closedBookField, intro: introField },
+			{ check: nonExamCheck, question: singleQuestion.describe("The question."), closed_book: closedBookField, intro: introField },
 			guarded((a, extra) => {
 				const q = a.question;
 				const problem = q.parts?.length ? multiQuestionProblem(q.id, q.format, q.prompt, q.parts) : singleQuestionProblem(q.prompt);
 				if (problem) return fail(problem);
-				return show({ kind: "question", check: a.check, ...introPart(a.intro), question: toSpec(a.question), ...(a.closed_book ? { closedBook: true } : {}) }, a.question.answer_key ? { [a.question.id]: a.question.answer_key } : undefined, extra);
+				return show({ kind: "question", check: a.check, ...introPart(questionIntro(a.intro, q.intro)), question: toSpec(a.question), ...(a.closed_book ? { closedBook: true } : {}) }, a.question.answer_key ? { [a.question.id]: a.question.answer_key } : undefined, extra);
 			}),
 			{ annotations: { title: "Show a question", ...WRITE } },
 		),

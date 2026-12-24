@@ -158,6 +158,23 @@ test("show tools return the marker and the end-your-turn instruction, and keep t
 	expect(bad.text).toContain("at least one subskill");
 });
 
+test("an intro put inside the question is shown like the tool's own; the two are joined when they differ", async () => {
+	const s = setup();
+	await toLearning(s);
+	const shown = async (id: string, intro: string | undefined, inner: string) => {
+		const r = await s.call("show_question", { check: "probe", ...(intro ? { intro } : {}), question: qa(id, ["eigen"], { intro: inner }) });
+		expect(r.isError).toBe(false);
+		const w = s.store.listWidgets(s.id).find((x) => x.payload.kind === "question" && x.payload.question.id === id);
+		if (w?.payload.kind !== "question") throw new Error("no question widget");
+		expect(w.payload.question).not.toHaveProperty("intro");
+		return w.payload.intro;
+	};
+	expect(await shown("n1", undefined, " A bank asks ten experts. ")).toBe("A bank asks ten experts.");
+	expect(await shown("n2", "Same.", "Same.")).toBe("Same.");
+	expect(await shown("n3", "First.", "Second.")).toBe("First.\n\nSecond.");
+	expect(await shown("n4", undefined, "  ")).toBeUndefined();
+});
+
 test("an intro is stored on question and exercise widgets and shown by widget_get; an empty one is dropped", async () => {
 	const s = setup();
 	await toLearning(s);
