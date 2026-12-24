@@ -718,12 +718,53 @@ export type LearnClientMessage =
 	 *  failed first run is sent to the tutor so it can show a fixed exercise. Replies learn.ok. */
 	| { type: "learn.vmSetup"; id?: string; workspaceId: string; widgetId: number; result: VmScriptResult; /** Required when `result.ok` is false: the session the tutor is told in. */ sessionId?: string }
 	/** The composer's `/demo`: shows an example "vm" terminal exercise (git, k3s or cluster) in the workspace, as if the tutor had shown it, to try the VM. Refused when the VM is off; replies learn.ok. */
-	| { type: "learn.demoExercise"; id?: string; workspaceId: string; sessionId: string; demo: Demo };
+	| { type: "learn.demoExercise"; id?: string; workspaceId: string; sessionId: string; demo: Demo }
+	/** Whether an ElevenLabs API key is there for voice calls; replies learn.voiceStatus. Asked only when the learner opens
+	 *  the call controls, since reading the key may make the OS ask for access to its secure storage. */
+	| { type: "learn.voiceStatus"; id?: string }
+	/** Checks the learner's ElevenLabs API key with ElevenLabs and keeps it in the OS's secure storage; replies
+	 *  learn.voiceStatus. Refused when the host provides the key. The key is never sent back. */
+	| { type: "learn.setVoiceKey"; id?: string; key: string }
+	/** Forgets the saved key; replies learn.voiceStatus. */
+	| { type: "learn.removeVoiceKey"; id?: string }
+	/** The voices the account offers; replies learn.voices. */
+	| { type: "learn.listVoices"; id?: string }
+	/** Starts a voice call with the tutor of a workspace's chat (or renews its transcription token, when the page
+	 *  reconnects to ElevenLabs during one); replies learn.call. */
+	| { type: "learn.startCall"; id?: string; workspaceId: string; sessionId: string }
+	/** The call is still on: sent every CALL_RENEW_MS, as a call not renewed for CALL_EXPIRES_MS counts as ended (a closed
+	 *  page). Replies learn.ok. */
+	| { type: "learn.renewCall"; id?: string; workspaceId: string; sessionId: string }
+	| { type: "learn.endCall"; id?: string; workspaceId: string; sessionId: string }
+	/** What the learner said in a call (the transcript): sent to the tutor as their chat message. Replies learn.ok. */
+	| { type: "learn.say"; id?: string; workspaceId: string; sessionId: string; text: string };
+
+/** A voice the tutor can speak with (ElevenLabs). */
+export interface VoiceInfo {
+	id: string;
+	name: string;
+}
+
+/** Where the page gets the tutor's speech in a call: POST with a SpeechRequest as JSON, answered with MP3 audio. */
+export const SPEECH_PATH = "/ext/learn/voice/speech";
+export interface SpeechRequest {
+	text: string;
+	/** Default: the server's default voice. */
+	voiceId?: string;
+}
+/** The most characters one speech request may have. */
+export const MAX_SPEECH_CHARS = 2000;
+/** The most characters one learn.say may have. */
+export const MAX_SAY_CHARS = 20_000;
+/** How often the page renews a call, and how long the server keeps one that is not renewed. */
+export const CALL_RENEW_MS = 45_000;
+export const CALL_EXPIRES_MS = 150_000;
 
 /** Server -> client. */
 export type LearnServerMessage =
-	/** What the page may offer; sent first on connect. `demos`: the composer's /demo command is enabled (dev mode). */
-	| { type: "learn.config"; id?: string; demos: boolean }
+	/** What the page may offer; sent first on connect. `demos`: the composer's /demo command is enabled (dev mode).
+	 *  `voice`: voice calls are offered (whether or not a key is saved yet). Absent: false. */
+	| { type: "learn.config"; id?: string; demos: boolean; voice?: boolean }
 	/** Every workspace, most recently updated first; sent on connect and after any change. */
 	| { type: "learn.workspaces"; id?: string; workspaces: WorkspaceSummary[]; root: string; /** False when the host does not let this user author courses (LearnPageOptions.canAuthor): the page hides the plan card's attachments and create button. Absent: true. */ canAuthor?: boolean; /** False when the host does not let this user leave courses (LearnPageOptions.canLeave): the page hides the "Leave course" action. Absent: true. */ canLeave?: boolean }
 	/** One workspace in full; sent on learn.get (as the reply) and to every client after a change to it. */
@@ -739,6 +780,15 @@ export type LearnServerMessage =
 	| { type: "learn.plan"; id?: string; snapshot: PlanSnapshot }
 	/** Reply to learn.run: the logged entry (the workspace snapshot that follows carries it too). */
 	| { type: "learn.ran"; id?: string; widgetId: number; entry: TerminalEntry }
+	/** Reply to learn.voiceStatus, learn.setVoiceKey and learn.removeVoiceKey. `configured`: there is a key. `managed`: the
+	 *  host provides it, so the page can't change it. `persisted`: false when the OS has no secure storage, so the key is
+	 *  only kept until the server stops. */
+	| { type: "learn.voiceStatus"; id?: string; configured: boolean; managed: true; persisted?: never }
+	| { type: "learn.voiceStatus"; id?: string; configured: false; managed?: never; persisted?: never }
+	| { type: "learn.voiceStatus"; id?: string; configured: true; managed?: never; persisted?: false }
+	| { type: "learn.voices"; id?: string; voices: VoiceInfo[]; defaultVoiceId: string }
+	/** Reply to learn.startCall: the single-use token the page opens ElevenLabs' realtime transcription socket with. */
+	| { type: "learn.call"; id?: string; token: string }
 	/** Reply to the other requests. */
 	| { type: "learn.ok"; id?: string };
 
