@@ -12,7 +12,8 @@ The first time, the page asks for the key. metalearn checks it with ElevenLabs a
 
 Open a course's chat and press **Call** next to the message box (it appears once the placement quiz has started). Allow the browser to use the microphone, then talk. The bar above the message box shows what is happening and has the voice picker, **Mute** and **End**.
 
-- The tutor keeps its turns short and speakable. Questions still appear as widgets in the chat.
+- The tutor keeps to one idea at a time, in short sentences, and pauses between the introduction, the question and its choices. Questions still appear as widgets in the chat.
+- Missed something? Ask the tutor to repeat it or to put it more simply.
 - Answer a question aloud or on screen. Code, terminal, exam and matching questions are answered on screen.
 - What you say may be transcribed wrongly. The tutor doesn't count spelling against you, and asks when a transcript is unclear.
 - Talk over the tutor, or press **Skip**, to stop it speaking.
