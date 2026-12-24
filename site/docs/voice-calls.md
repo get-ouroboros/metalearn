@@ -10,7 +10,7 @@ The first time, the page asks for the key. metalearn checks it with ElevenLabs a
 
 ## Make a call
 
-Open a course's chat and press **Call** next to the message box (it appears once the placement quiz has started). Allow the browser to use the microphone, then talk. The bar above the message box shows what is happening, the words not sent yet, and has the voice picker, **Mute** and **End**.
+Open a course's chat and press **Call** next to the message box (it appears once the placement quiz has started). Allow the browser to use the microphone, then talk. The bar above the message box shows what is happening, the words not sent yet, and has the voice picker, **Mute**, **Sounds** and **End**.
 
 - The tutor keeps to one idea at a time, in short sentences, and pauses between the introduction, the question and its choices. Questions still appear as widgets in the chat.
 - Missed something? Ask the tutor to repeat it or to put it more simply.
@@ -22,6 +22,24 @@ Open a course's chat and press **Call** next to the message box (it appears once
 The browser only gives a page the microphone on `localhost` or over HTTPS. The URL metalearn prints and the [remote access](./remote-access) URL both qualify.
 
 Calls are on by default; start metalearn with `--no-voice` to turn them off. In an [embedded](./embedding#voice-calls) metalearn they are off unless the host enables them.
+
+## Sounds
+
+Short sounds say what the call is doing, so you can follow it without looking at the screen:
+
+| Sound | Meaning |
+| --- | --- |
+| Two rising notes | The call is connected, or connected again. |
+| One short, high blip | What you said was sent. |
+| A very soft, low pulse, every few seconds | The tutor is still thinking. |
+| A two-note chime | Your turn. |
+| A low pair, falling | The microphone is muted. You also hear it when your turn comes while muted. |
+| A low pair, rising | The microphone is on again. |
+| The same low note repeated | The connection for transcription dropped and is being restored. |
+| A low, clashing double tone, falling | Something went wrong; the bar says what. |
+| Two falling notes | The call ended. |
+
+While the tutor speaks, its voice is the signal. To turn the sounds off, press **Sounds** in the call bar; the browser remembers your choice.
 
 ## When your words are sent
 

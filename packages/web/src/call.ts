@@ -2,8 +2,9 @@
 // is transcribed by ElevenLabs (call-mic.ts, call-stt.ts) and sent to the tutor as their message (learn.say), listed in
 // the voice call transcript above the bar (call-transcript.ts) rather than as chat bubbles; what the tutor writes and
 // shows is read aloud (call-tts.ts). Going on talking before the tutor answers takes the sent answer back (callAnswers).
-// The logic without a browser is in metalearn-client (voice.ts, voice-call.ts). At most one call at a time; it ends when
-// the page leaves its chat.
+// Sound cues (call-sounds.ts) tell the call's states apart without looking. The logic without a browser is in
+// metalearn-client (voice.ts, voice-call.ts, call-cues.ts). At most one call at a time; it ends when the page leaves its
+// chat.
 
 import { onConnection, onSessionEvent, onSessionSwitch, primaryRole, storageKey } from "@get-ouroboros/ouroboros-client";
 import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
@@ -13,6 +14,7 @@ import {
 	ask,
 	CALL_STATUS_TEXT,
 	callAnswers,
+	callCues,
 	callDuration,
 	callStatus,
 	chatText,
@@ -32,6 +34,7 @@ import {
 import { CALL_RENEW_MS, type LearnServerMessage, type VoiceInfo } from "@get-ouroboros/metalearn-protocol";
 import { keyDialog, type VoiceStatus } from "./call-key.ts";
 import { type Mic, openMic, voiceUnsupported } from "./call-mic.ts";
+import { playCue } from "./call-sounds.ts";
 import { openStt, type Stt } from "./call-stt.ts";
 import { initTranscript, placeTranscript, transcriptCall } from "./call-transcript.ts";
 import { fetchSpeech, playSpeech } from "./call-tts.ts";
@@ -46,6 +49,8 @@ const BACKLOG_CHUNKS = 50;
 const NOTE_MS = 8000;
 const UNSAVED = "This computer has no secure storage: the key is kept only until metalearn stops.";
 const VOICE_KEY = "learn.voice";
+/** "off" when the learner turned the sound cues off. */
+const SOUNDS_KEY = "learn.callSounds";
 /** A phone handset on the icons' 16x16 grid. */
 const PHONE_ICON = { d: "M3.5 2.5h2.3l1.2 3-1.5 1.1a8 8 0 0 0 3.9 3.9L10.500 9l3 1.2v2.3a1 1 0 0 1-1 1C7 13.500 2.500 9 2.500 3.500a1 1 0 0 1 1-1z" };
 
@@ -78,6 +83,7 @@ interface Call {
 	/** What the learner says, on its way to the tutor. */
 	answers: ReturnType<typeof callAnswers>;
 	chat: ReturnType<typeof chatText>;
+	cues: ReturnType<typeof callCues>;
 }
 
 let call: Call | undefined;
@@ -91,11 +97,13 @@ let note: HTMLElement;
 let mute: HTMLButtonElement;
 let skip: HTMLButtonElement;
 let sendHeld: HTMLButtonElement;
+let sounds: HTMLButtonElement;
 let voices: HTMLSelectElement;
 let changeKey: HTMLButtonElement;
 let end: HTMLButtonElement;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const soundsOn = () => localStorage.getItem(storageKey(SOUNDS_KEY)) !== "off";
 
 // --- the bar ---
 
@@ -119,6 +127,8 @@ function buildBar() {
 	skip.title = "Stop the tutor speaking";
 	sendHeld = control("Send now", sendNow);
 	sendHeld.title = "Send what you have said without waiting";
+	sounds = control("Sounds", toggleSounds);
+	sounds.title = "Play a sound when the call's state changes";
 	voices = controls.appendChild(el("select"));
 	voices.setAttribute("aria-label", "Voice");
 	voices.addEventListener("change", () => {
@@ -156,6 +166,9 @@ function render() {
 	const speaking = c.queue.active;
 	const connection = !c.on ? "connecting" : c.liveSince === undefined ? "reconnecting" : "live";
 	const status = callStatus({ connection, speaking, thinking: c.answers.sending > 0 || viewedSessionBusy(), muted: c.muted });
+	/** Something said is not sent yet. */
+	const pending = !!c.answers.held || isMeaningful(c.partial);
+	c.cues.update({ status, muted: c.muted, talking: pending });
 	statusText.dataset.status = status;
 	setText(statusText, CALL_STATUS_TEXT[status]);
 	setText(time, c.on ? callDuration(Date.now() - c.on.startedAt) : "");
@@ -172,18 +185,20 @@ function render() {
 	// The button about to go takes the focus along.
 	if (!speaking && document.activeElement === skip) mute.focus();
 	skip.hidden = !speaking;
-	const pending = !!c.answers.held || isMeaningful(c.partial);
 	if (!pending && document.activeElement === sendHeld) mute.focus();
 	sendHeld.hidden = !pending;
+	sounds.hidden = false;
+	sounds.setAttribute("aria-pressed", String(soundsOn()));
 	voices.hidden = !voices.options.length;
 	changeKey.hidden = c.managed || !c.on;
 }
 
-/** Shows a problem the call goes on despite. */
-function warn(c: Call, text: string) {
+/** Shows a problem the call goes on despite; `notice`: nothing went wrong, so it makes no sound. */
+function warn(c: Call, text: string, { notice = false } = {}) {
 	// A request of an ended call can still fail: the bar is no longer its own.
 	if (call !== c) return;
 	note.textContent = text;
+	if (!notice) c.cues.problem();
 	clearTimeout(c.timers.note);
 	c.timers.note = setTimeout(() => (note.textContent = ""), NOTE_MS);
 }
@@ -209,7 +224,11 @@ function hangUp(c: Call, reason?: string) {
 	c.queue.stop();
 	c.stt?.close();
 	c.mic?.close();
-	void c.ctx.close();
+	c.cues.stop();
+	// Not for a call given up before it was on, with nothing to say why.
+	const cueMs = (c.on || reason) && soundsOn() ? playCue(c.ctx, "ended") : 0;
+	if (cueMs) setTimeout(() => void c.ctx.close(), cueMs);
+	else void c.ctx.close();
 	if (c.asked) void endCallMessage(c);
 	if (reason) {
 		statusText.dataset.status = "ended";
@@ -217,7 +236,7 @@ function hangUp(c: Call, reason?: string) {
 		note.textContent = reason;
 		time.textContent = "";
 		partial.replaceChildren();
-		for (const control of [mute, skip, sendHeld, voices, changeKey]) control.hidden = true;
+		for (const control of [mute, skip, sendHeld, sounds, voices, changeKey]) control.hidden = true;
 		setText(end, "Dismiss");
 	} else closeBar();
 	transcriptCall(false);
@@ -230,6 +249,11 @@ function toggleMute() {
 	c.muted = !c.muted;
 	c.mic.mute(c.muted);
 	if (c.muted) c.partial = "";
+	render();
+}
+
+function toggleSounds() {
+	localStorage.setItem(storageKey(SOUNDS_KEY), soundsOn() ? "off" : "on");
 	render();
 }
 
@@ -271,7 +295,7 @@ function onStt(c: Call, m: SttMessage) {
 /** The first transcription session is up: the call is on. */
 function begin(c: Call) {
 	c.on = { startedAt: Date.now(), news: widgetTracker(c.sessionId) };
-	if (c.unsaved) warn(c, UNSAVED);
+	if (c.unsaved) warn(c, UNSAVED, { notice: true });
 	c.timers.tick = setInterval(render, 1000);
 	c.timers.renew = setInterval(() => void renew(c), CALL_RENEW_MS);
 	readWidgets(c);
@@ -369,7 +393,7 @@ async function replaceKey() {
 	const status = await keyDialog({ saved: true, signal: c.abort.signal });
 	if (!status || call !== c) return;
 	if (!status.configured) return hangUp(c, "The API key was removed.");
-	if (status.persisted === false) warn(c, UNSAVED);
+	if (status.persisted === false) warn(c, UNSAVED, { notice: true });
 	void loadVoices(c);
 }
 
@@ -393,7 +417,7 @@ async function start() {
 		setText(statusText, "Can't call");
 		note.textContent = unsupported;
 		setText(end, "Dismiss");
-		for (const control of [mute, skip, sendHeld, voices, changeKey]) control.hidden = true;
+		for (const control of [mute, skip, sendHeld, sounds, voices, changeKey]) control.hidden = true;
 		document.body.append(bar);
 		return placeBar();
 	}
@@ -433,6 +457,7 @@ async function start() {
 			onChange: () => render(),
 		}),
 		chat: chatText(),
+		cues: callCues({ play: (cue) => void (soundsOn() && playCue(ctx, cue)) }),
 	};
 	call = c;
 	document.body.append(bar);
