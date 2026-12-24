@@ -19,4 +19,4 @@ export {
 	type UsageFn,
 	startMetalearn,
 } from "./embed.ts";
-export { learnPage, type LearnPage, type LearnPageOptions } from "./page.ts";
+export { learnPage, voicePageCsp, type LearnPage, type LearnPageOptions, type VoiceOptions } from "./page.ts";

@@ -4,13 +4,16 @@
 // (onMessage), checked field by field, and are answered through ctx.reply.
 
 import type { Session } from "@get-ouroboros/ouroboros-core";
-import type { CustomMessage, MessageContext, ServerExtension } from "@get-ouroboros/ouroboros-server";
-import { AGY_MCP_PATH, type AgyToolBridge, DEMOS, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, demoExercise, formatSubmission, isDemo, PLANNER_TITLE, setupFailedNotice, type TerminalRunner } from "@get-ouroboros/metalearn-core";
+import type { CspDirectives, CustomMessage, MessageContext, ServerExtension } from "@get-ouroboros/ouroboros-server";
+import { AGY_MCP_PATH, type AgyToolBridge, type CallRegistry, DEFAULT_VOICE_ID, type ElevenLabsClient, isVoiceId, VoiceError, type VoiceKeyStore, DEMOS, PLACEMENT_REQUEST, PLANNED_PLACEMENT_REQUEST, demoExercise, formatSubmission, isDemo, PLANNER_TITLE, setupFailedNotice, type TerminalRunner } from "@get-ouroboros/metalearn-core";
 import { vmHandler } from "@get-ouroboros/metalearn-vm/server";
 import {
 	type LearnClientMessage,
 	type LearnServerMessage,
 	type LearnStoreApi,
+	MAX_SAY_CHARS,
+	MAX_SPEECH_CHARS,
+	SPEECH_PATH,
 	type PlanSnapshot,
 	hasProposal,
 	isPlacementExam,
@@ -37,6 +40,26 @@ export const MAX_FILENAME_CHARS = 255;
 /** Most answers one submission may carry (an exam has at most 15 questions). */
 export const MAX_ANSWERS = 50;
 export const MAX_ANSWER_CHARS = 50_000;
+
+/** The longest ElevenLabs API key accepted. */
+export const MAX_VOICE_KEY_CHARS = 200;
+/** The largest body of a speech request: MAX_SPEECH_CHARS characters as JSON, even all escaped, fit. */
+const MAX_SPEECH_BODY_BYTES = 16 * 1024;
+
+/** What voice calls need (core's voice.ts). */
+export interface VoiceOptions {
+	/** Where the ElevenLabs API key is (secretsKeyStore, or fixedKeyStore for the host's own). */
+	keys: VoiceKeyStore;
+	client: ElevenLabsClient;
+	/** The same registry as SessionDeps.voiceCalls, so the tutor is told of the call. */
+	calls: CallRegistry;
+}
+
+/** The page's policy with what a call needs: the transcription socket to ElevenLabs (the microphone's AudioWorklet and
+ *  the speech route are the page's own). */
+export function voicePageCsp(d: CspDirectives): CspDirectives {
+	return { ...d, "connect-src": [...(d["connect-src"] ?? ["'self'"]), "wss://api.elevenlabs.io"] };
+}
 
 /** What the page bridge needs besides the store. */
 export interface LearnPageOptions {
@@ -100,6 +123,10 @@ export interface LearnPageOptions {
 	 *  Those routes are public (upstream's publicRoutes): agy sends neither the token nor a session cookie, and the bridge
 	 *  checks the secret in the path itself. */
 	agyTools?: Pick<AgyToolBridge, "handle">;
+	/** Offers voice calls (`learn.config` says so) and serves their speech at SPEECH_PATH, behind the page's usual access
+	 *  check. The page also needs `voicePageCsp` as part of startServer's contentSecurityPolicy. Without it the voice
+	 *  messages are refused. */
+	voice?: VoiceOptions;
 }
 
 export interface LearnPage {
@@ -264,6 +291,56 @@ function httpUrl(raw: string): string {
 	return url.href;
 }
 
+const textResponse = (status: number, message: string, headers: Record<string, string> = {}) =>
+	new Response(message, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...headers } });
+
+/** The request's body as text, or undefined once it is larger than `max` bytes. */
+async function limitedBody(req: Request, max: number): Promise<string | undefined> {
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	for await (const chunk of req.body ?? []) {
+		size += chunk.byteLength;
+		if (size > max) return undefined;
+		chunks.push(chunk);
+	}
+	return Buffer.concat(chunks).toString("utf8");
+}
+
+const NO_VOICE_KEY = "Add an ElevenLabs API key to make voice calls.";
+
+async function voiceKey(voice: VoiceOptions): Promise<string> {
+	const key = await voice.keys.get();
+	if (!key) throw new Error(NO_VOICE_KEY);
+	return key;
+}
+
+/** SPEECH_PATH: the text of a SpeechRequest as MP3, passed through from ElevenLabs as it arrives. */
+async function speechResponse(voice: VoiceOptions, req: Request): Promise<Response> {
+	if (req.method !== "POST") return textResponse(405, "Speech is asked for with POST.", { Allow: "POST" });
+	if (!req.headers.get("content-type")?.toLowerCase().startsWith("application/json")) return textResponse(415, "The request must be JSON.");
+	const body = await limitedBody(req, MAX_SPEECH_BODY_BYTES);
+	if (body === undefined) return textResponse(413, "The request is too large.");
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(body);
+	} catch {
+		return textResponse(400, "The request is not valid JSON.");
+	}
+	const { text: spoken, voiceId } = (parsed ?? {}) as { text?: unknown; voiceId?: unknown };
+	if (typeof spoken !== "string" || !spoken.trim()) return textResponse(400, "There is no text to speak.");
+	if (spoken.length > MAX_SPEECH_CHARS) return textResponse(413, `The text can be at most ${MAX_SPEECH_CHARS} characters.`);
+	if (voiceId !== undefined && !isVoiceId(voiceId)) return textResponse(400, "That is not a voice id.");
+	const key = await voice.keys.get();
+	if (!key) return textResponse(409, NO_VOICE_KEY);
+	try {
+		const audio = await voice.client.speech(key, { text: spoken, ...(voiceId !== undefined && { voiceId }) }, req.signal);
+		return new Response(audio, { headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+	} catch (e) {
+		if (e instanceof VoiceError) return textResponse(e.status, e.message);
+		return textResponse(502, "The speech could not be made. Try again.");
+	}
+}
+
 const planMessage = (snapshot: PlanSnapshot): LearnServerMessage => ({ type: "learn.plan", snapshot });
 const snapshotMessage = (snapshot: WorkspaceSnapshot): LearnServerMessage => ({ type: "learn.workspace", snapshot });
 
@@ -376,9 +453,104 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 			for (const widgetId of terminal.live(id)) if (store.widget(id, widgetId)?.status !== "open") terminal.close(id, widgetId);
 		});
 
+	const voiceOn = () => {
+		if (!opts.voice) throw new Error("Voice calls are off here.");
+		return opts.voice;
+	};
+	/** The saved key couldn't be written to secure storage, so it only lives as long as this process. */
+	let unpersisted = false;
+	const voiceStatus = (configured: boolean): LearnServerMessage => {
+		if (opts.voice?.keys.managed) return { type: "learn.voiceStatus", configured, managed: true };
+		return configured ? { type: "learn.voiceStatus", configured, ...(unpersisted && { persisted: false }) } : { type: "learn.voiceStatus", configured };
+	};
+	/** The `workspaceId` and `sessionId` of a call message: the principal's own live chat of their workspace. */
+	const callChat = (msg: Msg, principal?: string) => {
+		const wid = existing(workspaceId(msg), principal);
+		const id = sessionId(msg);
+		return { id, session: sessionOf(wid, id, principal) };
+	};
+
+	/** The voice messages; all of them are refused without `voice`. */
+	const onVoice = async (msg: LearnClientMessage & Msg, ctx: Pick<MessageContext, "reply" | "principal">): Promise<boolean> => {
+		const voice = voiceOn();
+		const ok = () => ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
+		switch (msg.type) {
+			case "learn.voiceStatus":
+				ctx.reply(voiceStatus(!!(await voice.keys.get())));
+				break;
+			case "learn.setVoiceKey": {
+				if (voice.keys.managed) throw new Error("The ElevenLabs API key is provided by the host and can't be changed here.");
+				const key = text(msg, "key", { max: MAX_VOICE_KEY_CHARS, required: true, label: "API key" })!.trim();
+				// It goes into a request header.
+				if (!/^[\x21-\x7e]+$/.test(key)) throw new Error("That doesn't look like an API key: it has spaces or unusual characters.");
+				// A key ElevenLabs refuses is not saved, and leaves a working one in place.
+				await voice.client.token(key);
+				unpersisted = !(await voice.keys.set(key));
+				ctx.reply(voiceStatus(true));
+				break;
+			}
+			case "learn.removeVoiceKey":
+				if (voice.keys.managed) throw new Error("The ElevenLabs API key is provided by the host and can't be removed here.");
+				await voice.keys.delete();
+				unpersisted = false;
+				ctx.reply(voiceStatus(false));
+				break;
+			case "learn.listVoices":
+				ctx.reply({ type: "learn.voices", voices: await voice.client.voices(await voiceKey(voice)).catch((e) => {
+					// A restricted key may not read voices, which calls don't need.
+					throw e instanceof VoiceError && e.refused ? new Error("The voices could not be listed (an ElevenLabs API key needs Voices read access for this). Calls work with the default voice.") : e;
+				}), defaultVoiceId: DEFAULT_VOICE_ID } satisfies LearnServerMessage);
+				break;
+			case "learn.startCall": {
+				const { id } = callChat(msg, ctx.principal);
+				// The call is on before the waits below, so an endCall sent meanwhile ends it.
+				const was = voice.calls.active(id);
+				voice.calls.start(id);
+				try {
+					ctx.reply({ type: "learn.call", token: await voice.client.token(await voiceKey(voice)) } satisfies LearnServerMessage);
+				} catch (e) {
+					if (!was) voice.calls.end(id);
+					throw e;
+				}
+				break;
+			}
+			case "learn.renewCall": {
+				const { id } = callChat(msg, ctx.principal);
+				if (!voice.calls.renew(id)) throw new Error("The call has ended; start it again.");
+				ok();
+				break;
+			}
+			case "learn.endCall": {
+				const { id } = callChat(msg, ctx.principal);
+				voice.calls.end(id);
+				ok();
+				break;
+			}
+			case "learn.say": {
+				const { id, session } = callChat(msg, ctx.principal);
+				if (!voice.calls.active(id)) throw new Error("The call has ended; start it again.");
+				// No leading slash: speech is never a slash command.
+				const said = text(msg, "text", { max: MAX_SAY_CHARS, required: true })!.replace(/^[\s/]+/, "").trim();
+				if (!said) throw new Error("The text can't be empty.");
+				// The learner's own chat message, so not hidden.
+				session.after(TUTOR, said).catch(onError);
+				ok();
+				break;
+			}
+		}
+		return true;
+	};
+
 	const vmRoutes = opts.vm ? vmHandler() : undefined;
 	const agyTools = opts.agyTools;
-	const onRequest = agyTools || vmRoutes ? async (req: Request, url: URL) => (await agyTools?.handle(req, url)) ?? (await vmRoutes?.(req, url)) : undefined;
+	const voice = opts.voice;
+	const onRequest =
+		agyTools || vmRoutes || voice
+			? async (req: Request, url: URL) => {
+					if (voice && url.pathname === SPEECH_PATH) return speechResponse(voice, req);
+					return (await agyTools?.handle(req, url)) ?? (await vmRoutes?.(req, url));
+				}
+			: undefined;
 	return {
 		extension: () => ({ name: "learn", onRequest, ...(agyTools && { publicRoutes: (url: URL) => url.pathname.startsWith(AGY_MCP_PATH) }) }),
 		onConnect: (send, ctx) => {
@@ -388,7 +560,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 			} catch (e) {
 				opts.onError?.(e as Error);
 			}
-			send({ type: "learn.config", demos: !!opts.demos } satisfies LearnServerMessage);
+			send({ type: "learn.config", demos: !!opts.demos, ...(opts.voice && { voice: true }) } satisfies LearnServerMessage);
 			send(workspacesMessage(ctx.principal));
 			send(chatsMessage(ctx.principal));
 			const ws = store.workspaceByDir(ctx.session.cwd);
@@ -623,6 +795,15 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
 					return true;
 				}
+				case "learn.voiceStatus":
+				case "learn.setVoiceKey":
+				case "learn.removeVoiceKey":
+				case "learn.listVoices":
+				case "learn.startCall":
+				case "learn.renewCall":
+				case "learn.endCall":
+				case "learn.say":
+					return onVoice(msg, ctx);
 				default:
 					return false;
 			}

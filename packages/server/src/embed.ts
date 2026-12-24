@@ -19,11 +19,15 @@ import type { Effort, FeedbackEntry, HostLink } from "@get-ouroboros/ouroboros-p
 import { startServer, type ServerOptions, WakeLock } from "@get-ouroboros/ouroboros-server";
 import pkg from "../package.json" with { type: "json" };
 import { metalearnWebDir } from "./web-dir.ts";
-import { learnPage } from "./page.ts";
+import { learnPage, voicePageCsp, type VoiceOptions } from "./page.ts";
 import { vmPageCsp, vmPageHeaders } from "@get-ouroboros/metalearn-vm/server";
 import {
 	AgyToolBridge,
 	APP_NAME,
+	CallRegistry,
+	elevenLabsClient,
+	fixedKeyStore,
+	secretsKeyStore,
 	createSessionManager,
 	createTerminalRunner,
 	DEFAULTS,
@@ -133,7 +137,7 @@ export interface MetalearnOptions {
 	 *  course. A cap lower than the chats already open (a lowered setting, or a session restored at start) refuses new ones
 	 *  but closes none. */
 	maxChatsPerWorkspace?: number;
-	/** Adjusts the page's Content-Security-Policy directives, after metalearn's own (the VM's, when it is on): given the
+	/** Adjusts the page's Content-Security-Policy directives, after metalearn's own (the VM's and voice calls', when on): given the
 	 *  directives so far, returns the ones to send, e.g. to add a gateway's WebSocket origin to connect-src. Default:
 	 *  metalearn's. */
 	contentSecurityPolicy?: CspFn;
@@ -154,6 +158,11 @@ export interface MetalearnOptions {
 	 *  and blob: workers. Default: true, whatever `code` is: the exercises (setup, verify, vm_features, vm_nodes) run
 	 *  entirely in the learner's browser, so they need none of the tutor's own tools. */
 	vm?: boolean;
+	/** Voice calls with the tutor, through ElevenLabs (speech to text in the learner's browser, text to speech proxied by
+	 *  this server). `true`: the user enters their ElevenLabs API key in the page, and it is kept in the secure storage of
+	 *  the account metalearn runs under; this throws with `authenticate` or `hosted`, as one keychain can't be shared by
+	 *  different users. `{ apiKey }`: the host's key, used for every user and never sent to a page. Default: false. */
+	voice?: boolean | { apiKey: string };
 	/** Dev only: enables the page's /demo command (example VM exercises). Default: false. */
 	demos?: boolean;
 	/** Offers Google Antigravity (`agy:<id>`) models for the tutor, next to Claude's. Default: false. agy runs on this
@@ -275,6 +284,9 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 	const maxChats = options.maxChatsPerWorkspace;
 	if (maxChats !== undefined && (!Number.isSafeInteger(maxChats) || maxChats < 1)) throw new Error(`maxChatsPerWorkspace: ${String(maxChats)} is not a whole number of at least 1`);
 	if (options.permissionPrompts === false && options.yolo) throw new Error("yolo: can't be combined with permissionPrompts: false; yolo approves every tool call, which that option exists to prevent");
+	const voiceOption = options.voice ?? false;
+	if (voiceOption === true && (options.authenticate || options.hosted)) throw new Error("voice: true keeps one ElevenLabs API key in this account's secure storage, which users can't share; with authenticate or hosted, pass voice: { apiKey } instead");
+	if (typeof voiceOption === "object" && !voiceOption.apiKey?.trim()) throw new Error("voice: apiKey is empty");
 	// vm is independent of code and on by default here, where its routes and headers are served; host terminals need code.
 	const { code, vm, hostTerminal: hostTerminalOption } = resolveExerciseKnobs({ code: options.code, vm: options.vm ?? true, terminal: options.terminal });
 	let spec = DEFAULTS.tutor.model;
@@ -327,8 +339,12 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 		// The owner's attachment limit from their settings (the host's without authenticate), for the files of messages and
 		// of courses. A hosted server has no settings, so both keep their defaults.
 		const maxFileBytes = settings && ((owner: string | undefined) => (authenticate && owner !== undefined ? settingsOf(owner) : settings).get().maxUploadMB * 1024 * 1024);
+		const voice: VoiceOptions | undefined = voiceOption
+			? { keys: voiceOption === true ? secretsKeyStore() : fixedKeyStore(voiceOption.apiKey.trim()), client: elevenLabsClient(), calls: new CallRegistry() }
+			: undefined;
 		const deps: SessionDeps = {
 			...(agy && { agy }),
+			...(voice && { voiceCalls: voice.calls }),
 			store,
 			tutor: { spec: `claude:${spec}`, effort: options.effort ?? DEFAULTS.tutor.effort },
 			yolo: options.yolo ?? false,
@@ -353,8 +369,8 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 			...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }),
 			...(maxFileBytes && { maxFileBytes }),
 		};
-		// metalearn's own policy and headers (the VM's), then the host's.
-		const csp = composed(vm ? vmPageCsp : undefined, options.contentSecurityPolicy);
+		// metalearn's own policy and headers (the VM's, voice calls'), then the host's.
+		const csp = composed(composed(vm ? vmPageCsp : undefined, voice ? voicePageCsp : undefined), options.contentSecurityPolicy);
 		const headers = composed<Record<string, string>, [file: string]>(vm ? vmPageHeaders : undefined, options.pageHeaders);
 		const manager = (sessions = createSessionManager(deps));
 		// metalearn's part never refuses: it re-reads the tutor's fix so the Session's own refusals use the current one.
@@ -375,7 +391,7 @@ export async function startMetalearn(options: MetalearnOptions = {}): Promise<Me
 		// own lobby.
 		const openFirst = (principal?: string) => openStartSessions(deps, manager, { owner: principal });
 		if (!authenticate) openFirst();
-		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, demos: options.demos ?? false, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), newChat: (id, principal) => newWorkspaceChat(deps, manager, id, principal), openPlanner: (id, principal) => openPlanner(deps, manager, id, principal), ...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }), multiUser: !!authenticate, deleteWorkspace: (id, principal) => deleteWorkspace(deps, manager, id, principal, { replace: true }), canAuthor: options.canAuthor, canLeave: options.canLeave, ...(maxFileBytes && { maxFileBytes }), ...(agy && { agyTools: agy }), onError: (e) => warn(e.message) });
+		const page = learnPage(store, { sessions: manager, terminal, ...(hostTerminal && { hostTerminal }), vm, demos: options.demos ?? false, openWorkspace: (id, principal) => openWorkspace(deps, manager, id, principal), newChat: (id, principal) => newWorkspaceChat(deps, manager, id, principal), openPlanner: (id, principal) => openPlanner(deps, manager, id, principal), ...(maxChats !== undefined && { maxChatsPerWorkspace: maxChats }), multiUser: !!authenticate, deleteWorkspace: (id, principal) => deleteWorkspace(deps, manager, id, principal, { replace: true }), canAuthor: options.canAuthor, canLeave: options.canLeave, ...(maxFileBytes && { maxFileBytes }), ...(agy && { agyTools: agy }), ...(voice && { voice }), onError: (e) => warn(e.message) });
 		const s = (server = startServer({
 			sessions: manager,
 			port: options.port ?? 0,
