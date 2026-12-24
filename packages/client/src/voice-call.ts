@@ -54,7 +54,7 @@ export interface Timers {
 	set(fn: () => void, ms: number): unknown;
 	clear(handle: unknown): void;
 }
-const realTimers: Timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) };
+export const realTimers: Timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) };
 
 /** Silence after a committed segment before it is sent, on top of the silence the transcription waits for to commit it
  *  (call-stt.ts): when what was said so far ends a sentence. */
