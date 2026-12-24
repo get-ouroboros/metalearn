@@ -21,6 +21,7 @@ import { confirmDialog, el, flash, icon, renderRich, spinner, ui } from "@get-ou
 import type { Role } from "@get-ouroboros/ouroboros-protocol";
 import { onConnection, storageKey } from "@get-ouroboros/ouroboros-client";
 import { panes, primaryPane, setPaneCutoff, setToolRenderer, type ToolCallInfo } from "@get-ouroboros/ouroboros-web/extend";
+import { callScrollBusy } from "./call-scroll.ts";
 import { hideFoot, showFoot } from "./foot.ts";
 import { renderHighlighted } from "./highlight.ts";
 import { type Answers, DONT_KNOW, isClosedBook, MAX_TERMINAL_OUTPUT, openClosedBook, SUGGESTION_FORMATS, TERMINAL_TIMEOUT_MS, terminalEnvironment, widgetMarker, VM_SCRIPT_TIMEOUT_MS, vmNodeAddress, type ExamPurpose, type ExercisePayload, type Grade, type QuestionSpec, type TerminalEntry, type VmScriptResult, type Widget, type WidgetKind } from "@get-ouroboros/metalearn-protocol";
@@ -1960,7 +1961,8 @@ function sync(entry: Entry, cause: "state" | "live", widget?: Widget, missing = 
 	if (!entry.quiet) {
 		root.classList.add(s.fresh!);
 		root.addEventListener("animationend", () => root.classList.remove(s.fresh!), { once: true });
-		root.scrollIntoView({ block: "nearest" });
+		// In a voice call the chat may be following what is read, or be held where the learner put it.
+		if (!callScrollBusy()) root.scrollIntoView({ block: "nearest" });
 	}
 	entry.quiet = true;
 }
@@ -2017,6 +2019,12 @@ export function scan() {
 function widgetOf(entry: Entry, snapshot: ReturnType<typeof currentSnapshot>): { widget?: Widget; missing: boolean } {
 	const widget = snapshot ? matchWidget(snapshot.widgets, entry.toolId, entry.output) : undefined;
 	return { widget, missing: !widget && !!snapshot && entry.output !== undefined };
+}
+
+/** The card on the page that shows the widget, if there is one. */
+export function widgetCard(widgetId: number): HTMLElement | undefined {
+	const snapshot = currentSnapshot();
+	return [...entries.values()].find((e) => e.root.isConnected && widgetOf(e, snapshot).widget?.id === widgetId)?.root;
 }
 
 const FOOT_KEY = "foot";

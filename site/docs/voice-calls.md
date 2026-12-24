@@ -19,6 +19,7 @@ Open a course's chat and press **Call** next to the message box (it appears once
 - What you say may be transcribed wrongly. The tutor doesn't count spelling against you, and asks when a transcript is unclear.
 - Talk over the tutor, or press **Skip**, to stop it speaking.
 - The tutor doesn't talk over you: what it has to say waits while you speak.
+- The chat follows what is being read aloud, moving down through a long question or reply, and otherwise stays at the newest message. Scroll or type yourself and it stays where you are until the tutor starts reading something else or you send an answer.
 - Headphones help: they keep the tutor's voice out of your microphone.
 
 The browser only gives a page the microphone on `localhost` or over HTTPS. The URL metalearn prints and the [remote access](./remote-access) URL both qualify.

@@ -1,10 +1,10 @@
 // The voice call with the tutor: the composer's "Call" button and the call bar above the composer. The learner's speech
 // is transcribed by ElevenLabs (call-mic.ts, call-stt.ts) and sent to the tutor as their message (learn.say), listed in
 // the voice call transcript above the bar (call-transcript.ts) rather than as chat bubbles; what the tutor writes and
-// shows is read aloud (call-tts.ts). Going on talking before the tutor answers takes the sent answer back (callAnswers).
-// Sound cues (call-sounds.ts) tell the call's states apart without looking. The logic without a browser is in
-// metalearn-client (voice.ts, voice-call.ts, call-cues.ts). At most one call at a time; it ends when the page leaves its
-// chat.
+// shows is read aloud (call-tts.ts), and the chat follows it (call-scroll.ts). Going on talking before the tutor answers
+// takes the sent answer back (callAnswers). Sound cues (call-sounds.ts) tell the call's states apart without looking.
+// The logic without a browser is in metalearn-client (voice.ts, voice-call.ts, call-cues.ts, speech-match.ts). At most
+// one call at a time; it ends when the page leaves its chat.
 
 import { onConnection, onSessionEvent, onSessionSwitch, primaryRole, storageKey } from "@get-ouroboros/ouroboros-client";
 import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
@@ -35,10 +35,12 @@ import { CALL_RENEW_MS, type LearnServerMessage, type VoiceInfo } from "@get-our
 import { keyDialog, type VoiceStatus } from "./call-key.ts";
 import { type Mic, openMic, voiceUnsupported } from "./call-mic.ts";
 import { playCue } from "./call-sounds.ts";
+import { callScroll } from "./call-scroll.ts";
 import { openStt, type Stt } from "./call-stt.ts";
 import { initTranscript, placeTranscript, transcriptCall } from "./call-transcript.ts";
 import { fetchSpeech, playSpeech } from "./call-tts.ts";
 import s from "./call.module.css";
+import { widgetCard } from "./widgets.ts";
 
 /** The call ends when the server can't be reached for this long. */
 const OFFLINE_LIMIT_MS = 30_000;
@@ -68,7 +70,7 @@ interface Call {
 	/** Whether learn.startCall was sent, so the server is told when the call ends. */
 	asked: boolean;
 	/** Set once transcription has been up: the call is on. */
-	on?: { startedAt: number; news: ReturnType<typeof widgetTracker> };
+	on?: { startedAt: number; news: ReturnType<typeof widgetTracker>; scroll: ReturnType<typeof callScroll> };
 	/** When the current transcription session started; undefined while there is none. */
 	liveSince?: number;
 	muted: boolean;
@@ -224,6 +226,8 @@ function hangUp(c: Call, reason?: string) {
 	clearTimeout(c.timers.note);
 	// Before the call is ended: it may still have an answer to send.
 	c.answers.hangUp();
+	// Before the queue stops, which would take the chat to the bottom.
+	c.on?.scroll.dispose();
 	c.queue.stop();
 	c.stt?.close();
 	c.mic?.close();
@@ -297,7 +301,11 @@ function onStt(c: Call, m: SttMessage) {
 
 /** The first transcription session is up: the call is on. */
 function begin(c: Call) {
-	c.on = { startedAt: Date.now(), news: widgetTracker(c.sessionId) };
+	const scroll = callScroll({
+		pane: primaryPane,
+		root: (source) => ("widgetId" in source ? widgetCard(source.widgetId) : primaryPane()?.turns.get(source.turn)?.box),
+	});
+	c.on = { startedAt: Date.now(), news: widgetTracker(c.sessionId), scroll };
 	if (c.unsaved) warn(c, UNSAVED, { notice: true });
 	c.timers.tick = setInterval(render, 1000);
 	c.timers.renew = setInterval(() => void renew(c), CALL_RENEW_MS);
@@ -445,7 +453,11 @@ async function start() {
 		queue: speechQueue<AudioBuffer>({
 			fetch: (text, signal) => fetchSpeech(ctx, { text, ...(c.voiceId && { voiceId: c.voiceId }) }, signal),
 			play: (audio) => playSpeech(ctx, audio),
-			onActive: () => render(),
+			onActive: (active) => {
+				// Not for a call that has ended: the chat stays where it is.
+				if (!active && call === c) c.on?.scroll.idle();
+				render();
+			},
 			onError: (e) => warn(c, `Couldn't speak: ${message(e)}`),
 		}),
 		answers: callAnswers({
@@ -454,7 +466,7 @@ async function start() {
 				const reply = await ask<LearnServerMessage & { type: "learn.resumed" }>({ type: "learn.resumeSay", workspaceId, sessionId }, { timeoutMs: RESUME_TIMEOUT_MS });
 				return reply.stopped;
 			},
-			speak: (text, onStart) => c.queue.say(text, onStart),
+			speak: (text, onStart, source) => c.queue.say(text, onStart, source && c.on?.scroll.reader(source)),
 			isOnline: () => learn.online,
 			onError: (e) => warn(c, `Not sent: ${message(e)}`),
 			onChange: () => render(),
@@ -523,8 +535,10 @@ function hear(e: SessionEvent) {
 	const c = call;
 	if (!c) return;
 	const text = c.chat.event(e, primaryRole());
+	// What the learner sends, said or from the screen.
+	if (e.type === "user" && e.role === primaryRole() && (e.source === "chat" || e.source === "steer" || e.source === "question")) c.on?.scroll.sent();
 	// A turn that ends before the call is on (the key or microphone prompt is open) is not read.
-	if (e.type === "turn-end" && e.role === primaryRole()) c.answers.turnEnded(c.on ? text : undefined, e.stopReason === "cancelled");
+	if (e.type === "turn-end" && e.role === primaryRole()) c.answers.turnEnded(c.on ? text : undefined, e.stopReason === "cancelled", { turn: e.turn });
 	render();
 }
 
