@@ -15,6 +15,7 @@ Open a course's chat and press **Call** next to the message box (it appears once
 - The tutor keeps to one idea at a time, in short sentences, and pauses between the introduction, the question and its choices. Questions still appear as widgets in the chat.
 - Missed something? Ask the tutor to repeat it or to put it more simply.
 - Answer a question aloud or on screen. Code, terminal, exam and matching questions are answered on screen.
+- When you answer aloud, the question's card shows the transcript of what you said, and keeps it once the tutor has marked it.
 - What you say may be transcribed wrongly. The tutor doesn't count spelling against you, and asks when a transcript is unclear.
 - Talk over the tutor, or press **Skip**, to stop it speaking.
 - Headphones help: they keep the tutor's voice out of your microphone.
