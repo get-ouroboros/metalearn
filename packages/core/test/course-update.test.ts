@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TurnResult } from "@get-ouroboros/ouroboros-protocol";
@@ -54,7 +54,7 @@ test("migration: plans of existing courses count as applied", () => {
 	store.close();
 	closers.pop();
 	const raw = new Database(join(home, "metalearn.db"));
-	raw.exec(`ALTER TABLE plans DROP COLUMN applied_revision; ALTER TABLE plans DROP COLUMN base_map_at; DROP TABLE course_changes; DROP TABLE course_changes_seen; PRAGMA user_version = ${v - 1}`);
+	raw.exec(`ALTER TABLE plans DROP COLUMN applied_revision; ALTER TABLE plans DROP COLUMN base_map_at; DROP TABLE course_changes; DROP TABLE course_changes_seen; DROP TABLE chat_files; PRAGMA user_version = ${v - 2}`);
 	raw.close();
 	const next = new LearnStore(home);
 	closers.push(() => next.close());
@@ -270,6 +270,31 @@ test("the planner reads its attached files and its course's references, looked u
 	expect((await run("Grep", { pattern: "x" })).permissionDecision).toBe("deny");
 	const options = tutorOptions({ store, sessionId: "p" }, {}, false);
 	expect((options.settings as { permissions: { allow: string[] } }).permissions.allow).toContain(`Read(/${join(dir, "references")}/**)`);
+});
+
+test("the planner reads the folders of files sent in its chat only, and Update course adds them", async () => {
+	const { home, store, ws } = course();
+	const root = join(home, "workspaces", ".ouroboros", "attachments");
+	const send = (chat: string, id: string) => {
+		const path = join(root, id, `${id}.txt`);
+		mkdirSync(join(root, id), { recursive: true });
+		writeFileSync(path, id);
+		if (chat) store.addChatFile(chat, { name: `${id}.txt`, path });
+		return path;
+	};
+	const setup = tutorSetup({ store, sessionId: "p" }, false);
+	if (setup.kind !== "planner") throw new Error("not the planner");
+	const hook = draftsOnly(setup.drafts, setup.references, setup.sent);
+	const read = async (file_path: string) => ((await hook({ tool_name: "Read", tool_input: { file_path } } as never, undefined, { signal: new AbortController().signal })) as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision;
+	const unsent = send("", "unsent");
+	const other = send("q", "other");
+	// sent after the query was set up
+	const mine = send("p", "mine");
+	expect(await read(mine)).toBe("allow");
+	for (const file of [other, unsent, root, join(root, "mine", "..", "other", "other.txt")]) expect(await read(file)).toBe("deny");
+	store.updateFromPlan("p");
+	expect(store.listReferences(ws.id).map((r) => r.name)).toEqual(["mine.txt"]);
+	expect(await read(mine)).toBe("allow");
 });
 
 // --- sessions ---

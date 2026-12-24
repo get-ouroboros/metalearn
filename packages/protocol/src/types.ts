@@ -604,6 +604,19 @@ export interface DraftFile {
 	addedAt: string;
 }
 
+/** A file sent with a message in a planning chat: kept where the message saved it, and copied into the draft files. */
+export type ChatFile = {
+	/** Absolute path, as the message lists it. */
+	path: string;
+} & (
+	/** `name`: the draft file it became. */
+	| { status: "attached"; name: string }
+	/** That draft file was extracted or moved into the course. */
+	| { status: "consumed" }
+	/** `error`: why it could not be added. */
+	| { status: "failed"; error: string }
+);
+
 /** What the page shows of a lobby chat's planning: the plan (once saved) and the attached files. */
 export type PlanSnapshot = {
 	sessionId: string;
@@ -861,7 +874,12 @@ export interface LearnStoreApi {
 	/** Refused past MAX_REFERENCES files (with the course's references, once it exists), or over MAX_REFERENCE_BYTES. A name already taken
 	 *  gets a numbered one ("notes-2.md"). */
 	addDraftFile(sessionId: string, input: { name: string; data: Uint8Array }, owner?: string): DraftFile;
+	/** Also forgets the sent files that became it (see addChatFile), so sending one again adds it again. */
 	removeDraftFile(sessionId: string, name: string, owner?: string): void;
+	/** Adds a file sent with a chat message (`path`: where the message saved it) to the draft files, once per path. A file
+	 *  that can't be read or is refused is recorded with the reason instead of throwing, and tried again on the next call. */
+	addChatFile(sessionId: string, input: { name: string; path: string }, owner?: string): void;
+	chatFiles(sessionId: string): ChatFile[];
 	/** Replaces an attached .zip with the files in it (folders flattened into the names) and returns them. All or none:
 	 *  refused when the files do not fit the limits, and then the archive stays. */
 	extractDraftArchive(sessionId: string, name: string, owner?: string): Promise<DraftFile[]>;

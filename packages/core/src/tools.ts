@@ -5,11 +5,11 @@
 
 import { createSdkMcpServer, type McpSdkServerConfigWithInstance, type SdkMcpToolDefinition, tool } from "@anthropic-ai/claude-agent-sdk";
 import { toolUseIdOf } from "@get-ouroboros/ouroboros-core";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { answerLines, choiceLetter, decodeParts, partLabel, partQuestion, ANSWER_FORMATS, type Attempt, CHECKS, DONT_KNOW, EXAM_PURPOSES, type ExercisePayload, EXERCISE_FORMATS, isVmExercise, LEVEL_LABELS, MAX_VM_SCRIPT_CHARS, TERMINAL_ENVIRONMENTS, VM_FEATURES, VM_MAX_NODES, VM_MIN_NODES, VM_NODE_NAME, vmNodeAddress, VM_LAB_SUBNET, type VmScriptResult, MAX_PLAN_NOTES_CHARS, planMarker, isClosedBook, openClosedBook, type CoursePlan, type PlanCourse, type DraftFile, type Reference, hasProposal, type PlanSnapshot, type Level, type LearnStoreApi, type QuestionSpec, SCRATCH_DIR, type Subskill, TERMINAL_TIMEOUT_MS, type ValidationErrorLike, VERDICTS, type Widget, widgetMarker, type WidgetPayload } from "@get-ouroboros/metalearn-protocol";
+import { answerLines, choiceLetter, decodeParts, partLabel, partQuestion, ANSWER_FORMATS, type Attempt, CHECKS, DONT_KNOW, EXAM_PURPOSES, type ExercisePayload, EXERCISE_FORMATS, isVmExercise, LEVEL_LABELS, MAX_VM_SCRIPT_CHARS, TERMINAL_ENVIRONMENTS, VM_FEATURES, VM_MAX_NODES, VM_MIN_NODES, VM_NODE_NAME, vmNodeAddress, VM_LAB_SUBNET, type VmScriptResult, MAX_PLAN_NOTES_CHARS, planMarker, isClosedBook, openClosedBook, type CoursePlan, type PlanCourse, type ChatFile, type DraftFile, type Reference, hasProposal, type PlanSnapshot, type Level, type LearnStoreApi, type QuestionSpec, SCRATCH_DIR, type Subskill, TERMINAL_TIMEOUT_MS, type ValidationErrorLike, VERDICTS, type Widget, widgetMarker, type WidgetPayload } from "@get-ouroboros/metalearn-protocol";
 import { PDF_MAX_PAGES, readPdf } from "./pdf.ts";
 import { fenced, terminalLogLines } from "./prompts.ts";
 import { multiQuestionProblem, singleQuestionProblem } from "./question-guard.ts";
@@ -620,14 +620,22 @@ function archiveNote(name: string): string {
 const isPath = (path: string, file: string) => path === file || realPath(path) === file;
 const names = (files: { name: string }[]) => files.map((f) => f.name).join(", ") || "none";
 
-/** An attached file by its name or the path plan_get lists. Only these are opened, never a path as the model gave it. */
-function chatLookup(store: LearnStoreApi, sessionId: string, file: string): { attached: DraftFile[]; draft?: DraftFile } {
+/** What `file` names in the chat: an attached file, by its name or a path plan_get or a message lists, and the file sent
+ *  with a message when it is that one's path. Only these are opened, never a path as the model gave it. */
+function chatLookup(store: LearnStoreApi, sessionId: string, file: string): { attached: DraftFile[]; draft?: DraftFile; sent?: ChatFile } {
 	const attached = store.listDraftFiles(sessionId);
-	return { attached, draft: attached.find((f) => f.name === file || isPath(f.path, file)) };
+	const draft = attached.find((f) => f.name === file || isPath(f.path, file));
+	if (draft) return { attached, draft };
+	const sent = store.chatFiles(sessionId).find((f) => isPath(f.path, file));
+	return { attached, sent, draft: sent?.status === "attached" ? attached.find((f) => f.name === sent.name) : undefined };
 }
 
 /** Why `file` is not among the attached files. */
-const notAttached = (file: string, { attached }: { attached: DraftFile[] }) => new Error(`There is no attached file "${file}". Attached: ${names(attached)}.`);
+function notAttached(file: string, { attached, sent }: { attached: DraftFile[]; sent?: ChatFile }): Error {
+	if (sent?.status === "failed") return new Error(`"${file}" was sent in the chat but could not be attached: ${sent.error}`);
+	if (sent) return new Error(`"${file}" was sent in the chat and is no longer among the attached files: it was extracted or added to the course (see plan_get).`);
+	return new Error(`There is no attached file "${file}". Attached: ${names(attached)}.`);
+}
 
 /** The file references of the chat's course (no notes: a note's title may look like a file's name), and the one `file`
  *  names by name or listed path. */
@@ -643,7 +651,7 @@ function courseReference(store: LearnStoreApi, sessionId: string, file: string):
 /** Extracts the attached .zip `file` names, or else the one among the course's references; returns what to say. */
 async function extractArchive(store: LearnStoreApi, sessionId: string, file: string, owner?: string): Promise<string> {
 	const chat = chatLookup(store, sessionId, file);
-	const reference = chat.draft ? undefined : courseReference(store, sessionId, file)?.found;
+	const reference = chat.draft || chat.sent ? undefined : courseReference(store, sessionId, file)?.found;
 	const zip = chat.draft ?? reference;
 	if (!zip) throw notAttached(file, chat);
 	const files = reference ? await store.extractReferenceArchive(sessionId, reference.id, owner) : await store.extractDraftArchive(sessionId, zip.name, owner);
@@ -653,6 +661,13 @@ async function extractArchive(store: LearnStoreApi, sessionId: string, file: str
 }
 
 const fileLine = (f: DraftFile) => `- ${realPath(f.path)} (${fmtBytes(f.size)})${archiveNote(f.name)}`;
+
+/** The files sent in the chat that are not among the attached ones, with why. */
+function failedLines(store: LearnStoreApi, sessionId: string): string[] {
+	const failed = store.chatFiles(sessionId).filter((f) => f.status === "failed");
+	if (!failed.length) return [];
+	return ["", "Sent in the chat but not attached, so they won't become references (the learner's data):", ...failed.map((f) => `- ${realPath(f.path)}: ${f.error}`)];
+}
 
 /** A plan's content, one line per field. */
 function planLines(p: CoursePlan): string[] {
@@ -688,6 +703,7 @@ function courseText(store: LearnStoreApi, snap: Extract<PlanSnapshot, { course: 
 	lines.push("");
 	if (!snap.files.length) lines.push("Attached files not yet added to the course: none.");
 	else lines.push("Attached files not yet added to the course (the learner's data; they become references when they update the course):", ...snap.files.map(fileLine));
+	lines.push(...failedLines(store, p.sessionId));
 	lines.push("", "To revise the course, save the full plan with plan_save. Keep the ids of the subskills that stay: their levels and history survive, while a dropped or renamed id loses them. Nothing changes until the learner presses **Update course** on the card.");
 	return lines.join("\n");
 }
@@ -706,13 +722,15 @@ export function planText(store: LearnStoreApi, sessionId: string): string {
 		lines.push("Attached files (the learner's data; read PDFs with pdf_read and other files with Read by absolute path; they become the course's references):");
 		lines.push(...snap.files.map(fileLine));
 	}
+	lines.push(...failedLines(store, sessionId));
 	return lines.join("\n");
 }
 
-/** The PDF pdf_read opens: an attached file, or once the course exists one of its references. */
+/** The PDF pdf_read opens: an attached file or one sent in the chat, or once the course exists one of its references. */
 function pdfFile(store: LearnStoreApi, sessionId: string, file: string): string {
 	const chat = chatLookup(store, sessionId, file);
 	if (chat.draft) return chat.draft.path;
+	if (chat.sent && existsSync(chat.sent.path)) return chat.sent.path;
 	const course = courseReference(store, sessionId, file);
 	if (!course) throw notAttached(file, chat);
 	if (!course.found) throw new Error(`There is no attached file or reference "${file}". Attached: ${names(chat.attached)}. References: ${names(course.references)}.`);
@@ -724,7 +742,7 @@ export function planTools(store: LearnStoreApi, sessionId: string, owner?: strin
 	return [
 		tool(
 			"plan_get",
-			"The current course plan of this chat (or that there is none yet) and the files the learner attached, with absolute paths. Once the course exists it shows the course as it is now, its references and any proposed revision. Call it at the start of every turn: the learner may have attached files, or created or changed the course, since.",
+			"The current course plan of this chat (or that there is none yet) and the files the learner attached (in the card or with a message), with absolute paths. Once the course exists it shows the course as it is now, its references and any proposed revision. Call it at the start of every turn: the learner may have attached files, or created or changed the course, since.",
 			{},
 			guarded(() => ok(planText(store, sessionId))),
 			{ annotations: { title: "Get the course plan", ...READ } },
@@ -760,7 +778,7 @@ export function planTools(store: LearnStoreApi, sessionId: string, owner?: strin
 		tool(
 			"archive_extract",
 			"Extract a .zip: an attached one is replaced by the files in it; one among the course's references stays there, and its files are attached. The files become course references when the course is created or updated. Returns their absolute paths.",
-			{ file: z.string().describe("The .zip: its name, or its absolute path as plan_get lists it.") },
+			{ file: z.string().describe("The .zip: its name, or its absolute path as plan_get or the message lists it.") },
 			guarded(async ({ file }) => ok(await extractArchive(store, sessionId, file, owner))),
 			{ annotations: { title: "Extract an attached archive", ...WRITE } },
 		),
@@ -768,7 +786,7 @@ export function planTools(store: LearnStoreApi, sessionId: string, owner?: strin
 			"pdf_read",
 			`Read the text of an attached PDF, or once the course exists of a PDF among its references: its page count, outline and a range of pages (at most ${PDF_MAX_PAGES} per call). Works on PDFs too large for Read. It shows no figures and no text of scanned pages: use Read with \`pages\` for those.`,
 			{
-				file: z.string().describe("The attached or referenced PDF: its name, or its absolute path as plan_get lists it."),
+				file: z.string().describe("The attached or referenced PDF: its name, or its absolute path as plan_get or the message lists it."),
 				pages: z.string().optional().describe('One page ("3") or a range ("1-20"), counting from 1; the first 20 by default.'),
 			},
 			guarded(async ({ file, pages }) => ok(await readPdf(await readFile(pdfFile(store, sessionId, file)), pages))),

@@ -330,6 +330,8 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 	});
 	const savedHistory = () => session.transcript();
 	session.subscribe((e) => {
+		// Files sent in a planner chat join its draft files, before the message's turn starts.
+		if (e.type === "user" && (e.source === "chat" || e.source === "steer") && e.files) addChatFiles(deps, id, cwd, e.files, owner);
 		// A hidden harness message (placement start, a widget submission, a failed VM setup) never titles the session
 		// upstream, so a workspace chat started by one would stay untitled, and its notifications would name no course.
 		// Its title is the workspace's name anyway: set it when the first turn starts, before it can notify.
@@ -351,6 +353,16 @@ export function buildSession(deps: SessionDeps, id: string, peers: () => string 
 	const workspaceId = deps.store.workspaceByDir(cwd)?.id;
 	if (workspaceId && openClosedBook(deps.store.listWidgets(workspaceId, { status: "open" }))) void session.setSideChat(TUTOR, false, SIDE_REFUSED).catch(() => {});
 	return session;
+}
+
+/** Adds a message's files to the draft files of lobby session `id`, for an owner who may author. Never throws. */
+function addChatFiles(deps: SessionDeps, id: string, cwd: string, files: readonly { name: string; path: string }[], owner: string | undefined): void {
+	try {
+		if (deps.store.workspaceByDir(cwd) || !(deps.canAuthor?.(owner) ?? true)) return;
+		for (const { name, path } of files) deps.store.addChatFile(id, { name, path }, owner);
+	} catch (e) {
+		deps.onNotice?.(`The attached files could not be added to the course plan: ${(e as Error).message}`);
+	}
 }
 
 /** The course lobby session `id` is the planner of. A host's session id may be one that no plan can have. */

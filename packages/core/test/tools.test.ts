@@ -738,3 +738,31 @@ test("plan tools: a .zip among the course's references is extracted into the att
 	for (const w of ["stays a reference", "Update course", join(store.draftDir("lobby-1"), "in.md")]) expect(out.text).toContain(w);
 	expect(store.listReferences(ws.id).filter((r) => r.kind === "file").map((r) => r.name)).toContain("more.zip");
 });
+
+test("plan tools: files sent in the chat are listed and opened by their message paths", async () => {
+	const { home, store, call, create } = planSetup();
+	const send = (chat: string, name: string, data: Uint8Array) => {
+		const path = join(mkdtempSync(join(home, "sent-")), name);
+		writeFileSync(path, data);
+		store.addChatFile(chat, { name, path });
+		return path;
+	};
+	const pdf = send("lobby-1", "slides.pdf", makePdf([["Gradient descent"]]));
+	const sentZip = send("lobby-1", "l.zip", makeZip([{ name: "in.md", data: "x" }]));
+	const empty = send("lobby-1", "empty.md", new Uint8Array());
+	const other = send("lobby-2", "other.pdf", makePdf([["secret"]]));
+	const listed = (await call("plan_get")).text;
+	for (const w of [join(store.draftDir("lobby-1"), "slides.pdf"), "not attached", `${empty}: The file is empty`]) expect(listed).toContain(w);
+	expect((await call("pdf_read", { file: pdf })).text).toContain("Gradient descent");
+	const refused = await call("pdf_read", { file: other });
+	expect(refused.isError).toBe(true);
+	expect(refused.text).not.toContain("secret");
+	expect((await call("archive_extract", { file: empty })).text).toContain("could not be attached: The file is empty");
+	expect((await call("archive_extract", { file: sentZip })).text).toContain(join(store.draftDir("lobby-1"), "in.md"));
+	expect((await call("archive_extract", { file: sentZip })).text).toContain("no longer among the attached files");
+
+	create();
+	expect((await call("plan_get")).text).toContain(`${empty}: The file is empty`);
+	// the original of a sent file is still read once its draft became a reference
+	expect((await call("pdf_read", { file: pdf })).text).toContain("Gradient descent");
+});

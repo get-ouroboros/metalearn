@@ -1016,3 +1016,25 @@ test("openStartSessions: each owner gets only their own planner chats", async ()
 	openStartSessions(next.deps, next.sessions, { owner: "bob" });
 	expect(next.sessions.all("bob").map((e) => e.id)).toEqual(["b"]);
 });
+
+test("files sent in a planner chat join its draft files before the turn; not in a workspace's chat or for a non-author", async () => {
+	const { deps, store, sessions, tutors } = setup({ canAuthor: (owner) => owner !== "learner" });
+	const file = [{ name: "notes.txt", data: Buffer.from("x").toString("base64") }];
+	const lobby = sessions.add("lobby", undefined, undefined, undefined, "admin").session;
+	const seen: number[] = [];
+	const send = tutors[0]!.send.bind(tutors[0]!);
+	tutors[0]!.send = (prompt, onEvent) => (seen.push(store.listDraftFiles("lobby").length), send(prompt, onEvent));
+	await lobby.chat(TUTOR, "read this", undefined, undefined, file);
+	expect(seen).toEqual([1]);
+	const [sent] = store.chatFiles("lobby");
+	expect(sent).toMatchObject({ status: "attached", name: "notes.txt" });
+	expect(tutors[0]!.prompts[0]).toContain(sent!.path);
+
+	const learner = buildSession(deps, "learner-chat", () => undefined, undefined, undefined, "learner");
+	closers.push(() => learner.close());
+	await learner.chat(TUTOR, "read this", undefined, undefined, file);
+	const ws = store.createWorkspace({ name: "W", owner: "admin" });
+	const inWorkspace = sessions.add("ws", undefined, store.dirOf(ws.id), undefined, "admin").session;
+	await inWorkspace.chat(TUTOR, "read this", undefined, undefined, file);
+	for (const id of ["learner-chat", "ws"]) expect(store.chatFiles(id)).toEqual([]);
+});

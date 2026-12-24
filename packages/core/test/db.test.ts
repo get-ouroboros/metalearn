@@ -716,7 +716,7 @@ test("a database from before terminal exercises and plans migrates", () => {
 	const id = store.createWorkspace({ name: "Old" }).id;
 	store.close();
 	const raw = new Database(join(home, "metalearn.db"));
-	raw.exec("DROP TABLE course_changes; DROP TABLE course_changes_seen; DROP TABLE lobby_chats; DROP TABLE tutor_prompts; DROP TABLE plans; DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; PRAGMA user_version = 1");
+	raw.exec("DROP TABLE chat_files; DROP TABLE course_changes; DROP TABLE course_changes_seen; DROP TABLE lobby_chats; DROP TABLE tutor_prompts; DROP TABLE plans; DROP TABLE terminal_log; ALTER TABLE workspaces DROP COLUMN technical; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; PRAGMA user_version = 1");
 	raw.close();
 	const again = new LearnStore(home);
 	stores.push(again);
@@ -1109,7 +1109,7 @@ test("migration: a database created before owners gets the owner columns", () =>
 	first.close();
 	const raw = new Database(join(home, "metalearn.db"));
 	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
-	raw.exec(`DROP TABLE course_changes; DROP TABLE course_changes_seen; ALTER TABLE plans DROP COLUMN applied_revision; ALTER TABLE plans DROP COLUMN base_map_at; DROP TABLE lobby_chats; DROP TABLE tutor_prompts; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE plans DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 6}`);
+	raw.exec(`DROP TABLE chat_files; DROP TABLE course_changes; DROP TABLE course_changes_seen; ALTER TABLE plans DROP COLUMN applied_revision; ALTER TABLE plans DROP COLUMN base_map_at; DROP TABLE lobby_chats; DROP TABLE tutor_prompts; ALTER TABLE workspaces DROP COLUMN owner; ALTER TABLE plans DROP COLUMN owner; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 7}`);
 	raw.close();
 	const store = new LearnStore(home);
 	stores.push(store);
@@ -1182,7 +1182,7 @@ test("migration: a database from before vm exercises gets the setup, verify and 
 	first.close();
 	const raw = new Database(join(home, "metalearn.db"));
 	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
-	raw.exec(`DROP TABLE course_changes; DROP TABLE course_changes_seen; ALTER TABLE plans DROP COLUMN applied_revision; ALTER TABLE plans DROP COLUMN base_map_at; DROP TABLE lobby_chats; DROP TABLE tutor_prompts; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 5}`);
+	raw.exec(`DROP TABLE chat_files; DROP TABLE course_changes; DROP TABLE course_changes_seen; ALTER TABLE plans DROP COLUMN applied_revision; ALTER TABLE plans DROP COLUMN base_map_at; DROP TABLE lobby_chats; DROP TABLE tutor_prompts; ALTER TABLE widgets DROP COLUMN setup_result; ALTER TABLE widgets DROP COLUMN verify_result; ALTER TABLE terminal_log DROP COLUMN vm_restarted; ALTER TABLE terminal_log DROP COLUMN node; PRAGMA user_version = ${v - 6}`);
 	raw.close();
 	const store = new LearnStore(home);
 	stores.push(store);
@@ -1224,7 +1224,7 @@ test("promptSettings: round trip, upsert, and a database from before them migrat
 	first.close();
 	const raw = new Database(join(home, "metalearn.db"));
 	const { user_version: v } = raw.query("PRAGMA user_version").get() as { user_version: number };
-	raw.exec(`DROP TABLE course_changes; DROP TABLE course_changes_seen; ALTER TABLE plans DROP COLUMN applied_revision; ALTER TABLE plans DROP COLUMN base_map_at; DROP TABLE lobby_chats; DROP TABLE tutor_prompts; PRAGMA user_version = ${v - 3}`);
+	raw.exec(`DROP TABLE chat_files; DROP TABLE course_changes; DROP TABLE course_changes_seen; ALTER TABLE plans DROP COLUMN applied_revision; ALTER TABLE plans DROP COLUMN base_map_at; DROP TABLE lobby_chats; DROP TABLE tutor_prompts; PRAGMA user_version = ${v - 4}`);
 	raw.close();
 	const store = new LearnStore(home);
 	stores.push(store);
@@ -1374,6 +1374,52 @@ test("draft archives: concurrent calls extract once; a course created meanwhile 
 	expect(store.listReferences(ws.id).map((r) => r.name)).toEqual(["l.zip"]);
 	await expect(store.extractDraftArchive("s2", "l.zip")).rejects.toThrow("no attached file");
 	expect(readdirSync(join(home, "drafts"))).toEqual(["s1"]);
+});
+
+/** A file as a chat message saves it: in a folder of its own. */
+function sentFile(home: string, name: string, data: string | Uint8Array) {
+	const path = join(mkdtempSync(join(home, "sent-")), name);
+	writeFileSync(path, data);
+	return { name, path };
+}
+
+test("chat files: added once per path, again after the draft is removed, never naming a later file", () => {
+	const { home, store } = makeStore();
+	const file = sentFile(home, "a.md", "sent");
+	const seen: [string, string | undefined, number][] = [];
+	store.subscribePlans((id, owner) => seen.push([id, owner, store.chatFiles(id).length]));
+	store.addChatFile("s1", file, "alice");
+	store.addChatFile("s1", file, "alice");
+	expect(store.chatFiles("s1")).toEqual([{ path: file.path, status: "attached", name: "a.md" }]);
+	expect(store.listDraftFiles("s1").map((f) => f.name)).toEqual(["a.md"]);
+	// one broadcast, with the row already there
+	expect(seen).toEqual([["s1", "alice", 1]]);
+	store.removeDraftFile("s1", "a.md");
+	expect(store.chatFiles("s1")).toEqual([]);
+	store.addChatFile("s1", file);
+	expect(store.listDraftFiles("s1").map((f) => f.name)).toEqual(["a.md"]);
+	// moved into a course: still recorded, so a resend adds nothing, and the name is free for another file
+	store.savePlan("s1", plan());
+	store.createFromPlan("s1");
+	store.addChatFile("s1", file);
+	expect(store.listDraftFiles("s1")).toEqual([]);
+	expect(store.chatFiles("s1")).toEqual([{ path: file.path, status: "consumed" }]);
+});
+
+test("chat files: a refusal or an unreadable file is recorded, and tried again", () => {
+	const { home, store } = makeStore();
+	const empty = sentFile(home, "e.md", "");
+	const gone = { name: "g.md", path: join(home, "gone", "g.md") };
+	store.addChatFile("s1", empty);
+	store.addChatFile("s1", gone);
+	expect(store.chatFiles("s1")).toEqual([
+		{ path: empty.path, status: "failed", error: "The file is empty." },
+		{ path: gone.path, status: "failed", error: expect.stringContaining("could not be attached") },
+	]);
+	writeFileSync(empty.path, "now");
+	store.addChatFile("s1", empty);
+	expect(store.chatFiles("s1")).toContainEqual({ path: empty.path, status: "attached", name: "e.md" });
+	expect(() => store.addChatFile("no/such", empty)).toThrow();
 });
 
 test("reference archives: extracted into the drafts, the reference stays, both count toward the limit", async () => {

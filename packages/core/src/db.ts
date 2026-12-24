@@ -7,7 +7,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { isPartsAnswer, ANSWER_FORMATS, CHOICE_FORMATS, type Answers, type Attempt, type CourseChange, type CoursePlan, type DraftFile, MAX_PLAN_NOTES_CHARS, type LinkedCoursePlan, type PlanChanges, type PlanCourse, type PlanSnapshot, hasProposal, planChanges, type PlannedSubskill, CHECKS, type Check, DEFAULT_TARGET, EXAM_PURPOSES, type ExamPayload, type Grade, LEVELS, LEVEL_LABELS, type Level, type TargetLevel, type LearnStoreApi, type ExerciseSettings, isClosedBook, ITEM_FORMATS, MAX_CHOICES, MAX_ITEMS, MAX_NOTE_CHARS, MAX_PARTS, MIN_PARTS, PART_FORMATS, MAX_REFERENCE_BYTES, MAX_REFERENCES, DONT_KNOW, EXERCISE_FORMATS, isTerminalExercise, isVmExercise, MAX_VM_SCRIPT_CHARS, TERMINAL_ENVIRONMENTS, VM_FEATURES, VM_MAX_NODES, VM_MIN_NODES, VM_NODE_NAME, terminalEnvironment, type VmScriptResult, SCRATCH_DIR, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, type TerminalEntry, MAX_SUBSKILLS, MAX_SUGGESTIONS, MIN_SUGGESTIONS, SUGGESTION_FORMATS, MIN_CHOICES, MIN_ITEMS, MIN_SUBSKILLS, type Misconception, type Phase, PHASES, type QuestionSpec, type Reference, type SkillMap, type Subskill, UNPROMPTED_CHECKS, VERDICTS, type Verdict, type Widget, type WidgetPayload, type WidgetStatus, type LevelEvidenceReport, type WorkspaceContent, type WorkspaceContentReference, type WorkspaceSnapshot, type WorkspaceSummary } from "@get-ouroboros/metalearn-protocol";
+import { isPartsAnswer, ANSWER_FORMATS, CHOICE_FORMATS, type Answers, type Attempt, type CourseChange, type CoursePlan, type ChatFile, type DraftFile, MAX_PLAN_NOTES_CHARS, type LinkedCoursePlan, type PlanChanges, type PlanCourse, type PlanSnapshot, hasProposal, planChanges, type PlannedSubskill, CHECKS, type Check, DEFAULT_TARGET, EXAM_PURPOSES, type ExamPayload, type Grade, LEVELS, LEVEL_LABELS, type Level, type TargetLevel, type LearnStoreApi, type ExerciseSettings, isClosedBook, ITEM_FORMATS, MAX_CHOICES, MAX_ITEMS, MAX_NOTE_CHARS, MAX_PARTS, MIN_PARTS, PART_FORMATS, MAX_REFERENCE_BYTES, MAX_REFERENCES, DONT_KNOW, EXERCISE_FORMATS, isTerminalExercise, isVmExercise, MAX_VM_SCRIPT_CHARS, TERMINAL_ENVIRONMENTS, VM_FEATURES, VM_MAX_NODES, VM_MIN_NODES, VM_NODE_NAME, terminalEnvironment, type VmScriptResult, SCRATCH_DIR, MAX_COMMAND_CHARS, MAX_TERMINAL_ENTRIES, MAX_TERMINAL_OUTPUT, type TerminalEntry, MAX_SUBSKILLS, MAX_SUGGESTIONS, MIN_SUGGESTIONS, SUGGESTION_FORMATS, MIN_CHOICES, MIN_ITEMS, MIN_SUBSKILLS, type Misconception, type Phase, PHASES, type QuestionSpec, type Reference, type SkillMap, type Subskill, UNPROMPTED_CHECKS, VERDICTS, type Verdict, type Widget, type WidgetPayload, type WidgetStatus, type LevelEvidenceReport, type WorkspaceContent, type WorkspaceContentReference, type WorkspaceSnapshot, type WorkspaceSummary } from "@get-ouroboros/metalearn-protocol";
 import { sanitizeFileName } from "./file-name.ts";
 import { unzip, UnzipError } from "./unzip.ts";
 
@@ -480,6 +480,17 @@ CREATE INDEX course_changes_by_workspace ON course_changes (workspace_id, id);
 CREATE TABLE course_changes_seen (
 	session_id TEXT PRIMARY KEY,
 	change_id INTEGER NOT NULL
+);
+`,
+	// files sent with a planner chat's messages: the draft file each became, or why it could not be added
+	`
+CREATE TABLE chat_files (
+	session_id TEXT NOT NULL,
+	path TEXT NOT NULL,
+	name TEXT,
+	error TEXT,
+	PRIMARY KEY (session_id, path),
+	CHECK (name IS NULL OR error IS NULL)
 );
 `,
 ];
@@ -1160,7 +1171,42 @@ export class LearnStore implements LearnStoreApi {
 		const dir = this.draftDir(sessionId);
 		if (!name || name !== basename(name) || name === "." || name === ".." || !existsSync(join(dir, name))) refuse(`There is no attached file "${name}"`);
 		rmSync(join(dir, name), { force: true });
+		this.db.query("DELETE FROM chat_files WHERE session_id = ? AND name = ?").run(sessionId, name);
 		this.emitPlan(sessionId, owner);
+	}
+
+	addChatFile(sessionId: string, input: { name: string; path: string }, owner?: string): void {
+		this.sessionId(sessionId);
+		const row = this.db.query("SELECT error FROM chat_files WHERE session_id = ? AND path = ?").get(sessionId, input.path) as { error: string | null } | null;
+		// an edited or resent message lists the same paths, and its draft may have moved on since
+		if (row && row.error === null) return;
+		let name: string | null = null;
+		let error: string | null = null;
+		// subscribers hear of it once the row is there
+		this.quiet++;
+		try {
+			name = this.addDraftFile(sessionId, { name: input.name, data: readFileSync(input.path) }, owner).name;
+		} catch (e) {
+			error = e instanceof ValidationError ? e.message : `The file could not be attached: ${(e as Error).message}`;
+		} finally {
+			this.quiet--;
+		}
+		this.db.query("INSERT OR REPLACE INTO chat_files (session_id, path, name, error) VALUES (?, ?, ?, ?)").run(sessionId, input.path, name, error);
+		this.emitPlan(sessionId, owner);
+	}
+
+	chatFiles(sessionId: string): ChatFile[] {
+		const rows = this.db.query("SELECT path, name, error FROM chat_files WHERE session_id = ? ORDER BY rowid").all(this.sessionId(sessionId)) as { path: string; name: string | null; error: string | null }[];
+		return rows.map(({ path, name, error }) => {
+			if (error !== null) return { path, status: "failed", error };
+			return name !== null ? { path, status: "attached", name } : { path, status: "consumed" };
+		});
+	}
+
+	/** Draft `name` (all of them without one) is used up: its sent files stay recorded, but no longer name it, as a later
+	 *  file may get the same name. */
+	private draftConsumed(sessionId: string, name?: string): void {
+		this.db.query("UPDATE chat_files SET name = NULL WHERE session_id = ?1 AND (?2 IS NULL OR name = ?2)").run(sessionId, name ?? null);
 	}
 
 	/** Replaces an attached .zip with the files in it: all of them, or (on any failure) none, keeping the archive. */
@@ -1224,7 +1270,10 @@ export class LearnStore implements LearnStoreApi {
 				renameSync(staged, join(dir, target));
 				added.push(target);
 			}
-			if (replaced) rmSync(archive);
+			if (replaced) {
+				rmSync(archive);
+				this.draftConsumed(sessionId, name);
+			}
 		} catch (e) {
 			for (const f of added) rmSync(join(dir, f), { force: true });
 			if (e instanceof UnzipError) return refuse(e.message);
@@ -1396,6 +1445,7 @@ export class LearnStore implements LearnStoreApi {
 			this.db.query("UPDATE plans SET workspace_id = ?, applied_revision = revision, base_map_at = NULL WHERE session_id = ?").run(w.id, sessionId);
 		});
 		rmSync(this.draftDir(sessionId), { recursive: true, force: true });
+		this.draftConsumed(sessionId);
 		this.emit(ws.id);
 		this.emitPlan(sessionId);
 		return this.workspace(ws.id) as WorkspaceSummary;
@@ -1450,6 +1500,7 @@ export class LearnStore implements LearnStoreApi {
 			this.quiet--;
 		}
 		rmSync(this.draftDir(sessionId), { recursive: true, force: true });
+		this.draftConsumed(sessionId);
 		this.emit(id);
 		this.emitPlan(sessionId);
 		return this.workspace(id) as WorkspaceSummary;
