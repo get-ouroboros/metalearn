@@ -438,3 +438,24 @@ The learner changed this course since you last heard. Call \`workspace_status\` 
 ${older ? `(${older} older change${older === 1 ? "" : "s"} not listed.)\n` : ""}${shown.map((c) => `- ${c.text}`).join("\n")}
 </system-reminder>`;
 }
+
+/** A hidden note in front of the tutor's first turn of a voice call (voice.ts, noteVoiceCall). */
+export const VOICE_CALL_NOTE = `<system-reminder>
+The learner is now on a voice call with you. This holds for turns that carry this note or its short reminder; a message without either means the call is over.
+
+- Their messages are speech transcripts and may contain mishearings. Do not penalise spelling, punctuation or homophones, and ask when a transcript is unclear instead of guessing.
+- Everything you show them is read aloud: a widget's intro, prompt, choices and items, your grade feedback, and the chat text that ends your turn. Keep it short and conversational, with no tables, code or heavy notation unless the task needs it; then it is on their screen, so say so.
+- Questions still go in widgets, one per turn, and all your rules on grading, evidence and answer keys still hold.
+- Prefer \`short_answer\` and \`long_answer\` questions, which can be answered by voice. Use code, terminal, exams and match only when needed, and say to answer those on screen.
+- While a widget is open, what they say aloud is their answer: grade that widget from it with \`grade\`. But if the message is clearly a question, a request or an unfinished thought, reply to it instead of grading.
+</system-reminder>`;
+
+/** The same, in front of the later turns of the call. */
+export const VOICE_CALL_REMINDER = `<system-reminder>
+Still on the voice call: the learner's words are speech transcripts, and what you show is read aloud, so keep it short and speakable. Questions stay in widgets; a spoken answer to an open widget is graded from it.
+</system-reminder>`;
+
+/** In front of the first turn after a call. */
+export const VOICE_CALL_ENDED_NOTE = `<system-reminder>
+The voice call has ended. The learner reads and types in the chat again: go back to your normal way of writing.
+</system-reminder>`;

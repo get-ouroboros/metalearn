@@ -29,6 +29,7 @@ import { type AgyToolBridge, agyKey } from "./agy-tools.ts";
 import { redactHistory, redacting } from "./redact.ts";
 import { type AgyTutorBackendOptions, type CodeMode, createAgyTutorBackend, createTutorBackend, forcedModelId, isOpenCodeModel, noOpenCode, OPENCODE_REFUSED, scratchDir, type TutorBackendOptions } from "./tutor-backend.ts";
 import { type LearnStoreApi, openClosedBook } from "@get-ouroboros/metalearn-protocol";
+import { type CallRegistry, noteVoiceCall } from "./voice.ts";
 
 /** The title of a session outside any workspace. */
 export const LOBBY_TITLE = "Welcome";
@@ -73,6 +74,8 @@ export interface SessionDeps {
 	code?: CodeMode;
 	/** Whether terminal exercises may run in the learner's browser VM (default false; independent of `code`). */
 	vm?: boolean;
+	/** The chats in a voice call: a workspace tutor is told about its own call (voice.ts, noteVoiceCall). */
+	voiceCalls?: Pick<CallRegistry, "active">;
 	/** Where sessions are saved (<home>/sessions). */
 	sessionsDir: string;
 	/** Every session's saved-session store, filled as sessions are built, so all of them can be flushed on exit. */
@@ -265,6 +268,8 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 		const noter = workspaceId ? noteExerciseSettings({ store: deps.store, workspaceId, code: isAgy ? "off" : deps.code, vm: deps.vm, hostTerminal: isAgy ? () => false : host.hostTerminal }, resumed?.sessionId, deps.onNotice) : undefined;
 		// It is also told of changes made to the course outside its chat.
 		const course = workspaceId ? noteCourseChanges({ store: deps.store, workspaceId }, resumed?.sessionId, deps.onNotice) : undefined;
+		// And that the learner is talking to it, while the chat is in a voice call.
+		const voice = workspaceId && deps.voiceCalls ? noteVoiceCall(deps.voiceCalls, id) : undefined;
 		const tutor = {
 			vm: deps.vm,
 			resumeSessionId: resumed?.sessionId,
@@ -273,6 +278,7 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 			onSessionId: (sid: string | undefined) => {
 				noter?.onSessionId(sid);
 				course?.onSessionId(sid);
+				voice?.onSessionId(sid);
 				save(deps, () => store.setSessionId(TUTOR, sid));
 				// A workspace session that has a conversation is the one to reopen.
 				if (sid) save(deps, () => ((w) => w && deps.store.setLastSession(w.id, id))(deps.store.workspaceByDir(cwd)));
@@ -280,7 +286,8 @@ export function backendFactory(deps: SessionDeps, id: string, cwd: string, store
 		};
 		const backend = isAgy ? noOpenCode(makeAgy({ ...agyCommon(), ...tutor, key: agyKey(id, false) })) : make({ ...common, ...tutor, code: deps.code, ...(plannerWork && { showWork: plannerWork }), ...(onFeedback && { onFeedback }), ...(listFeedback && { listFeedback }) });
 		const noted = noter ? noter.wrap(backend) : backend;
-		return redacting(course ? course.wrap(noted) : noted, { show: plannerWork });
+		const informed = course ? course.wrap(noted) : noted;
+		return redacting(voice ? voice.wrap(informed) : informed, { show: plannerWork });
 	};
 }
 

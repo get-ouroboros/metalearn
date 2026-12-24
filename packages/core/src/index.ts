@@ -13,3 +13,4 @@ export * from "./session.ts";
 export * from "./terminal.ts";
 export * from "./tools.ts";
 export * from "./tutor-backend.ts";
+export * from "./voice.ts";
