@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { MAX_SAY_CHARS } from "@get-ouroboros/metalearn-protocol";
-import { callDuration, callStatus, isMeaningful, isRealSpeech, outbox, parseSttMessage, reconnectDelay, speechQueue, type Timers, UNCOMMITTED_WAIT_MS, UTTERANCE_GRACE_MS, utteranceJoiner } from "../src/voice-call.ts";
+import { BLOCK_PAUSE_MS, callDuration, callStatus, isMeaningful, isRealSpeech, outbox, parseSttMessage, reconnectDelay, speechQueue, type Timers, UNCOMMITTED_WAIT_MS, UTTERANCE_GRACE_MS, utteranceJoiner } from "../src/voice-call.ts";
 
 const msg = (m: object) => parseSttMessage(JSON.stringify(m));
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -33,7 +33,7 @@ function fakeTimers() {
 		now += ms;
 		for (const [k, t] of due) if (t.at <= now && due.delete(k)) t.fn();
 	};
-	return { timers, advance };
+	return { timers, advance, pending: () => due.size };
 }
 
 describe("utteranceJoiner", () => {
@@ -127,6 +127,7 @@ describe("speechQueue", () => {
 		const errors: unknown[] = [];
 		let finish: () => void = () => {};
 		let stopped = 0;
+		const clock = fakeTimers();
 		const queue = speechQueue<string>({
 			fetch: async (t) => {
 				fetched.push(t);
@@ -142,8 +143,12 @@ describe("speechQueue", () => {
 			},
 			onActive: (a) => active.push(a),
 			onError: (e) => errors.push(e),
+			timers: clock.timers,
 		});
-		return { queue, fetched, played, active, errors, finish: async () => (finish(), await tick()), stopped: () => stopped };
+		const advance = async (ms: number) => (clock.advance(ms), await tick());
+		/** Ends the playing chunk, without sitting out a pause after it. */
+		const end = async () => (finish(), await tick());
+		return { queue, fetched, played, active, errors, end, advance, finish: async () => (await end(), await advance(BLOCK_PAUSE_MS)), stopped: () => stopped, timers: clock.pending };
 	};
 	test("plays in order and prefetches the next", async () => {
 		const q = setup();
@@ -167,6 +172,7 @@ describe("speechQueue", () => {
 		await tick();
 		expect(q.errors).toHaveLength(1);
 		expect(q.played).toEqual(["Good."]);
+		expect(q.timers()).toBe(0);
 	});
 	test("stop silences and forgets, and it can speak again", async () => {
 		const q = setup();
@@ -178,6 +184,41 @@ describe("speechQueue", () => {
 		expect(q.queue.active).toBe(false);
 		q.queue.say("New.");
 		await tick();
+		expect(q.played).toEqual(["One.", "New."]);
+		expect(q.queue.active).toBe(true);
+	});
+	test("pauses between blocks, not within one or after the last", async () => {
+		const q = setup();
+		const long = "x".repeat(130);
+		q.queue.say(`${long}\nTwo.`);
+		await tick();
+		await q.end();
+		// The rest of the first block follows at once.
+		expect(q.played).toHaveLength(2);
+		expect(q.timers()).toBe(0);
+		await q.end();
+		expect(q.fetched).toContain("Two.");
+		expect(q.queue.active).toBe(true);
+		await q.advance(BLOCK_PAUSE_MS - 1);
+		expect(q.played).toHaveLength(2);
+		await q.advance(1);
+		expect(q.played.at(-1)).toBe("Two.");
+		await q.end();
+		expect(q.timers()).toBe(0);
+		expect(q.active).toEqual([true, false]);
+	});
+	test("stop during a pause ends it at once", async () => {
+		const q = setup();
+		q.queue.say("One.\nTwo.");
+		await tick();
+		await q.end();
+		expect(q.timers()).toBe(1);
+		q.queue.stop();
+		expect(q.timers()).toBe(0);
+		expect(q.queue.active).toBe(false);
+		q.queue.say("New.");
+		await tick();
+		await q.advance(BLOCK_PAUSE_MS);
 		expect(q.played).toEqual(["One.", "New."]);
 		expect(q.queue.active).toBe(true);
 	});

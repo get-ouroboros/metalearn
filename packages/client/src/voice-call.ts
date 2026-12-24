@@ -3,7 +3,7 @@
 // DOM-free: timers, requests and playback are passed in.
 
 import { MAX_SAY_CHARS } from "@get-ouroboros/metalearn-protocol";
-import { speechChunks } from "./voice.ts";
+import { type SpeechChunk, speechChunks } from "./voice.ts";
 
 export type SttMessage =
 	| { kind: "started" }
@@ -146,9 +146,12 @@ export interface Playback {
 	stop(): void;
 }
 
+/** The silence after a block of speech, so the learner can take it in. */
+export const BLOCK_PAUSE_MS = 450;
+
 /**
- * Speaks texts in order, chunk by chunk, fetching the next chunk while one plays. A chunk that fails is reported and
- * skipped. `stop` silences it and forgets the rest.
+ * Speaks texts in order, chunk by chunk, fetching the next chunk while one plays, with a pause between blocks. A chunk
+ * that fails is reported and skipped. `stop` silences it and forgets the rest.
  */
 export function speechQueue<A>(opts: {
 	fetch: (text: string, signal: AbortSignal) => Promise<A>;
@@ -156,8 +159,11 @@ export function speechQueue<A>(opts: {
 	/** Called when it starts or stops having something to say. */
 	onActive: (active: boolean) => void;
 	onError: (e: unknown) => void;
+	/** Times the pauses. */
+	timers?: Timers;
 }) {
-	type Item = { text: string; audio?: Promise<{ audio: A } | { error: unknown }> };
+	const timers = opts.timers ?? realTimers;
+	type Item = SpeechChunk & { audio?: Promise<{ audio: A } | { error: unknown }> };
 	let items: Item[] = [];
 	let abort = new AbortController();
 	let playback: Playback | undefined;
@@ -172,6 +178,17 @@ export function speechQueue<A>(opts: {
 			(audio) => ({ audio }),
 			(error: unknown) => ({ error }),
 		));
+	/** Resolves after BLOCK_PAUSE_MS, or at once when stopped. */
+	const pause = (signal: AbortSignal) =>
+		new Promise<void>((resolve) => {
+			const end = () => {
+				timers.clear(timer);
+				signal.removeEventListener("abort", end);
+				resolve();
+			};
+			const timer = timers.set(end, BLOCK_PAUSE_MS);
+			signal.addEventListener("abort", end);
+		});
 	async function run(signal: AbortSignal) {
 		while (items.length && !signal.aborted) {
 			const item = items[0]!;
@@ -179,24 +196,31 @@ export function speechQueue<A>(opts: {
 			if (items[1]) load(items[1]);
 			const result = await loading;
 			if (signal.aborted) return;
+			let played = false;
 			try {
 				if ("error" in result) throw result.error;
 				playback = opts.play(result.audio);
 				// A chunk that arrived meanwhile is fetched while this one plays.
 				if (items[1]) load(items[1]);
 				await playback.done;
+				played = true;
 			} catch (e) {
 				if (!signal.aborted) opts.onError(e);
 			}
 			if (signal.aborted) return;
 			playback = undefined;
 			items.shift();
+			if (played && item.pause && items.length) {
+				load(items[0]!);
+				await pause(signal);
+				if (signal.aborted) return;
+			}
 		}
 		setActive(false);
 	}
 	return {
 		say(text: string) {
-			const chunks = speechChunks(text).map((t): Item => ({ text: t }));
+			const chunks: Item[] = speechChunks(text);
 			if (!chunks.length) return;
 			const idle = !items.length;
 			items.push(...chunks);

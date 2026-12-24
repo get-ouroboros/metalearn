@@ -6,13 +6,16 @@ import { chatText, speakMath, speechChunks, speechText, widgetGradedSpeech, widg
 describe("speechText", () => {
 	test("drops markdown marks", () => {
 		expect(speechText("## Title\n\nSome **bold**, *slanted* and __strong__ words\nover two lines.\n\n- one\n- two\n1. three\n> quoted")).toBe(
-			"Title. Some bold, slanted and strong words over two lines. one. two. three. quoted.",
+			"Title.\nSome bold, slanted and strong words over two lines.\none. two. three.\nquoted.",
 		);
 	});
+	test("a line per block, the items of a list together", () => {
+		expect(speechText("Pick one:\n- **a** long\n  item\n- `b_c`\n\n\nThen   go <!-- x -->\n## Next\ndone")).toBe("Pick one:\na long item. b_c.\nThen go.\nNext.\ndone.");
+	});
 	test("code, tables, links and images", () => {
-		expect(speechText("Look:\n\n```py\nprint(1)\n```\n\nThen run `git_log --all`.")).toBe("Look: There is code on the screen. Then run git_log --all.");
+		expect(speechText("Look:\n\n```py\nprint(1)\n```\n\nThen run `git_log --all`.")).toBe("Look:\nThere is code on the screen.\nThen run git_log --all.");
 		expect(speechText("```\nunclosed")).toBe("There is code on the screen.");
-		expect(speechText("| a | b |\n|---|---|\n| 1 | 2 |\n\nDone")).toBe("There is a table on the screen. Done.");
+		expect(speechText("| a | b |\n|---|---|\n| 1 | 2 |\n\nDone")).toBe("There is a table on the screen.\nDone.");
 		expect(speechText("See [the docs](https://example.com/a_(b)) or https://example.com/x. ![a graph](g.png)")).toBe("See the docs or a link. a graph.");
 	});
 	test("keeps identifiers, comparisons and money", () => {
@@ -30,13 +33,24 @@ describe("speechText", () => {
 describe("speechChunks", () => {
 	test("keeps the first chunk short and none over the limit", () => {
 		const text = `Right. ${"This is a fairly ordinary sentence about vectors. ".repeat(20)}${"word ".repeat(200)}`;
-		const chunks = speechChunks(text);
+		const chunks = speechChunks(text).map((c) => c.text);
 		expect(chunks[0]).toBe("Right.");
 		expect(chunks.every((c) => c.length <= 300)).toBe(true);
 		expect(chunks.join(" ").replace(/\s+/g, " ")).toBe(text.trim().replace(/\s+/g, " "));
-		expect(speechChunks("x".repeat(700)).map((c) => c.length)).toEqual([120, 300, 280]);
+		expect(speechChunks("x".repeat(700)).map((c) => c.text.length)).toEqual([120, 300, 280]);
 		expect(speechChunks("  ")).toEqual([]);
-		expect(speechChunks("It is 3.5 metres.")).toEqual(["It is 3.5 metres."]);
+		expect(speechChunks("It is 3.5 metres.")).toEqual([{ text: "It is 3.5 metres.", pause: true }]);
+	});
+	test("never packs across a newline and marks where a block ends", () => {
+		expect(speechChunks("One. Two. Three.\nFour.\n\nFive. Six.", { max: 11 })).toEqual([
+			{ text: "One.", pause: false },
+			{ text: "Two. Three.", pause: true },
+			{ text: "Four.", pause: true },
+			{ text: "Five. Six.", pause: true },
+		]);
+		// Only the very first chunk is held short.
+		const long = "word ".repeat(30).trim();
+		expect(speechChunks(`Hi.\n${long}`).map((c) => c.text)).toEqual(["Hi.", long]);
 	});
 });
 
@@ -52,22 +66,26 @@ const question = (over: Partial<Widget> = {}): Widget => ({
 
 describe("widget speech", () => {
 	test("a question with its choices", () => {
-		expect(widgetShownSpeech(question())).toBe("Recall this. Which one? A: Red. B: Blue.");
+		expect(widgetShownSpeech(question())).toBe("Recall this.\nWhich one?\nA: Red. B: Blue.");
 	});
 	test("parts and items", () => {
 		const parts = widgetShownSpeech({ payload: { kind: "question", check: "probe", question: { id: "q", prompt: "A setup", format: "short_answer", subskillIds: [], parts: ["Compute it", { prompt: "Pick", choices: ["x", "y"], multi: true }] } } });
-		expect(parts).toBe("A setup. Part a: Compute it. Part b: Pick. A: x. B: y. Choose all that apply.");
+		expect(parts).toBe("A setup.\nPart a: Compute it.\nPart b: Pick.\nChoose all that apply. A: x. B: y.");
 		const order = widgetShownSpeech({ payload: { kind: "question", check: "probe", question: { id: "q", prompt: "Sort", format: "order", items: ["last", "first"], subskillIds: [] } } });
-		expect(order).toBe("Sort. Put these in order: 1: last. 2: first.");
+		expect(order).toBe("Sort.\nPut these in order: 1: last. 2: first.");
+		const match = widgetShownSpeech({ payload: { kind: "question", check: "probe", question: { id: "q", prompt: "Match", format: "match", choices: ["Warm\n\ncolours", "Cool"], items: ["red", "blue"], subskillIds: [] } } });
+		expect(match).toBe("Match.\nThe categories: A: Warm. colours. B: Cool.\nThe items to match: red. blue.");
 	});
 	test("an exam is only announced, an exercise to type says so", () => {
 		const questions = [{ id: "a", prompt: "NOT READ", format: "short_answer" as const, subskillIds: [] }];
-		expect(widgetShownSpeech({ payload: { kind: "exam", purpose: "placement", title: "T", instructions: "Take your time", questions } })).toBe("There is an exam of 1 question on the screen. Take your time.");
-		expect(widgetShownSpeech({ payload: { kind: "exercise", check: "probe", title: "T", task: "Write a loop", format: "code", subskillIds: [] } })).toBe("Write a loop. Do this one on the screen.");
+		expect(widgetShownSpeech({ payload: { kind: "exam", purpose: "placement", title: "T", instructions: "Take your time", questions } })).toBe("There is an exam of 1 question on the screen.\nTake your time.");
+		expect(widgetShownSpeech({ payload: { kind: "exercise", check: "probe", title: "T", task: "Write a loop", format: "code", subskillIds: [] } })).toBe("Write a loop.\nDo this one on the screen.");
 	});
 	test("feedback: an exam's summary, not every grade", () => {
 		const grades = [{ questionId: "q1", verdict: "partial" as const, feedback: "Nearly" }];
 		expect(widgetGradedSpeech(question({ grades }))).toBe("That's partly right. Nearly.");
+		const two = [...grades, { questionId: "q2", verdict: "correct" as const, feedback: "Good.\n\nMore" }];
+		expect(widgetGradedSpeech(question({ grades: two }))).toBe("That's partly right. Nearly.\nThat's correct. Good.\nMore.");
 		const payload = { kind: "exam" as const, purpose: "final" as const, title: "T", questions: [] };
 		expect(widgetGradedSpeech({ payload, grades, summary: "Well done" })).toBe("Well done.");
 		expect(widgetGradedSpeech({ payload, grades })).not.toContain("Nearly");

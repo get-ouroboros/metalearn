@@ -93,7 +93,7 @@ function dropTables(text: string): string {
 	return out.join("\n");
 }
 
-/** Markdown (with $math$) as plain text to read aloud. */
+/** Markdown (with $math$) as plain text to read aloud, a line per block: a newline means "pause here". */
 export function speechText(markdown: string): string {
 	let text = dropTables(dropFences(markdown.replace(/\r\n?/g, "\n")));
 	// Inline code and formulas are set aside so the emphasis rules below leave their underscores and stars alone.
@@ -112,11 +112,20 @@ export function speechText(markdown: string): string {
 		.replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
 		.replace(/<?https?:\/\/[^\s<>)]*[^\s<>).,;:!?]>?/g, "a link");
 	const blocks: string[] = [];
+	let block: string[] = [];
 	let paragraph: string[] = [];
-	const flush = () => {
-		if (paragraph.length) blocks.push(sentence(paragraph.join(" ")));
+	const endSentence = () => {
+		if (paragraph.length) block.push(sentence(paragraph.join(" ")));
 		paragraph = [];
 	};
+	const flush = () => {
+		endSentence();
+		if (block.length) blocks.push(block.join(" "));
+		block = [];
+		listed = false;
+	};
+	// The items of a list share a block: a pause after each short one is choppy.
+	let listed = false;
 	let quoted = false;
 	for (let line of text.split("\n")) {
 		line = line.trim();
@@ -130,21 +139,27 @@ export function speechText(markdown: string): string {
 		}
 		const heading = /^#{1,6}\s+(.*?)\s*#*$/.exec(line);
 		const item = /^(?:[-*+]|\d{1,3}[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(line);
-		if (heading || item) {
+		if (heading) {
 			flush();
-			paragraph.push((heading ?? item)![1]!);
-			if (heading) flush();
+			paragraph.push(heading[1]!);
+			flush();
+		} else if (item) {
+			if (listed) endSentence();
+			else flush();
+			listed = true;
+			paragraph.push(item[1]!);
 		} else paragraph.push(line);
 	}
 	flush();
 	return blocks
-		.join(" ")
+		.join("\n")
 		.replace(/(\*\*|__|~~)(?=\S)(.+?)(?<=\S)\1/g, "$2")
 		.replace(/(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])/g, "$1")
 		.replace(/(?<!\w)_(?=[^\s_])(.+?)(?<=[^\s_])_(?!\w)/g, "$1")
 		.replace(/\\([\\`*_{}[\]()#+\-.!|>~$])/g, "$1")
 		.replace(/\uE000(\d+)\uE000/g, (_m, i) => kept[Number(i)] ?? "")
-		.replace(/\s+/g, " ")
+		.replace(/[^\S\n]+/g, " ")
+		.replace(/ ?\n[ \n]*/g, "\n")
 		.trim();
 }
 
@@ -170,45 +185,60 @@ function split(text: string, max: number): string[] {
 	return out;
 }
 
-/** Cuts speakable text at sentence ends into chunks of at most `max` characters, the first one short (`first`) so the
- *  voice starts soon. */
-export function speechChunks(text: string, { first = 120, max = 300 }: { first?: number; max?: number } = {}): string[] {
-	const sentences = text.trim().split(/(?<=[.!?…]["')\]]?)\s+/).filter(Boolean);
-	if (!sentences.length) return [];
-	let head = sentences.shift()!;
-	if (head.length > first) {
-		const at = cutAt(head, first);
-		sentences.unshift(head.slice(at).trim());
-		head = head.slice(0, at).trim();
-	}
-	const chunks = [head];
-	let current = "";
-	for (const part of sentences.flatMap((s) => split(s, max))) {
-		if (current && current.length + 1 + part.length > max) {
-			chunks.push(current);
-			current = part;
-		} else current = current ? `${current} ${part}` : part;
-	}
-	if (current) chunks.push(current);
-	return chunks;
+export interface SpeechChunk {
+	text: string;
+	/** It ends a block: a short silence follows before whatever is said next. */
+	pause: boolean;
+}
+
+/** Cuts speakable text at newlines and sentence ends into chunks of at most `max` characters, none across a newline, the
+ *  first one short (`first`) so the voice starts soon. */
+export function speechChunks(text: string, { first = 120, max = 300 }: { first?: number; max?: number } = {}): SpeechChunk[] {
+	return text.trim().split(/\s*\n\s*/).filter(Boolean).flatMap((block, i) => {
+		const sentences = block.split(/(?<=[.!?…]["')\]]?)\s+/).filter(Boolean);
+		const chunks: string[] = [];
+		if (i === 0) {
+			let head = sentences.shift()!;
+			if (head.length > first) {
+				const at = cutAt(head, first);
+				sentences.unshift(head.slice(at).trim());
+				head = head.slice(0, at).trim();
+			}
+			chunks.push(head);
+		}
+		let current = "";
+		for (const part of sentences.flatMap((s) => split(s, max))) {
+			if (current && current.length + 1 + part.length > max) {
+				chunks.push(current);
+				current = part;
+			} else current = current ? `${current} ${part}` : part;
+		}
+		if (current) chunks.push(current);
+		return chunks.map((c, j) => ({ text: c, pause: j === chunks.length - 1 }));
+	});
 }
 
 const say = (markdown: string | undefined) => (markdown ? sentence(speechText(markdown)) : "");
-const lettered = (choices: readonly string[]) => choices.map((c, i) => sentence(`${choiceLetter(i)}: ${speechText(c)}`));
+/** `markdown` as speakable text on one line, to go inside a block. */
+const inline = (markdown: string) => speechText(markdown).replace(/\n/g, " ");
+const lettered = (choices: readonly string[]) => choices.map((c, i) => sentence(`${choiceLetter(i)}: ${inline(c)}`));
+/** The choices as one block, saying first that several may be picked. */
+const choiceBlock = (choices: readonly string[], multi: boolean) => [...(multi ? ["Choose all that apply."] : []), ...lettered(choices)].join(" ");
 
+/** The blocks of a question: its prompt, then what there is to pick from. */
 function questionSpeech(q: QuestionSpec): string[] {
 	const out = [say(q.prompt)];
 	if (q.parts) {
 		q.parts.forEach((_, i) => {
 			const part = partQuestion(q, i);
-			out.push(sentence(`Part ${partLabel(i).replace(/[()]/g, "")}: ${speechText(part.prompt)}`));
-			if (part.choices) out.push(...lettered(part.choices), ...(part.format === "multi_select" ? ["Choose all that apply."] : []));
+			out.push(sentence(`Part ${partLabel(i).replace(/[()]/g, "")}: ${inline(part.prompt)}`));
+			if (part.choices) out.push(choiceBlock(part.choices, part.format === "multi_select"));
 		});
 		return out;
 	}
-	if (q.format === "match") out.push("The categories:", ...lettered(q.choices ?? []), "The items to match:", ...(q.items ?? []).map(say));
-	else if (q.format === "order") out.push("Put these in order:", ...(q.items ?? []).map((item, i) => sentence(`${i + 1}: ${speechText(item)}`)));
-	else if (q.choices) out.push(...lettered(q.choices), ...(q.format === "multi_select" ? ["Choose all that apply."] : []));
+	if (q.format === "match") out.push(["The categories:", ...lettered(q.choices ?? [])].join(" "), ["The items to match:", ...(q.items ?? []).map((item) => sentence(inline(item)))].join(" "));
+	else if (q.format === "order") out.push(["Put these in order:", ...(q.items ?? []).map((item, i) => sentence(`${i + 1}: ${inline(item)}`))].join(" "));
+	else if (q.choices) out.push(choiceBlock(q.choices, q.format === "multi_select"));
 	return out;
 }
 
@@ -219,7 +249,7 @@ export function widgetShownSpeech(w: Pick<Widget, "payload">): string {
 	if (p.kind === "exam") out = [`There is an exam of ${p.questions.length} ${p.questions.length === 1 ? "question" : "questions"} on the screen.`, say(p.instructions)];
 	else if (p.kind === "question") out = [say(p.intro), ...questionSpeech(p.question)];
 	else out = [say(p.intro), say(p.task), p.format === "code" || p.format === "terminal" ? "Do this one on the screen." : ""];
-	return out.filter(Boolean).join(" ");
+	return out.filter(Boolean).join("\n");
 }
 
 /** What to say when a widget is graded: the feedback; of an exam only its summary. */
@@ -227,7 +257,7 @@ export function widgetGradedSpeech(w: Pick<Widget, "payload" | "grades" | "summa
 	const grades = w.grades ?? [];
 	if (w.payload.kind === "exam") return say(w.summary) || (grades.length ? sentence(`Your exam is graded. ${scoreLine(grades, widgetQuestions(w).length)}`) : "");
 	const verdict = { correct: "That's correct.", partial: "That's partly right.", incorrect: "That's not right yet." };
-	return grades.flatMap((g) => [verdict[g.verdict], say(g.feedback)]).filter(Boolean).join(" ");
+	return grades.map((g) => [verdict[g.verdict], say(g.feedback)].filter(Boolean).join(" ")).join("\n");
 }
 
 /**
