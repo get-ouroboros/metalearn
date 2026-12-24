@@ -1,6 +1,7 @@
 // The voice call transcript: what the learner said in the shown chat's calls, above the call bar (the composer when there
 // is none). learn.say sends speech as hidden messages, so the chat has no bubbles for it; this lists them (the lines are
-// kept by metalearn-client's state.ts). It stays after a call and returns after a reload.
+// kept by metalearn-client's state.ts). It stays after a call and returns after a reload. During a call it follows the
+// newest line.
 
 import { onSessionSwitch } from "@get-ouroboros/ouroboros-client";
 import { el } from "@get-ouroboros/ouroboros-web/ui";
@@ -18,9 +19,10 @@ let title: HTMLElement;
 let list: HTMLOListElement;
 /** The lines in the list. */
 let shown: SpokenLine[] = [];
-/** Keep the newest line in view: until the learner scrolls up. */
+/** Keep the newest line in view: until the learner scrolls up (in a call, until the next line). */
 let follow = true;
 let scrolled = 0;
+let inCall = false;
 
 function build() {
 	block = el("details", s.transcript);
@@ -69,6 +71,9 @@ export function placeTranscript() {
 	// Lines already listed stay as they are, so a screen reader keeps its place.
 	const kept = shown.every((line, i) => lines[i]?.ts === line.ts && lines[i]?.text === line.text) ? shown.length : 0;
 	const changed = kept !== shown.length || lines.length !== shown.length;
+	// The last line, not a longer list: a replaced answer takes its line's place.
+	const last = lines.at(-1)!;
+	if (inCall && (last.ts !== shown.at(-1)?.ts || last.text !== shown.at(-1)?.text)) follow = true;
 	if (!kept) list.replaceChildren();
 	list.append(...lines.slice(kept).map(row));
 	shown = lines;
@@ -79,7 +84,12 @@ export function placeTranscript() {
 
 /** A call started (the block opens) or ended (it collapses); the learner can toggle it at any time. */
 export function transcriptCall(on: boolean) {
+	inCall = on;
 	block.open = on;
+	if (!on) return;
+	follow = true;
+	// A block that was open already doesn't toggle.
+	keepScroll();
 }
 
 /** `callBar`: the block goes above it while it is above the composer. */

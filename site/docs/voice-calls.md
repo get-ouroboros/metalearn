@@ -56,7 +56,7 @@ Words count for the question you were answering: the last one you had heard when
 
 ## Transcript
 
-What you say doesn't appear as chat messages. It is listed, with the time, in the **Voice call transcript** block above the call bar. The block opens when a call starts and collapses when it ends; you can open or close it at any time. It stays with the chat after the call and after a reload. While a closed-book test is open, it shows only what you said since the test appeared.
+What you say doesn't appear as chat messages. It is listed, with the time, in the **Voice call transcript** block above the call bar. The block opens when a call starts and collapses when it ends; you can open or close it at any time. During a call it moves to each new line, even if you had scrolled up. It stays with the chat after the call and after a reload. While a closed-book test is open, it shows only what you said since the test appeared.
 
 ## Privacy
 
