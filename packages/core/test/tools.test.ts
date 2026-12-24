@@ -175,6 +175,16 @@ test("an intro put inside the question is shown like the tool's own; the two are
 	expect(await shown("n4", undefined, "  ")).toBeUndefined();
 });
 
+test("show_question's schema keeps an intro inside the question and refuses unknown fields there", () => {
+	const { tools } = setup();
+	const question = (tools.find((t) => t.name === "show_question")!.inputSchema as unknown as Record<string, { safeParse(v: unknown): { success: boolean; data?: unknown; error?: { message: string } } }>).question!;
+	const ok = question.safeParse(qa("q", ["eigen"], { intro: "Setup." }));
+	expect(ok.data).toMatchObject({ intro: "Setup." });
+	const bad = question.safeParse(qa("q", ["eigen"], { scenario: "A bank..." }));
+	expect(bad.success).toBe(false);
+	expect(bad.error?.message).toContain("scenario");
+});
+
 test("an intro is stored on question and exercise widgets and shown by widget_get; an empty one is dropped", async () => {
 	const s = setup();
 	await toLearning(s);

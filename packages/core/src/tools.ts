@@ -273,8 +273,9 @@ const suggestionsField = z
 	.array(z.string())
 	.optional()
 	.describe("2 to 5 ready-made answers, for a short_answer or long_answer in a probe question that asks the learner to create something personal with no single right answer (a memory hook, mnemonic, analogy or example of their own). The learner may pick one if they cannot come up with their own, and can edit it. Hidden until the learner asks. Plain text, no markdown; one line each for short_answer. Never for a question that tests knowledge: suggestions would give the answer away. Not for exams, closed-book checks or other check kinds.");
-/** The question of show_question. */
-const singleQuestion = z.object({
+/** The question of show_question. Strict: a field it does not know is an error the tutor sees and corrects, where zod
+ *  would otherwise drop it silently and the learner would miss that text. */
+const singleQuestion = z.strictObject({
 	...questionShape,
 	parts: partsField,
 	suggestions: suggestionsField,
