@@ -15,6 +15,7 @@ import {
 	chatText,
 	currentSessionId,
 	currentSnapshot,
+	isMeaningful,
 	isRealSpeech,
 	learn,
 	outbox,
@@ -87,6 +88,7 @@ let partial: HTMLElement;
 let note: HTMLElement;
 let mute: HTMLButtonElement;
 let skip: HTMLButtonElement;
+let sendHeld: HTMLButtonElement;
 let voices: HTMLSelectElement;
 let changeKey: HTMLButtonElement;
 let end: HTMLButtonElement;
@@ -113,6 +115,8 @@ function buildBar() {
 	mute = control("Mute", toggleMute);
 	skip = control("Skip", () => call?.queue.stop());
 	skip.title = "Stop the tutor speaking";
+	sendHeld = control("Send now", sendNow);
+	sendHeld.title = "Send what you have said without waiting";
 	voices = controls.appendChild(el("select"));
 	voices.setAttribute("aria-label", "Voice");
 	voices.addEventListener("change", () => {
@@ -152,9 +156,11 @@ function render() {
 	statusText.dataset.status = status;
 	setText(statusText, CALL_STATUS_TEXT[status]);
 	setText(time, c.on ? callDuration(Date.now() - c.on.startedAt) : "");
-	if (partial.textContent !== c.partial) {
-		const words = el("bdi", null, c.partial);
-		partial.replaceChildren(...(c.partial ? [words] : []));
+	// Everything not sent yet: what is held for the rest of the answer, then what is being heard.
+	const unsent = [c.joiner.held, c.partial].filter(Boolean).join(" ");
+	if (partial.textContent !== unsent) {
+		const words = el("bdi", null, unsent);
+		partial.replaceChildren(...(unsent ? [words] : []));
 	}
 	mute.hidden = false;
 	mute.disabled = !c.mic;
@@ -163,6 +169,9 @@ function render() {
 	// The button about to go takes the focus along.
 	if (!speaking && document.activeElement === skip) mute.focus();
 	skip.hidden = !speaking;
+	const pending = !!c.joiner.held || isMeaningful(c.partial);
+	if (!pending && document.activeElement === sendHeld) mute.focus();
+	sendHeld.hidden = !pending;
 	voices.hidden = !voices.options.length;
 	changeKey.hidden = c.managed || !c.on;
 }
@@ -205,7 +214,7 @@ function hangUp(c: Call, reason?: string) {
 		note.textContent = reason;
 		time.textContent = "";
 		partial.replaceChildren();
-		for (const control of [mute, skip, voices, changeKey]) control.hidden = true;
+		for (const control of [mute, skip, sendHeld, voices, changeKey]) control.hidden = true;
 		setText(end, "Dismiss");
 	} else closeBar();
 	updateButton();
@@ -217,6 +226,13 @@ function toggleMute() {
 	c.muted = !c.muted;
 	c.mic.mute(c.muted);
 	if (c.muted) c.partial = "";
+	render();
+}
+
+function sendNow() {
+	const c = call;
+	if (!c) return;
+	if (c.joiner.sendNow()) c.stt?.commit();
 	render();
 }
 
@@ -243,7 +259,8 @@ function onStt(c: Call, m: SttMessage) {
 		c.partial = "";
 		c.joiner.committed(m.text);
 	} else if (m.fatal) return hangUp(c, m.message);
-	else if (m.code !== "insufficient_audio_activity" && m.code !== "session_time_limit_exceeded") warn(c, m.message);
+	// commit_throttled: "Send now" asked for a commit too soon; the silence commits it anyway.
+	else if (!["insufficient_audio_activity", "session_time_limit_exceeded", "commit_throttled"].includes(m.code)) warn(c, m.message);
 	render();
 }
 
@@ -372,7 +389,7 @@ async function start() {
 		setText(statusText, "Can't call");
 		note.textContent = unsupported;
 		setText(end, "Dismiss");
-		for (const control of [mute, skip, voices, changeKey]) control.hidden = true;
+		for (const control of [mute, skip, sendHeld, voices, changeKey]) control.hidden = true;
 		document.body.append(bar);
 		return placeBar();
 	}

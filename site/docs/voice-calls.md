@@ -10,7 +10,7 @@ The first time, the page asks for the key. metalearn checks it with ElevenLabs a
 
 ## Make a call
 
-Open a course's chat and press **Call** next to the message box (it appears once the placement quiz has started). Allow the browser to use the microphone, then talk. The bar above the message box shows what is happening and has the voice picker, **Mute** and **End**.
+Open a course's chat and press **Call** next to the message box (it appears once the placement quiz has started). Allow the browser to use the microphone, then talk. The bar above the message box shows what is happening, the words not sent yet, and has the voice picker, **Mute** and **End**.
 
 - The tutor keeps to one idea at a time, in short sentences, and pauses between the introduction, the question and its choices. Questions still appear as widgets in the chat.
 - Missed something? Ask the tutor to repeat it or to put it more simply.
@@ -22,6 +22,10 @@ Open a course's chat and press **Call** next to the message box (it appears once
 The browser only gives a page the microphone on `localhost` or over HTTPS. The URL metalearn prints and the [remote access](./remote-access) URL both qualify.
 
 Calls are on by default; start metalearn with `--no-voice` to turn them off. In an [embedded](./embedding#voice-calls) metalearn they are off unless the host enables them.
+
+## When your words are sent
+
+The call waits for you to finish: it sends what you said after about three and a half seconds of silence, or about five and a half if you seem to have stopped mid-sentence (on a comma, "and", "because", "um" and the like). Start talking again before then and it all goes as one message. To skip the wait, press **Send now**.
 
 ## Privacy
 

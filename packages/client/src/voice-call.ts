@@ -54,18 +54,35 @@ export interface Timers {
 }
 const realTimers: Timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) };
 
-/** Silence after a committed segment before it is sent. */
-export const UTTERANCE_GRACE_MS = 700;
+/** Silence after a committed segment before it is sent, on top of the silence the transcription waits for to commit it
+ *  (call-stt.ts). */
+export const UTTERANCE_GRACE_MS = 2300;
+/** The same when what was said so far looks unfinished: the learner is likely thinking how to go on. */
+export const UNFINISHED_GRACE_MS = 4300;
 /** How long to wait for the commit of speech that started after one, before sending without it. */
 export const UNCOMMITTED_WAIT_MS = 6000;
+/** How long "Send now" waits for the commit of speech under way. */
+export const SEND_NOW_WAIT_MS = 1500;
+
+/** English words a sentence rarely ends with. Not those a short answer often ends with ("in", "on", "not", "one"). */
+const OPEN_WORDS = new Set("and or nor but because so if the a an of to with from for by is are was were that which whose when where while than unless until whether although though plus my your their its our".split(" "));
+/** Whether a transcript reads as cut off mid-sentence: by its punctuation, or by ending in a filler or an open word. */
+export function looksUnfinished(text: string): boolean {
+	const t = text.trim();
+	if (/(?:[,:\-\u2013\u2014\u2026]|\.\.)$/.test(t)) return true;
+	const last = t.toLowerCase().match(/[\p{L}\p{N}'\u2019]+/gu)?.at(-1) ?? "";
+	return FILLERS.has(last) || OPEN_WORDS.has(last);
+}
 
 /**
- * Joins the committed segments of one utterance: it is sent once no new speech follows a segment for a short grace, so a
- * pause mid-thought doesn't split an answer.
+ * Joins the committed segments of one utterance: it is sent once no new speech follows a segment for a grace (longer
+ * when it looks unfinished), so a pause mid-thought doesn't split an answer. `sendNow` sends it without the grace.
  */
 export function utteranceJoiner(send: (text: string) => void, timers: Timers = realTimers) {
 	let parts: string[] = [];
 	let timer: unknown;
+	/** Speech heard that is not committed yet; "committing": "Send now" was pressed during it, so its commit is sent at once. */
+	let speech: "idle" | "uncommitted" | "committing" = "idle";
 	const stop = () => {
 		if (timer !== undefined) timers.clear(timer);
 		timer = undefined;
@@ -80,22 +97,49 @@ export function utteranceJoiner(send: (text: string) => void, timers: Timers = r
 		stop();
 		if (parts.length) timer = timers.set(flush, ms);
 	};
+	/** The speech under way is over (committed or lost): send, or wait for more. */
+	const settled = () => {
+		const asked = speech === "committing";
+		speech = "idle";
+		if (asked) flush();
+		else wait(looksUnfinished(parts.join(" ")) ? UNFINISHED_GRACE_MS : UTTERANCE_GRACE_MS);
+	};
 	return {
 		partial(text: string) {
-			if (isMeaningful(text)) wait(UNCOMMITTED_WAIT_MS);
+			if (!isMeaningful(text) || speech === "committing") return;
+			speech = "uncommitted";
+			// This only sends what is held: the speech under way stays uncommitted until it settles.
+			wait(UNCOMMITTED_WAIT_MS);
 		},
 		committed(text: string) {
 			const clean = cleanTranscript(text);
 			if (isMeaningful(clean)) parts.push(clean);
-			wait(UTTERANCE_GRACE_MS);
+			settled();
 		},
 		/** The transcription socket dropped: speech it had not committed is lost, so wait no longer for it. */
-		interrupted() {
-			wait(UTTERANCE_GRACE_MS);
+		interrupted: settled,
+		/**
+		 * Sends what is held at once; with speech under way, as soon as it is committed, or what is held after
+		 * SEND_NOW_WAIT_MS (the rest then follows when it is committed). True when the caller should ask for that commit.
+		 */
+		sendNow(): boolean {
+			if (speech === "committing") return false;
+			if (speech === "idle") {
+				flush();
+				return false;
+			}
+			speech = "committing";
+			wait(SEND_NOW_WAIT_MS);
+			return true;
 		},
 		cancel() {
 			stop();
 			parts = [];
+			speech = "idle";
+		},
+		/** What is committed and not sent yet. */
+		get held() {
+			return parts.join(" ");
 		},
 	};
 }
