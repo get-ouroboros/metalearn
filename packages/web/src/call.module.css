@@ -1,0 +1,35 @@
+/* The voice call bar, above the composer, and the API key dialog. Colours are upstream's tokens (global.css). */
+.bar {
+	flex: none; align-self: center; box-sizing: border-box; width: calc(100% - 40px); max-width: 44rem; margin: 0 20px 8px;
+	padding: 8px 10px 8px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow);
+}
+/* Without a composer to sit above (the settings page covers the panes): over the bottom of the page. */
+.floating { position: fixed; z-index: 4; left: 0; right: 0; bottom: var(--keyboard-inset, 0); margin: 0 auto 12px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.status { font-weight: 500; }
+.status::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--muted); }
+.status[data-status="listening"]::before { background: var(--ok); }
+.status[data-status="speaking"]::before, .status[data-status="thinking"]::before { background: var(--clay); }
+.status[data-status="ended"]::before { background: var(--danger); }
+.time { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
+.controls button[aria-pressed="true"] { background: var(--sunken); border-color: var(--line-strong); }
+.controls select { max-width: 11em; }
+.end { color: var(--danger); }
+/* The last words heard: one line that keeps its end in view. */
+.partial { margin: 4px 0 0; overflow: hidden; white-space: nowrap; direction: rtl; text-align: left; color: var(--text-soft); font-size: 13px; }
+.partial bdi { direction: ltr; }
+.partial:empty, .note:empty { display: none; }
+.note { margin: 4px 0 0; color: var(--danger); font-size: 12.5px; }
+.dialog label { display: block; font-size: 12.5px; }
+.input { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: transparent; font-size: 16px; }
+.hint { margin: 0 0 8px; color: var(--muted); font-size: 12.5px; }
+.hint a { color: var(--clay); }
+.error { margin: 6px 0; color: var(--danger); font-size: 12.5px; }
+.error:empty { display: none; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+@media (max-width: 640px) {
+	.bar { width: calc(100% - 24px); margin-inline: 12px; }
+	.floating { width: calc(100% - 24px); }
+	.controls button { padding-inline: 10px; }
+}

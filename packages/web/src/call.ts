@@ -1,0 +1,526 @@
+// The voice call with the tutor: the composer's "Call" button and the call bar above the composer. The learner's speech
+// is transcribed by ElevenLabs (call-mic.ts, call-stt.ts) and sent to the tutor as their chat message (learn.say); what
+// the tutor writes and shows is read aloud (call-tts.ts). The logic without a browser is in metalearn-client (voice.ts,
+// voice-call.ts). At most one call at a time; it ends when the page leaves its chat.
+
+import { onConnection, onSessionSwitch, primaryRole, storageKey } from "@get-ouroboros/ouroboros-client";
+import { eventNotification, type SessionEvent } from "@get-ouroboros/ouroboros-protocol";
+import { el, ui } from "@get-ouroboros/ouroboros-web/ui";
+import { type ActionButton, addComposerButton, primaryPane, setNotificationText } from "@get-ouroboros/ouroboros-web/extend";
+import {
+	ask,
+	CALL_STATUS_TEXT,
+	callDuration,
+	callStatus,
+	chatText,
+	currentSessionId,
+	currentSnapshot,
+	isRealSpeech,
+	learn,
+	outbox,
+	reconnectDelay,
+	speechQueue,
+	subscribe,
+	type SttMessage,
+	utteranceJoiner,
+	viewedSessionBusy,
+	widgetTracker,
+} from "@get-ouroboros/metalearn-client";
+import { CALL_RENEW_MS, type LearnServerMessage, type VoiceInfo } from "@get-ouroboros/metalearn-protocol";
+import { keyDialog, type VoiceStatus } from "./call-key.ts";
+import { type Mic, openMic, voiceUnsupported } from "./call-mic.ts";
+import { openStt, type Stt } from "./call-stt.ts";
+import { fetchSpeech, playSpeech } from "./call-tts.ts";
+import s from "./call.module.css";
+
+/** The call ends when the server can't be reached for this long. */
+const OFFLINE_LIMIT_MS = 30_000;
+/** A transcription socket that lasted this long makes the next drop a fresh series of attempts. */
+const STABLE_MS = 30_000;
+/** Chunks (of 100 ms) kept while the transcription socket reconnects. */
+const BACKLOG_CHUNKS = 50;
+const NOTE_MS = 8000;
+const UNSAVED = "This computer has no secure storage: the key is kept only until metalearn stops.";
+const VOICE_KEY = "learn.voice";
+/** A phone handset on the icons' 16x16 grid. */
+const PHONE_ICON = { d: "M3.5 2.5h2.3l1.2 3-1.5 1.1a8 8 0 0 0 3.9 3.9L10.500 9l3 1.2v2.3a1 1 0 0 1-1 1C7 13.500 2.500 9 2.500 3.500a1 1 0 0 1 1-1z" };
+
+interface Call {
+	workspaceId: string;
+	sessionId: string;
+	ctx: AudioContext;
+	/** Aborted when the call ends. */
+	abort: AbortController;
+	managed: boolean;
+	/** The saved key won't outlive the server: said once the call is connected. */
+	unsaved: boolean;
+	mic?: Mic;
+	stt?: Stt;
+	/** Whether learn.startCall was sent, so the server is told when the call ends. */
+	asked: boolean;
+	/** Set once transcription has been up: the call is on. */
+	on?: { startedAt: number; news: ReturnType<typeof widgetTracker> };
+	/** When the current transcription session started; undefined while there is none. */
+	liveSince?: number;
+	muted: boolean;
+	partial: string;
+	attempts: number;
+	/** Reconnect transcription once the server is back. */
+	waiting: boolean;
+	backlog: ArrayBuffer[];
+	timers: { retry?: ReturnType<typeof setTimeout>; renew?: ReturnType<typeof setInterval>; tick?: ReturnType<typeof setInterval>; offline?: ReturnType<typeof setTimeout>; note?: ReturnType<typeof setTimeout> };
+	sending: number;
+	voiceId?: string;
+	queue: ReturnType<typeof speechQueue<AudioBuffer>>;
+	joiner: ReturnType<typeof utteranceJoiner>;
+	outbox: ReturnType<typeof outbox>;
+	chat: ReturnType<typeof chatText>;
+}
+
+let call: Call | undefined;
+let button: ActionButton | undefined;
+
+let bar: HTMLElement;
+let statusText: HTMLElement;
+let time: HTMLElement;
+let partial: HTMLElement;
+let note: HTMLElement;
+let mute: HTMLButtonElement;
+let skip: HTMLButtonElement;
+let voices: HTMLSelectElement;
+let changeKey: HTMLButtonElement;
+let end: HTMLButtonElement;
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+// --- the bar ---
+
+function buildBar() {
+	bar = el("div", s.bar);
+	bar.setAttribute("role", "region");
+	bar.setAttribute("aria-label", "Voice call");
+	const row = bar.appendChild(el("div", s.row));
+	statusText = row.appendChild(el("span", s.status));
+	statusText.setAttribute("role", "status");
+	time = row.appendChild(el("span", s.time));
+	const controls = row.appendChild(el("div", s.controls));
+	const control = (label: string, onClick: () => void, cls = ui.ghost) => {
+		const b = controls.appendChild(el("button", cls, label));
+		b.type = "button";
+		b.addEventListener("click", onClick);
+		return b;
+	};
+	mute = control("Mute", toggleMute);
+	skip = control("Skip", () => call?.queue.stop());
+	skip.title = "Stop the tutor speaking";
+	voices = controls.appendChild(el("select"));
+	voices.setAttribute("aria-label", "Voice");
+	voices.addEventListener("change", () => {
+		localStorage.setItem(storageKey(VOICE_KEY), voices.value);
+		if (call) call.voiceId = voices.value;
+	});
+	changeKey = control("Change key", () => void replaceKey());
+	end = control("End", () => (call ? hangUp(call) : closeBar()), `${ui.ghost} ${s.end}`);
+	partial = bar.appendChild(el("p", s.partial));
+	note = bar.appendChild(el("p", s.note));
+	note.setAttribute("role", "alert");
+}
+
+/** Keeps the bar right above the composer; over the page's bottom while the settings page covers the chat. */
+function placeBar() {
+	if (!bar.isConnected && !call) return;
+	const form = document.body.dataset.view === "settings" ? undefined : primaryPane()?.send.closest("form");
+	bar.classList.toggle(s.floating!, !form);
+	if (form) {
+		if (bar.nextElementSibling !== form) form.before(bar);
+	} else if (bar.parentElement !== document.body) document.body.append(bar);
+}
+
+const closeBar = () => bar.remove();
+
+function setText(node: HTMLElement, text: string) {
+	// Unchanged text is left alone, so a screen reader doesn't hear it again.
+	if (node.textContent !== text) node.textContent = text;
+}
+
+function render() {
+	const c = call;
+	if (!c) return;
+	const speaking = c.queue.active;
+	const connection = !c.on ? "connecting" : c.liveSince === undefined ? "reconnecting" : "live";
+	const status = callStatus({ connection, speaking, thinking: c.sending > 0 || viewedSessionBusy(), muted: c.muted });
+	statusText.dataset.status = status;
+	setText(statusText, CALL_STATUS_TEXT[status]);
+	setText(time, c.on ? callDuration(Date.now() - c.on.startedAt) : "");
+	if (partial.textContent !== c.partial) {
+		const words = el("bdi", null, c.partial);
+		partial.replaceChildren(...(c.partial ? [words] : []));
+	}
+	mute.hidden = false;
+	mute.disabled = !c.mic;
+	setText(mute, c.muted ? "Unmute" : "Mute");
+	mute.setAttribute("aria-pressed", String(c.muted));
+	// The button about to go takes the focus along.
+	if (!speaking && document.activeElement === skip) mute.focus();
+	skip.hidden = !speaking;
+	voices.hidden = !voices.options.length;
+	changeKey.hidden = c.managed || !c.on;
+}
+
+/** Shows a problem the call goes on despite. */
+function warn(c: Call, text: string) {
+	// A request of an ended call can still fail: the bar is no longer its own.
+	if (call !== c) return;
+	note.textContent = text;
+	clearTimeout(c.timers.note);
+	c.timers.note = setTimeout(() => (note.textContent = ""), NOTE_MS);
+}
+
+// --- the call ---
+
+const endCallMessage = (c: Call) => ask({ type: "learn.endCall", workspaceId: c.workspaceId, sessionId: c.sessionId }).catch(() => {
+	// Not renewed, the server drops the call by itself.
+});
+
+/** Ends the call and releases everything; with a `reason`, the bar stays to say it. */
+function hangUp(c: Call, reason?: string) {
+	if (call !== c) return;
+	call = undefined;
+	c.abort.abort();
+	clearTimeout(c.timers.retry);
+	clearInterval(c.timers.renew);
+	clearInterval(c.timers.tick);
+	clearTimeout(c.timers.offline);
+	clearTimeout(c.timers.note);
+	c.joiner.cancel();
+	c.outbox.clear();
+	c.queue.stop();
+	c.stt?.close();
+	c.mic?.close();
+	void c.ctx.close();
+	if (c.asked) void endCallMessage(c);
+	if (reason) {
+		statusText.dataset.status = "ended";
+		setText(statusText, "Call ended");
+		note.textContent = reason;
+		time.textContent = "";
+		partial.replaceChildren();
+		for (const control of [mute, skip, voices, changeKey]) control.hidden = true;
+		setText(end, "Dismiss");
+	} else closeBar();
+	updateButton();
+}
+
+function toggleMute() {
+	const c = call;
+	if (!c?.mic) return;
+	c.muted = !c.muted;
+	c.mic.mute(c.muted);
+	if (c.muted) c.partial = "";
+	render();
+}
+
+function onChunk(c: Call, pcm: ArrayBuffer) {
+	if (call !== c || c.stt?.send(pcm)) return;
+	c.backlog.push(pcm);
+	if (c.backlog.length > BACKLOG_CHUNKS) c.backlog.shift();
+}
+
+function onStt(c: Call, m: SttMessage) {
+	if (call !== c) return;
+	if (m.kind === "started") {
+		c.liveSince = Date.now();
+		for (const pcm of c.backlog.splice(0)) c.stt?.send(pcm);
+		note.textContent = "";
+		if (!c.on) begin(c);
+	} else if (m.kind === "partial") {
+		if (c.muted) return;
+		c.partial = m.text;
+		c.joiner.partial(m.text);
+		// Barge-in: the learner talking over the tutor silences it.
+		if (c.queue.active && isRealSpeech(m.text)) c.queue.stop();
+	} else if (m.kind === "committed") {
+		c.partial = "";
+		c.joiner.committed(m.text);
+	} else if (m.fatal) return hangUp(c, m.message);
+	else if (m.code !== "insufficient_audio_activity" && m.code !== "session_time_limit_exceeded") warn(c, m.message);
+	render();
+}
+
+/** The first transcription session is up: the call is on. */
+function begin(c: Call) {
+	c.on = { startedAt: Date.now(), news: widgetTracker(c.sessionId) };
+	if (c.unsaved) warn(c, UNSAVED);
+	c.timers.tick = setInterval(render, 1000);
+	c.timers.renew = setInterval(() => void renew(c), CALL_RENEW_MS);
+	readWidgets(c);
+	void loadVoices(c);
+}
+
+function readWidgets(c: Call) {
+	const snapshot = learn.snapshots.get(c.workspaceId);
+	if (snapshot && c.on) for (const text of c.on.news(snapshot)) c.queue.say(text);
+}
+
+/** Gets a token and opens the transcription socket. */
+async function transcribe(c: Call) {
+	c.asked = true;
+	const { token } = await ask<LearnServerMessage & { type: "learn.call" }>({ type: "learn.startCall", workspaceId: c.workspaceId, sessionId: c.sessionId });
+	if (call !== c) {
+		// Ended meanwhile: the server may have registered the call after it was told of the end.
+		if (call?.sessionId !== c.sessionId) void endCallMessage(c);
+		return;
+	}
+	c.stt = openStt(
+		token,
+		(m) => onStt(c, m),
+		() => dropped(c),
+	);
+}
+
+function dropped(c: Call) {
+	if (call !== c) return;
+	if (c.liveSince !== undefined && Date.now() - c.liveSince > STABLE_MS) c.attempts = 0;
+	c.liveSince = undefined;
+	c.stt = undefined;
+	c.partial = "";
+	c.joiner.interrupted();
+	retry(c);
+	render();
+}
+
+function retry(c: Call, cause?: unknown) {
+	// A new token needs the server: wait for it (the offline limit ends a call that waits too long).
+	if (!learn.online) {
+		c.waiting = true;
+		return;
+	}
+	const delay = reconnectDelay(c.attempts++);
+	if (delay === undefined) return hangUp(c, `Transcription could not be reconnected${cause ? `: ${message(cause)}` : "."}`);
+	clearTimeout(c.timers.retry);
+	c.timers.retry = setTimeout(() => void transcribe(c).catch((e) => call === c && retry(c, e)), delay);
+}
+
+async function renew(c: Call) {
+	if (!learn.online) return;
+	const ids = { workspaceId: c.workspaceId, sessionId: c.sessionId };
+	try {
+		await ask({ type: "learn.renewCall", ...ids });
+	} catch {
+		// A restarted server has forgotten the call: start it again (the token is not needed, transcription goes on).
+		if (call === c && learn.online) await ask({ type: "learn.startCall", ...ids }).catch((e) => call === c && warn(c, message(e)));
+	}
+}
+
+async function loadVoices(c: Call) {
+	try {
+		const r = await ask<LearnServerMessage & { type: "learn.voices" }>({ type: "learn.listVoices" });
+		if (call !== c) return;
+		showVoices(c, r.voices, r.defaultVoiceId);
+	} catch {
+		if (call !== c) return;
+		// Without the list the server's default voice speaks: after a change of key, the old account's may not exist.
+		voices.replaceChildren();
+		c.voiceId = undefined;
+	}
+	render();
+}
+
+function showVoices(c: Call, list: VoiceInfo[], fallback: string) {
+	// The default voice speaks until another is chosen, even when the account doesn't list it.
+	const options = list.some((v) => v.id === fallback) ? list : [{ id: fallback, name: "Default voice" }, ...list];
+	voices.replaceChildren(
+		...options.map((v) => {
+			const option = el("option", null, v.name);
+			option.value = v.id;
+			return option;
+		}),
+	);
+	const stored = localStorage.getItem(storageKey(VOICE_KEY));
+	const chosen = list.some((v) => v.id === stored) ? stored! : undefined;
+	c.voiceId = chosen;
+	voices.value = chosen ?? fallback;
+}
+
+async function replaceKey() {
+	const c = call;
+	if (!c) return;
+	const status = await keyDialog({ saved: true, signal: c.abort.signal });
+	if (!status || call !== c) return;
+	if (!status.configured) return hangUp(c, "The API key was removed.");
+	if (status.persisted === false) warn(c, UNSAVED);
+	void loadVoices(c);
+}
+
+/** Whether a call can be started from what the page shows. */
+function callable(): boolean {
+	const snapshot = currentSnapshot();
+	return learn.voice && !!snapshot && snapshot.workspace.id === learn.currentId && snapshot.workspace.phase !== "setup";
+}
+
+async function start() {
+	const workspaceId = learn.currentId;
+	const sessionId = currentSessionId();
+	if (call || !workspaceId || !sessionId || !callable()) return;
+	note.textContent = "";
+	setText(end, "End");
+	voices.replaceChildren();
+	partial.replaceChildren();
+	const unsupported = voiceUnsupported();
+	if (unsupported) {
+		statusText.dataset.status = "ended";
+		setText(statusText, "Can't call");
+		note.textContent = unsupported;
+		setText(end, "Dismiss");
+		for (const control of [mute, skip, voices, changeKey]) control.hidden = true;
+		document.body.append(bar);
+		return placeBar();
+	}
+	// Made and resumed in the click, or the browser keeps it silent.
+	const ctx = new AudioContext();
+	void ctx.resume();
+	const abort = new AbortController();
+	const c: Call = {
+		workspaceId,
+		sessionId,
+		ctx,
+		abort,
+		managed: false,
+		unsaved: false,
+		asked: false,
+		muted: false,
+		partial: "",
+		attempts: 0,
+		waiting: false,
+		backlog: [],
+		timers: {},
+		sending: 0,
+		queue: speechQueue<AudioBuffer>({
+			fetch: (text, signal) => fetchSpeech(ctx, { text, ...(c.voiceId && { voiceId: c.voiceId }) }, signal),
+			play: (audio) => playSpeech(ctx, audio),
+			onActive: () => render(),
+			onError: (e) => warn(c, `Couldn't speak: ${message(e)}`),
+		}),
+		joiner: utteranceJoiner((text) => {
+			c.sending++;
+			render();
+			void c.outbox.add(text).finally(() => {
+				c.sending--;
+				render();
+			});
+		}),
+		outbox: outbox(
+			(text) => ask({ type: "learn.say", workspaceId, sessionId, text }),
+			() => learn.online,
+			(e) => warn(c, `Not sent: ${message(e)}`),
+		),
+		chat: chatText(),
+	};
+	call = c;
+	document.body.append(bar);
+	placeBar();
+	updateButton();
+	render();
+	try {
+		let status: VoiceStatus = await ask<VoiceStatus>({ type: "learn.voiceStatus" });
+		if (call !== c) return;
+		if (!status.configured) {
+			if (status.managed) return hangUp(c, "Voice calls have no ElevenLabs API key on this server.");
+			const saved = await keyDialog({ saved: false, signal: abort.signal });
+			if (!saved?.configured) return hangUp(c);
+			status = saved;
+			c.unsaved = status.persisted === false;
+		}
+		c.managed = !!status.managed;
+		const mic = await openMic(
+			ctx,
+			(pcm) => onChunk(c, pcm),
+			() => hangUp(c, "The microphone stopped."),
+		);
+		if (call !== c) return mic.close();
+		c.mic = mic;
+		render();
+		await transcribe(c);
+	} catch (e) {
+		hangUp(c, message(e));
+	}
+}
+
+// --- what happens around the call ---
+
+function updateButton() {
+	if (callable() && !button) {
+		button = addComposerButton({ id: "voice-call", label: "Call", title: "Talk with your tutor", icon: PHONE_ICON, onClick: () => void start() });
+	} else if (!callable() && button) {
+		button.remove();
+		button = undefined;
+	}
+	if (button) button.button.disabled = !!call || !learn.online;
+}
+
+function changed() {
+	updateButton();
+	const c = call;
+	if (!c) {
+		if (bar.isConnected) placeBar();
+		return;
+	}
+	if (!learn.voice || learn.currentId !== c.workspaceId || currentSessionId() !== c.sessionId) return hangUp(c);
+	readWidgets(c);
+	placeBar();
+	render();
+}
+
+/** A live event of the shown session: the tutor's chat text is read when its turn ends. */
+function hear(e: SessionEvent) {
+	const c = call;
+	if (!c) return;
+	const text = c.chat.event(e, primaryRole());
+	// A turn that ends before the call is on (the key or microphone prompt is open) is not read.
+	if (text && c.on) c.queue.say(text);
+	render();
+}
+
+export function initCall(): void {
+	buildBar();
+	subscribe(changed);
+	// Upstream has no observer of session events (an onServerMessage handler for "agent" would take them from the
+	// transcript). The notification wording hook is given every live event of the shown session and none of a replayed
+	// history; the notification itself stays upstream's. An embedder calling setNotificationText later would silence
+	// the tutor's chat text in calls.
+	setNotificationText((e, inLoop) => {
+		try {
+			hear(e);
+		} catch (err) {
+			console.error(err);
+		}
+		return eventNotification(e, inLoop);
+	});
+	onSessionSwitch((id) => {
+		if (call && id !== call.sessionId) hangUp(call);
+		else if (!call) closeBar();
+	});
+	onConnection((online) => {
+		const c = call;
+		if (!c) return updateButton();
+		if (!online) {
+			c.chat.reset();
+			// Each failed reconnection reports the drop again: the limit counts from the first.
+			c.timers.offline ??= setTimeout(() => hangUp(c, "Lost the connection to metalearn."), OFFLINE_LIMIT_MS);
+			return;
+		}
+		clearTimeout(c.timers.offline);
+		c.timers.offline = undefined;
+		// The call first: a restarted server refuses what is said before it knows of the call again.
+		void (c.on ? renew(c) : Promise.resolve()).then(() => {
+			if (call === c) void c.outbox.flush();
+		});
+		if (c.waiting) {
+			c.waiting = false;
+			retry(c);
+		}
+	});
+	// The settings page takes the chat's place.
+	new MutationObserver(() => bar.isConnected && placeBar()).observe(document.body, { attributes: true, attributeFilter: ["data-view"] });
+	window.addEventListener("pagehide", () => call && hangUp(call));
+}

@@ -6,6 +6,7 @@
 // standalone page, loads it. The widgets' and panels' CSS modules come with their TS imports. The sidebar's group label is page chrome too, set in packages/web/src/main.ts.
 // An embedder wanting the accent imports "@get-ouroboros/metalearn-web/brand.css" after upstream's stylesheet.
 
+import { initCall } from "./call.ts";
 import { initCourseSidebar } from "./courses.ts";
 import { initDemo } from "./demo.ts";
 import { initPlan } from "./plan.ts";
@@ -33,4 +34,6 @@ export function initMetalearn(): void {
 	initPlan();
 	// The composer's /demo command (example VM exercises).
 	initDemo();
+	// Voice calls with the tutor (the composer's Call button and the call bar).
+	initCall();
 }
