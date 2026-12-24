@@ -90,6 +90,29 @@ describe("utteranceJoiner", () => {
 		expect(sent).toEqual([]);
 		expect([FINISHED_GRACE_MS, UTTERANCE_GRACE_MS, UNFINISHED_GRACE_MS]).toEqual([600, 1500, 3300]);
 	});
+	test("waits longer after a sentence that was hesitated over", () => {
+		for (const [text, ms] of [
+			["Uh, I think they're failing, uh, a clause.", UTTERANCE_GRACE_MS],
+			["... because they're failing to act.", UTTERANCE_GRACE_MS],
+			["\u2026 and failing.", UTTERANCE_GRACE_MS],
+			["I think, um, B.", UTTERANCE_GRACE_MS],
+			["It is \u044d-\u044d-\u044d blue.", UTTERANCE_GRACE_MS],
+			["It is \u044d\u043c blue.", UTTERANCE_GRACE_MS],
+			["Uh, clause 10.", FINISHED_GRACE_MS],
+			["\u042d-\u044d-\u044d, B.", FINISHED_GRACE_MS],
+			["A well-known fact.", FINISHED_GRACE_MS],
+			["... because, um", UNFINISHED_GRACE_MS],
+			["It is, uh, blue and", UNFINISHED_GRACE_MS],
+		] as const) {
+			const { sent, advance, join } = setup();
+			join.committed(text);
+			advance(ms - 1);
+			expect([text, sent.length]).toEqual([text, 0]);
+			advance(1);
+			expect([text, sent.length]).toEqual([text, 1]);
+		}
+		expect(isRealSpeech("\u042d-\u044d-\u044d, \u044d\u043c")).toBe(false);
+	});
 	test("held, sends nothing until released; a reopened text goes first", () => {
 		const { sent, advance, join } = setup();
 		join.hold();

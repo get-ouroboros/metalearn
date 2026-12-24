@@ -43,7 +43,7 @@ export function parseSttMessage(data: unknown): SttMessage | undefined {
 export const cleanTranscript = (text: string) => text.replace(/\([^)]*\)|\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
 /** Whether a transcript says anything (not empty, noise or punctuation only). */
 export const isMeaningful = (text: string) => /[\p{L}\p{N}]/u.test(cleanTranscript(text));
-const FILLERS = new Set(["uh", "um", "uhm", "erm", "hm", "hmm", "mm", "mhm", "ah", "eh", "oh"]);
+const FILLERS = new Set(["uh", "um", "uhm", "erm", "hm", "hmm", "mm", "mhm", "ah", "eh", "oh", "\u044d", "\u044d\u043c"]);
 /** Whether a partial transcript is someone really speaking, so the tutor should stop: not a blip or a filler sound. */
 export function isRealSpeech(partial: string): boolean {
 	const words = cleanTranscript(partial).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -59,7 +59,7 @@ export const realTimers: Timers = { set: (fn, ms) => setTimeout(fn, ms), clear: 
 /** Silence after a committed segment before it is sent, on top of the silence the transcription waits for to commit it
  *  (call-stt.ts): when what was said so far ends a sentence. */
 export const FINISHED_GRACE_MS = 600;
-/** The same when it ends no sentence. */
+/** The same when it ends no sentence, or ends one the learner was hesitating over. */
 export const UTTERANCE_GRACE_MS = 1500;
 /** The same when it looks unfinished: the learner is likely thinking how to go on. */
 export const UNFINISHED_GRACE_MS = 3300;
@@ -80,7 +80,13 @@ export function looksUnfinished(text: string): boolean {
 
 /** A sentence's end, then perhaps closing quotes or brackets. */
 const SENTENCE_END = /[.!?\u3002\uff01\uff1f]["'\u201d\u2019\u00bb)\]}\u300d\u300f\uff09\u3011\u300b]*$/;
-const grace = (text: string) => (looksUnfinished(text) ? UNFINISHED_GRACE_MS : SENTENCE_END.test(text.trim()) ? FINISHED_GRACE_MS : UTTERANCE_GRACE_MS);
+/** Whether a transcript shows the learner searching for words: a filler past its very start ("\u044d-\u044d-\u044d" is one), or
+ *  the dots that transcription begins a continuation with. */
+function hesitates(text: string): boolean {
+	const words = text.toLowerCase().match(/[\p{L}\p{N}'\u2019-]+/gu) ?? [];
+	return /^\s*(?:\.\.\.|\u2026)/.test(text) || words.slice(1).some((w) => w.split("-").every((part) => FILLERS.has(part)));
+}
+const grace = (text: string) => (looksUnfinished(text) ? UNFINISHED_GRACE_MS : SENTENCE_END.test(text.trim()) && !hesitates(text) ? FINISHED_GRACE_MS : UTTERANCE_GRACE_MS);
 
 /**
  * Joins the committed segments of one utterance: it is sent once no new speech follows a segment for a grace (the less
