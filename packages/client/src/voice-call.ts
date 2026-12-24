@@ -147,7 +147,7 @@ export interface Playback {
 }
 
 /** The silence after a block of speech, so the learner can take it in. */
-export const BLOCK_PAUSE_MS = 450;
+export const BLOCK_PAUSE_MS = 200;
 
 /**
  * Speaks texts in order, chunk by chunk, fetching the next chunk while one plays, with a pause between blocks. A chunk
