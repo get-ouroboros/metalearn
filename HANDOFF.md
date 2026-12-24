@@ -1,10 +1,14 @@
 # Handoff: what the ouroboros packages still need for clean reuse
 
-metalearn is built on `@get-ouroboros/ouroboros-core`, `@get-ouroboros/ouroboros-server`, `@get-ouroboros/ouroboros-client`, `@get-ouroboros/ouroboros-web` and `@get-ouroboros/ouroboros-terminal` **7.21.0**. This lists only what needs a change in the upstream ouroboros packages.
+metalearn is built on `@get-ouroboros/ouroboros-core`, `@get-ouroboros/ouroboros-server`, `@get-ouroboros/ouroboros-client`, `@get-ouroboros/ouroboros-web` and `@get-ouroboros/ouroboros-terminal` **7.24.0**. This lists only what needs a change in the upstream ouroboros packages.
 
 ## Still open
 
 Nothing.
+
+## Resolved in 7.24.0
+
+- Observing live session events without taking them from the transcript: `onSessionEvent`. In a voice call, `initCall` (`packages/web/src/call.ts`) registers `hear` with it to read the tutor's chat text aloud when a turn ends; a replayed history isn't reported, so it is never read. Before, it wrapped `setNotificationText`, which an embedder setting its own wording would have silently replaced.
 
 ## Resolved in 7.12.1
 

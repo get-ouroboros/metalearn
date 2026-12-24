@@ -3,10 +3,10 @@
 // the tutor writes and shows is read aloud (call-tts.ts). The logic without a browser is in metalearn-client (voice.ts,
 // voice-call.ts). At most one call at a time; it ends when the page leaves its chat.
 
-import { onConnection, onSessionSwitch, primaryRole, storageKey } from "@get-ouroboros/ouroboros-client";
-import { eventNotification, type SessionEvent } from "@get-ouroboros/ouroboros-protocol";
+import { onConnection, onSessionEvent, onSessionSwitch, primaryRole, storageKey } from "@get-ouroboros/ouroboros-client";
+import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
 import { el, ui } from "@get-ouroboros/ouroboros-web/ui";
-import { type ActionButton, addComposerButton, primaryPane, setNotificationText } from "@get-ouroboros/ouroboros-web/extend";
+import { type ActionButton, addComposerButton, primaryPane } from "@get-ouroboros/ouroboros-web/extend";
 import {
 	ask,
 	CALL_STATUS_TEXT,
@@ -484,18 +484,7 @@ function hear(e: SessionEvent) {
 export function initCall(): void {
 	buildBar();
 	subscribe(changed);
-	// Upstream has no observer of session events (an onServerMessage handler for "agent" would take them from the
-	// transcript). The notification wording hook is given every live event of the shown session and none of a replayed
-	// history; the notification itself stays upstream's. An embedder calling setNotificationText later would silence
-	// the tutor's chat text in calls.
-	setNotificationText((e, inLoop) => {
-		try {
-			hear(e);
-		} catch (err) {
-			console.error(err);
-		}
-		return eventNotification(e, inLoop);
-	});
+	onSessionEvent(hear);
 	onSessionSwitch((id) => {
 		if (call && id !== call.sessionId) hangUp(call);
 		else if (!call) closeBar();
