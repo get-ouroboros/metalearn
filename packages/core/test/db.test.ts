@@ -511,6 +511,41 @@ test("gradeWidget records attempts per question per subskill with the right chec
 	expect(store.attempts(id, { subskillId: "svd", limit: 1 })[0]).toMatchObject({ check: "teach_back", questionId: "answer" });
 });
 
+test("revise replaces the last grade and its attempts in place", () => {
+	const { store } = makeStore();
+	const id = toLearning(store);
+	const show = (n: string, sessionId = "s1") => store.showWidget(id, { sessionId, payload: { kind: "question", check: "recall", question: q(n, ["eigen", "svd"]) } });
+	const grade = (w: Widget, verdict: Verdict, revise?: boolean) => store.gradeWidget(id, w.id, { grades: [{ questionId: w.payload.kind === "question" ? w.payload.question.id : "answer", verdict, feedback: verdict }], revise });
+	const first = show("a");
+	expect(refusal(() => grade(first, "correct", true))).toContain("not graded yet");
+	const graded = grade(first, "incorrect");
+	const next = show("b");
+	expect(refusal(() => grade(first, "correct"))).toContain("revise: true");
+	const before = store.attempts(id);
+	const revised = grade(first, "correct", true);
+	expect(revised).toMatchObject({ status: "graded", grades: [{ questionId: "a", verdict: "correct", feedback: "correct" }] });
+	expect(revised.gradedAt! > graded.gradedAt!).toBe(true);
+	expect(store.attempts(id)).toEqual(before.map((a) => (a.widgetId === first.id ? { ...a, verdict: "correct" as const } : a)));
+	expect(store.evidenceFor(id, "eigen")?.correct).toBe(1);
+	expect(store.widget(id, next.id)?.status).toBe("open");
+	// Another chat's grading doesn't count, a later one in this chat does.
+	grade(show("c", "s2"), "correct");
+	grade(first, "partial", true);
+	grade(show("d"), "correct");
+	expect(refusal(() => grade(first, "correct", true))).toContain("graded after");
+	expect(refusal(() => grade(first, "correct"))).toBe(`Widget ${first.id} was already graded.`);
+	// Never an exam, nor an answer from the on-screen form, nor a superseded widget.
+	const checkpoint = store.showWidget(id, { payload: { kind: "exam", purpose: "checkpoint", title: "c", questions: [q("x", ["eigen"]), q("y", ["svd"])] } });
+	gradeAll(store, id, checkpoint);
+	expect(refusal(() => store.gradeWidget(id, checkpoint.id, { grades: [], revise: true }))).toContain("is an exam");
+	const typed = show("e");
+	gradeAll(store, id, typed);
+	expect(refusal(() => grade(typed, "partial", true))).toContain("on screen");
+	const gone = show("f");
+	show("g");
+	expect(refusal(() => grade(gone, "partial", true))).toContain("superseded");
+});
+
 test("placement grading creates placement attempts that do not count toward levels", () => {
 	const { store } = makeStore();
 	const id = toPlacement(store);

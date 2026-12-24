@@ -1805,10 +1805,25 @@ export class LearnStore implements LearnStoreApi {
 		return this.widget(id, widgetId) as Widget;
 	}
 
-	gradeWidget(id: string, widgetId: number, input: { grades: Grade[]; summary?: string }): Widget {
+	/** Why a graded widget's grade can't be revised; undefined when it can. */
+	private revisionRefusal(id: string, w: Widget): string | undefined {
+		if (w.payload.kind === "exam") return `Widget ${w.id} is an exam, whose grades cannot be revised`;
+		if (w.answers) return `Widget ${w.id} was answered on screen, so its grade cannot be revised`;
+		const later = this.db.query("SELECT 1 FROM widgets WHERE workspace_id = ? AND session_id IS ? AND graded_at > ?").get(id, w.sessionId ?? null, w.gradedAt ?? "");
+		if (later) return `Another widget was graded after widget ${w.id}, so its grade cannot be revised: only the last one graded can`;
+		return undefined;
+	}
+
+	gradeWidget(id: string, widgetId: number, input: { grades: Grade[]; summary?: string; revise?: boolean }): Widget {
 		const w = this.needWidget(id, widgetId);
-		if (w.status === "graded") refuse(`Widget ${widgetId} was already graded`);
 		if (w.status === "superseded") refuse(`Widget ${widgetId} was superseded before it was answered, so it cannot be graded`);
+		if (input.revise) {
+			if (w.status !== "graded") refuse(`Widget ${widgetId} is not graded yet, so there is nothing to revise: grade it without revise`);
+			const why = this.revisionRefusal(id, w);
+			if (why) refuse(why);
+		} else if (w.status === "graded") {
+			refuse(`Widget ${widgetId} was already graded${this.revisionRefusal(id, w) ? "" : " (if more of their spoken answer came in since, grade it again with revise: true)"}`);
+		}
 		const wanted = questionIdsOf(w.payload);
 		const problems: string[] = [];
 		const seen = new Set<string>();
@@ -1829,6 +1844,12 @@ export class LearnStore implements LearnStoreApi {
 		this.db.transaction(() => {
 			this.db.query("UPDATE widgets SET status = 'graded', grades = ?, summary = ?, graded_at = ? WHERE id = ?").run(JSON.stringify(input.grades.map((g) => ({ questionId: g.questionId, verdict: g.verdict, feedback: g.feedback.trim() }))), input.summary?.trim() || null, at, widgetId);
 			for (const g of input.grades) {
+				// A revision keeps the attempts it recorded, so the evidence isn't counted twice and stays in its place
+				// among the level changes.
+				if (input.revise) {
+					this.db.query("UPDATE attempts SET verdict = ?, note = NULL WHERE widget_id = ? AND question_id = ?").run(g.verdict, widgetId, g.questionId);
+					continue;
+				}
 				for (const s of tests.get(g.questionId) ?? []) {
 					if (!known.has(s)) continue;
 					this.db.query("INSERT INTO attempts (workspace_id, subskill_id, check_kind, verdict, widget_id, question_id, note, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)").run(id, s, check, g.verdict, widgetId, g.questionId, this.now());

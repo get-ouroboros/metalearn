@@ -465,7 +465,7 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 		),
 		tool(
 			"grade",
-			"Record your verdicts on a submitted widget (or an open one the learner answered in plain chat). Grade every question exactly once with a verdict (correct, partial, incorrect) and feedback the learner will see under their answer: on a wrong answer, a nudge or a narrower question, not the answer. partial counts as not correct for levels. Each graded question is recorded as an attempt for every subskill it tests, with the widget's check (an exam's: placement, review or final). A widget can be graded once. The reply shows the evidence each affected subskill now has toward its next level.",
+			"Record your verdicts on a submitted widget (or an open one the learner answered in plain chat). Grade every question exactly once with a verdict (correct, partial, incorrect) and feedback the learner will see under their answer: on a wrong answer, a nudge or a narrower question, not the answer. partial counts as not correct for levels. Each graded question is recorded as an attempt for every subskill it tests, with the widget's check (an exam's: placement, review or final). A widget is graded once, except that `revise: true` replaces the grade of the question or exercise you graded last, if it was answered without the on-screen form (never an exam): use it when the rest of a spoken answer came in after you graded. The reply shows the evidence each affected subskill now has toward its next level.",
 			{
 				widgetId: z.number().int().describe("The widget id."),
 				grades: z
@@ -478,9 +478,10 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 					)
 					.describe("One entry per question."),
 				summary: z.string().optional().describe("For an exam: your overall comment to the learner."),
+				revise: z.boolean().optional().describe("Replace the grade of an already graded widget, when the rest of a spoken answer came in after it."),
 			},
 			guarded((a) => {
-				const w = store.gradeWidget(workspaceId, a.widgetId, { grades: a.grades, summary: a.summary });
+				const w = store.gradeWidget(workspaceId, a.widgetId, { grades: a.grades, summary: a.summary, revise: a.revise });
 				const tested = new Map<string, string[]>();
 				const p = w.payload;
 				for (const g of a.grades) {
@@ -489,10 +490,13 @@ export function learnTools(store: LearnStoreApi, workspaceId: string, opts: { se
 				}
 				const counts = a.grades.reduce((c, g) => ({ ...c, [g.verdict]: (c[g.verdict] ?? 0) + 1 }), {} as Record<string, number>);
 				const phase = store.workspace(workspaceId)?.phase;
-				const lines = [`Graded widget ${w.id}: ${Object.entries(counts).map(([v, n]) => `${n} ${v}`).join(", ")}. Recorded one attempt per question per subskill it tests.`];
+				const tally = Object.entries(counts).map(([v, n]) => `${n} ${v}`).join(", ");
+				const lines = [a.revise ? `Revised the grade of widget ${w.id}: ${tally}. The attempts it recorded were updated, none added.` : `Graded widget ${w.id}: ${tally}. Recorded one attempt per question per subskill it tests.`];
+				const open = a.revise ? store.listWidgets(workspaceId, { status: "open" }).find((o) => o.sessionId === w.sessionId) : undefined;
 				const ev = evidenceNote(store, workspaceId, [...tested.values()].flat());
 				if (ev && phase !== "placement") lines.push("", "Evidence now standing toward the next level:", ev);
-				if (phase === "placement" && p.kind === "exam") lines.push("", "Now set the starting level of each subskill with set_level (at most 4), set_focus, then set_phase learning. Then, in this same turn, show the first question or exercise on the focus subskill (show_question or show_exercise): open its intro with a few sentences on where the learner stands (prose before the call never reaches them). Do not end the turn on a summary.");
+				if (open) lines.push("", `Widget ${open.id} is open now and stays open: do not show another. Ask its question again in the text that ends this turn.`);
+				else if (phase === "placement" && p.kind === "exam") lines.push("", "Now set the starting level of each subskill with set_level (at most 4), set_focus, then set_phase learning. Then, in this same turn, show the first question or exercise on the focus subskill (show_question or show_exercise): open its intro with a few sentences on where the learner stands (prose before the call never reaches them). Do not end the turn on a summary.");
 				else if (p.kind === "exam" && p.purpose === "final") lines.push("", GRADED_FINAL);
 				else lines.push("", GRADED_NEXT);
 				return ok(lines.join("\n"));

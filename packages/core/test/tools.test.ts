@@ -224,6 +224,25 @@ test("widget_get tells a blank answer from an explicit \"I don't know\"", async 
 	expect((await s.call("widget_get", { widgetId: wid })).text).toContain('(the learner chose "I don\'t know")');
 });
 
+test("grade with revise says it revised, and keeps the open question open", async () => {
+	const s = setup();
+	await toLearning(s);
+	const grade = (widgetId: number, verdict: string, revise?: boolean) => s.call("grade", { widgetId, grades: [{ questionId: "r1", verdict, feedback: "f" }], revise });
+	await s.call("show_question", { check: "recall", question: qa("r1", ["eigen"]) });
+	const wid = s.store.listWidgets(s.id).at(-1)!.id;
+	await grade(wid, "incorrect");
+	const alone = await grade(wid, "partial", true);
+	expect(alone.text).toContain("goes in the `intro` of the next widget");
+	await s.call("show_question", { check: "recall", question: qa("r2", ["eigen"]) });
+	const open = s.store.listWidgets(s.id).at(-1)!.id;
+	const r = await grade(wid, "correct", true);
+	expect(r.isError).toBe(false);
+	expect(r.text).toContain(`Revised the grade of widget ${wid}: 1 correct`);
+	expect(r.text).toContain("eigen (level 1): toward 2: 1 correct since its level last changed");
+	expect(r.text).toContain(`Widget ${open} is open now and stays open`);
+	expect(r.text).not.toContain("next widget");
+});
+
 test("grade reports the recorded attempts and the evidence standing", async () => {
 	const s = setup();
 	await toLearning(s);

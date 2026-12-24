@@ -912,8 +912,10 @@ export interface LearnStoreApi {
 	/** Stores how an open "vm" terminal exercise's setup went in the page: only the first report is kept. Returns whether
 	 *  this one was the first (and is now Widget.setupResult). Refused for any other widget or one not open. */
 	setVmSetup(id: string, widgetId: number, result: VmScriptResult): boolean;
-	/** Records the grades (and one attempt per graded question per subskill it tests), marks the widget graded. */
-	gradeWidget(id: string, widgetId: number, input: { grades: Grade[]; summary?: string }): Widget;
+	/** Records the grades (and one attempt per graded question per subskill it tests), marks the widget graded. `revise`:
+	 *  replaces the grades of a graded one and the verdicts of its attempts, in place (the rest of a spoken answer came in
+	 *  after grading). Only for the question or exercise graded last in its chat, answered without the on-screen form. */
+	gradeWidget(id: string, widgetId: number, input: { grades: Grade[]; summary?: string; revise?: boolean }): Widget;
 
 	/** Logs a command of an open terminal exercise (refused for any other widget, or past MAX_TERMINAL_ENTRIES);
 	 *  assigns seq and ranAt. */
