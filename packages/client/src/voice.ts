@@ -260,25 +260,33 @@ export function widgetGradedSpeech(w: Pick<Widget, "payload" | "grades" | "summa
 	return grades.map((g) => [verdict[g.verdict], say(g.feedback)].filter(Boolean).join(" ")).join("\n");
 }
 
+/** Something of a widget to read aloud: feedback on its grade, or the widget itself, newly shown or (`atStart`) open when
+ *  the call began. */
+export type WidgetNews = { kind: "feedback"; text: string } | { kind: "shown"; text: string; widgetId: number; atStart?: true };
+
+/** A widget's status, with the time of its grade: a new one means new feedback. */
+const statusKey = (w: Widget) => (w.status === "graded" ? `graded ${w.gradedAt}` : w.status);
+const shownNews = (w: Widget) => ({ kind: "shown" as const, text: widgetShownSpeech(w), widgetId: w.id });
+
 /**
  * Turns consecutive snapshots of the call's workspace into what is news since the call began, for the widgets of the
- * call's session: feedback on newly graded ones, then newly shown ones, each once. The first snapshot is where the call
- * starts from: only its open widget is read.
+ * call's session: feedback on newly graded ones (and again when a grade is revised), then newly shown ones, each once.
+ * The first snapshot is where the call starts from: only its open widget is read.
  */
-export function widgetTracker(sessionId: string): (snapshot: Pick<WorkspaceSnapshot, "widgets">) => string[] {
-	let seen: Map<number, Widget["status"]> | undefined;
+export function widgetTracker(sessionId: string): (snapshot: Pick<WorkspaceSnapshot, "widgets">) => WidgetNews[] {
+	let seen: Map<number, string> | undefined;
 	return (snapshot) => {
 		const mine = snapshot.widgets.filter((w) => w.sessionId === sessionId);
 		if (!seen) {
-			seen = new Map(mine.map((w) => [w.id, w.status]));
+			seen = new Map(mine.map((w) => [w.id, statusKey(w)]));
 			const open = mine.filter((w) => w.status === "open").at(-1);
-			return open ? [widgetShownSpeech(open)] : [];
+			return open ? [{ ...shownNews(open), atStart: true }] : [];
 		}
 		const known = seen;
-		const graded = mine.filter((w) => w.status === "graded" && known.get(w.id) !== "graded").toSorted((a, b) => (a.gradedAt ?? "").localeCompare(b.gradedAt ?? ""));
+		const graded = mine.filter((w) => w.status === "graded" && known.get(w.id) !== statusKey(w)).toSorted((a, b) => (a.gradedAt ?? "").localeCompare(b.gradedAt ?? ""));
 		const shown = mine.filter((w) => w.status === "open" && !known.has(w.id));
-		for (const w of mine) known.set(w.id, w.status);
-		return [...graded.map(widgetGradedSpeech), ...shown.map(widgetShownSpeech)].filter(Boolean);
+		for (const w of mine) known.set(w.id, statusKey(w));
+		return [...graded.map((w) => ({ kind: "feedback" as const, text: widgetGradedSpeech(w) })), ...shown.map(shownNews)].filter((n) => n.text);
 	};
 }
 

@@ -123,7 +123,10 @@ function buildBar() {
 		return b;
 	};
 	mute = control("Mute", toggleMute);
-	skip = control("Skip", () => call?.queue.stop());
+	skip = control("Skip", () => {
+		call?.queue.stop();
+		call?.answers.skipped();
+	});
 	skip.title = "Stop the tutor speaking";
 	sendHeld = control("Send now", sendNow);
 	sendHeld.title = "Send what you have said without waiting";
@@ -304,7 +307,7 @@ function begin(c: Call) {
 
 function readWidgets(c: Call) {
 	const snapshot = learn.snapshots.get(c.workspaceId);
-	if (snapshot && c.on) for (const text of c.on.news(snapshot)) c.answers.tutorSays(text);
+	if (snapshot && c.on) for (const news of c.on.news(snapshot)) c.answers.tutorSays(news);
 }
 
 /** Gets a token and opens the transcription socket. */
@@ -446,12 +449,12 @@ async function start() {
 			onError: (e) => warn(c, `Couldn't speak: ${message(e)}`),
 		}),
 		answers: callAnswers({
-			say: (text, replaces) => ask({ type: "learn.say", workspaceId, sessionId, text, ...(replaces && { replaces }) }),
+			say: (text, { replaces, widgetId }) => ask({ type: "learn.say", workspaceId, sessionId, text, ...(replaces && { replaces }), ...(widgetId !== undefined && { widgetId }) }),
 			stopTurn: async () => {
 				const reply = await ask<LearnServerMessage & { type: "learn.resumed" }>({ type: "learn.resumeSay", workspaceId, sessionId }, { timeoutMs: RESUME_TIMEOUT_MS });
 				return reply.stopped;
 			},
-			speak: (text) => c.queue.say(text),
+			speak: (text, onStart) => c.queue.say(text, onStart),
 			isOnline: () => learn.online,
 			onError: (e) => warn(c, `Not sent: ${message(e)}`),
 			onChange: () => render(),

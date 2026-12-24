@@ -5,7 +5,7 @@
 
 import { MAX_SAY_CHARS, spokenReplaces, spokenText, spokenWidget, type Widget } from "@get-ouroboros/metalearn-protocol";
 import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
-import { type SpeechChunk, speechChunks } from "./voice.ts";
+import { type SpeechChunk, speechChunks, type WidgetNews } from "./voice.ts";
 
 export type SttMessage =
 	| { kind: "started" }
@@ -67,6 +67,9 @@ export const UNFINISHED_GRACE_MS = 3300;
 export const UNCOMMITTED_WAIT_MS = 6000;
 /** How long "Send now" waits for the commit of speech under way. */
 export const SEND_NOW_WAIT_MS = 1500;
+/** How long a widget is read aloud before the learner counts as having heard it: transcription lags, and nobody answers
+ *  in the first second. */
+export const HEARD_AFTER_MS = 1000;
 
 /** English words a sentence rarely ends with. Not those a short answer often ends with ("in", "on", "not", "one"). */
 const OPEN_WORDS = new Set("and or nor but because so if the a an of to with from for by is are was were that which whose when where while than unless until whether although though plus my your their its our".split(" "));
@@ -91,13 +94,17 @@ const grace = (text: string) => (looksUnfinished(text) ? UNFINISHED_GRACE_MS : S
 /**
  * Joins the committed segments of one utterance: it is sent once no new speech follows a segment for a grace (the less
  * finished it looks, the longer), so a pause mid-thought doesn't split an answer. `sendNow` sends it without the grace.
- * `hold` keeps it from being sent until `release`, and `reopen` takes back what was sent (callAnswers).
+ * `hold` keeps it from being sent until `release`, and `reopen` takes back what was sent (callAnswers). `onNothing`: the
+ * speech heard came to nothing, with nothing held to send.
  */
-export function utteranceJoiner(send: (text: string) => void, timers: Timers = realTimers) {
+export function utteranceJoiner(send: (text: string) => void, timers: Timers = realTimers, onNothing: () => void = () => {}) {
 	let parts: string[] = [];
 	let timer: unknown;
-	/** Speech heard that is not committed yet; "committing": "Send now" was pressed during it, so its commit is sent at once. */
-	let speech: "idle" | "uncommitted" | "committing" = "idle";
+	/** Speech heard that is not committed yet; "committing": "Send now" was pressed during it, so its commit is sent at once;
+	 *  "lost": no commit came in time, though one still may. */
+	let speech: "idle" | "uncommitted" | "committing" | "lost" = "idle";
+	/** Gives up on the commit. */
+	let lost: unknown;
 	/** Nothing is sent while "held" or "due"; "due": it would have been. */
 	let gate: "open" | "held" | "due" = "open";
 	const stop = () => {
@@ -114,6 +121,22 @@ export function utteranceJoiner(send: (text: string) => void, timers: Timers = r
 		parts = [];
 		if (text) send(text);
 	};
+	const underWay = () => speech === "uncommitted" || speech === "committing";
+	const nothing = () => {
+		if (!parts.length && !underWay()) onNothing();
+	};
+	const forget = () => {
+		if (lost !== undefined) timers.clear(lost);
+		lost = undefined;
+	};
+	const expect = () => {
+		forget();
+		lost = timers.set(() => {
+			lost = undefined;
+			speech = "lost";
+			nothing();
+		}, UNCOMMITTED_WAIT_MS);
+	};
 	const wait = (ms: number) => {
 		stop();
 		if (gate === "due") gate = "held";
@@ -123,14 +146,17 @@ export function utteranceJoiner(send: (text: string) => void, timers: Timers = r
 	const settled = () => {
 		const asked = speech === "committing";
 		speech = "idle";
+		forget();
 		if (asked) flush();
 		else wait(grace(parts.join(" ")));
+		nothing();
 	};
 	return {
 		partial(text: string) {
 			if (!isMeaningful(text) || speech === "committing") return;
 			speech = "uncommitted";
-			// This only sends what is held: the speech under way stays uncommitted until it settles.
+			expect();
+			// This only sends what is held: the speech under way is sent when it settles.
 			wait(UNCOMMITTED_WAIT_MS);
 		},
 		committed(text: string) {
@@ -150,12 +176,14 @@ export function utteranceJoiner(send: (text: string) => void, timers: Timers = r
 				flush();
 				return false;
 			}
+			if (speech === "lost") expect();
 			speech = "committing";
 			wait(SEND_NOW_WAIT_MS);
 			return true;
 		},
 		cancel() {
 			stop();
+			forget();
 			parts = [];
 			speech = "idle";
 			gate = "open";
@@ -172,7 +200,7 @@ export function utteranceJoiner(send: (text: string) => void, timers: Timers = r
 			const due = gate === "due";
 			gate = "open";
 			if (due) flush();
-			else wait(speech === "idle" ? grace(parts.join(" ")) : speech === "committing" ? SEND_NOW_WAIT_MS : UNCOMMITTED_WAIT_MS);
+			else wait(speech === "committing" ? SEND_NOW_WAIT_MS : speech === "uncommitted" ? UNCOMMITTED_WAIT_MS : grace(parts.join(" ")));
 		},
 		/** "Send now" waits for the commit of the speech under way. */
 		get committing() {
@@ -181,6 +209,10 @@ export function utteranceJoiner(send: (text: string) => void, timers: Timers = r
 		/** What is committed and not sent yet. */
 		get held() {
 			return parts.join(" ");
+		},
+		/** The learner is being heard, or something they said is not sent yet. */
+		get busy() {
+			return underWay() || parts.length > 0;
 		},
 	};
 }
@@ -253,22 +285,29 @@ export function spokenShown(lines: SpokenLine[], open: Pick<Widget, "sessionId" 
 	return lines.filter((l) => l.ts !== undefined && l.ts > since);
 }
 
+/** What goes with an utterance to the tutor. */
+export interface SayAbout {
+	/** It stands for the one before it. */
+	replaces: boolean;
+	/** The widget they had last heard when they began to say it. */
+	widgetId?: number;
+}
+
 /**
  * Sends the learner's utterances in order, keeping one that could not be sent for lack of a connection until `flush`
- * is called again. A refused one is dropped and reported. `replaces`: it stands for the one before it; `onSent`: the
- * server has it.
+ * is called again. A refused one is dropped and reported. `onSent`: the server has it.
  */
-export function outbox(send: (text: string, replaces: boolean) => Promise<unknown>, isOnline: () => boolean, onError: (e: unknown) => void) {
-	const queue: { text: string; replaces: boolean; onSent?: () => void }[] = [];
+export function outbox(send: (text: string, about: SayAbout) => Promise<unknown>, isOnline: () => boolean, onError: (e: unknown) => void) {
+	const queue: { text: string; about: SayAbout; onSent?: () => void }[] = [];
 	let sending = false;
 	async function flush() {
 		if (sending) return;
 		sending = true;
 		try {
 			while (queue.length && isOnline()) {
-				const { text, replaces, onSent } = queue[0]!;
+				const { text, about, onSent } = queue[0]!;
 				try {
-					await send(text, replaces);
+					await send(text, about);
 					onSent?.();
 				} catch (e) {
 					// Dropped mid-request: keep it (the server may get it twice, which beats losing the answer).
@@ -282,8 +321,8 @@ export function outbox(send: (text: string, replaces: boolean) => Promise<unknow
 		}
 	}
 	return {
-		add(text: string, replaces = false, onSent?: () => void) {
-			queue.push({ text: text.slice(0, MAX_SAY_CHARS), replaces, onSent });
+		add(text: string, about: SayAbout = { replaces: false }, onSent?: () => void) {
+			queue.push({ text: text.slice(0, MAX_SAY_CHARS), about, onSent });
 			return flush();
 		},
 		flush,
@@ -308,13 +347,18 @@ export const RESUME_TIMEOUT_MS = 1500;
  * Only the server knows whether the turn can be stopped. While it is asked, nothing is sent, so nothing overtakes the
  * answer that may come back. A request that fails or times out counts as stopped: the server may have done it, and
  * hearing an answer twice beats no reply.
+ *
+ * The tutor doesn't talk over the learner: what it writes or shows while they are saying something waits. Once that is
+ * sent the tutor replies to it, so what waited is dropped; if it comes to nothing, it is read after all.
+ *
+ * Each answer says which widget the learner had last heard when they began it, as a newer one may be on screen already.
  */
 export function callAnswers(opts: {
-	say: (text: string, replaces: boolean) => Promise<unknown>;
+	say: (text: string, about: SayAbout) => Promise<unknown>;
 	/** Asks the server to stop the turn answering the last message; false when it won't. */
 	stopTurn: () => Promise<boolean>;
-	/** Reads aloud what the tutor wrote. */
-	speak: (text: string) => void;
+	/** Reads aloud what the tutor wrote; `onStart`: it starts playing, or failed to. */
+	speak: (text: string, onStart: () => void) => void;
 	isOnline: () => boolean;
 	onError: (e: unknown) => void;
 	/** `sending` or what is held changed. */
@@ -324,9 +368,9 @@ export function callAnswers(opts: {
 	let state:
 		| { kind: "idle" }
 		/** The answer last sent, while going on talking still takes it back: until the tutor says or shows something. */
-		| { kind: "sent"; text: string; delivered: boolean }
+		| { kind: "sent"; text: string; widgetId?: number; delivered: boolean }
 		/** The server is being asked to stop the turn answering `text`; `ends`: turns that ended meanwhile. */
-		| { kind: "asking"; text: string; ends: { text?: string; cancelled: boolean }[] }
+		| { kind: "asking"; text: string; widgetId?: number; ends: { text?: string; cancelled: boolean }[] }
 		/** The joiner holds an answer taken back, so what it sends next replaces it. */
 		| { kind: "reopened" }
 		/** The call has ended. */
@@ -334,45 +378,92 @@ export function callAnswers(opts: {
 	/** The end of the stopped turn is still to come: what it wrote is not read. */
 	let drop = false;
 	let sending = 0;
+	const timers = opts.timers ?? realTimers;
+	/** The latest widget the tutor has shown, and the latest the learner has heard. */
+	let latest: number | undefined;
+	let heard: number | undefined;
+	/** The widget being read, until it counts as heard. */
+	let hearing: { widgetId: number; timer: unknown } | undefined;
+	/** What was last heard when the learner began what is not sent yet. */
+	let begun: { widgetId?: number } | undefined;
+	/** What the tutor said while the learner was saying something; `upTo`: as for `speak`. */
+	let waiting: { text: string; upTo?: number }[] = [];
+	const deafen = () => {
+		if (hearing) timers.clear(hearing.timer);
+		hearing = undefined;
+	};
+	/** Speech starts playing: the widgets up to `upTo` are heard, if it goes on for a moment. */
+	const playing = (upTo: number | undefined) => {
+		if (upTo === undefined || upTo === heard || upTo === hearing?.widgetId) return;
+		deafen();
+		const timer = timers.set(() => {
+			heard = upTo;
+			hearing = undefined;
+		}, HEARD_AFTER_MS);
+		hearing = { widgetId: upTo, timer };
+	};
+	const read = (text: string, upTo: number | undefined) => opts.speak(text, () => playing(upTo));
+	/** Reads `text`, or keeps it while the learner is saying something. `upTo`: the latest widget that hearing it counts
+	 *  for, if any. */
+	const speak = (text: string, upTo: number | undefined) => {
+		if (state.kind === "asking" || joiner.busy) waiting.push({ text, upTo });
+		else read(text, upTo);
+	};
+	/** Reads what waited, once what the learner was saying has come to nothing. */
+	const resume = () => {
+		if (state.kind === "asking" || joiner.busy) return;
+		begun = undefined;
+		for (const { text, upTo } of waiting.splice(0)) read(text, upTo);
+	};
 	const box = outbox(opts.say, opts.isOnline, opts.onError);
 	const joiner = utteranceJoiner((text) => {
-		const answer = { kind: "sent" as const, text, delivered: false };
+		const widgetId = begun?.widgetId;
+		begun = undefined;
+		waiting = [];
+		const answer = { kind: "sent" as const, text, widgetId, delivered: false };
 		const replaces = state.kind === "reopened";
 		state = answer;
 		sending++;
 		opts.onChange();
-		void box.add(text, replaces, () => (answer.delivered = true)).finally(() => {
+		void box.add(text, { replaces, widgetId }, () => (answer.delivered = true)).finally(() => {
 			sending--;
 			opts.onChange();
 		});
-	}, opts.timers);
+	}, timers, resume);
 	/** What is said from now on is a new message. */
 	const settle = () => {
 		if (state.kind === "sent") state = { kind: "idle" };
 	};
 	/** The tutor said or showed something. */
-	const tutorSays = (text: string) => {
+	const tutorSays = (news: WidgetNews) => {
 		settle();
-		opts.speak(text);
+		// Feedback is on an earlier widget: hearing it says nothing about one shown since.
+		if (news.kind === "feedback") return speak(news.text, undefined);
+		latest = news.widgetId;
+		// Open before the call: there is nothing earlier the learner could be answering.
+		if (news.atStart) heard = latest;
+		speak(news.text, latest);
 	};
 	function decided(stopped: boolean) {
 		if (state.kind !== "asking") return;
-		const { text, ends } = state;
+		const { text, widgetId, ends } = state;
 		state = { kind: stopped ? "reopened" : "idle" };
 		if (stopped) {
 			joiner.reopen(text);
+			begun = { widgetId };
 			// Offline, its end is not heard: the history comes back without live events.
 			drop = opts.isOnline() && !ends.some((e) => e.cancelled);
 		}
-		for (const end of ends) if (end.text && !(stopped && end.cancelled)) tutorSays(end.text);
+		for (const end of ends) if (end.text && !(stopped && end.cancelled)) speak(end.text, latest);
 		joiner.release();
+		resume();
 		opts.onChange();
 	}
 	/** The learner goes on talking: takes the last answer back, if it still can be. */
 	const takeBack = () => {
 		// Not while "Send now" waits for the commit: what is heard is the rest of what it just sent the start of.
 		if (state.kind !== "sent" || !state.delivered || joiner.committing) return;
-		state = { kind: "asking", text: state.text, ends: [] };
+		state = { kind: "asking", text: state.text, widgetId: state.widgetId, ends: [] };
 		joiner.hold();
 		opts.stopTurn().then(decided, () => decided(true));
 	};
@@ -386,13 +477,20 @@ export function callAnswers(opts: {
 		},
 		/** What is being heard, so far. */
 		partial(text: string) {
+			if (isMeaningful(text)) begun ??= { widgetId: heard };
 			joiner.partial(text);
-			if (isRealSpeech(text)) takeBack();
+			if (!isRealSpeech(text)) return;
+			// The tutor is silenced: what it was reading is not heard.
+			deafen();
+			takeBack();
 		},
 		/** A segment of speech, done. It is sent whatever it says, so even a word too short to count in a partial takes the
 		 *  last answer back: before it is joined, or it could go on its own. */
 		committed(text: string) {
-			if (isMeaningful(text)) takeBack();
+			if (isMeaningful(text)) {
+				begun ??= { widgetId: heard };
+				takeBack();
+			}
 			joiner.committed(text);
 		},
 		interrupted: joiner.interrupted,
@@ -400,6 +498,11 @@ export function callAnswers(opts: {
 		/** Sends what could not be sent for lack of a connection. */
 		flush: box.flush,
 		tutorSays,
+		/** The learner stopped the tutor speaking: they have seen enough of the latest widget. */
+		skipped() {
+			deafen();
+			heard = latest;
+		},
 		/** A turn of the tutor ended; `text`: what it wrote, to read aloud. */
 		turnEnded(text: string | undefined, cancelled: boolean) {
 			// The server's answer says what this end means.
@@ -408,7 +511,7 @@ export function callAnswers(opts: {
 			drop = false;
 			if (stoppedOne) return;
 			settle();
-			if (text) opts.speak(text);
+			if (text) speak(text, latest);
 		},
 		/** The connection dropped: nothing sent before it is taken back, and the end of a stopped turn is not heard. */
 		disconnected() {
@@ -419,10 +522,13 @@ export function callAnswers(opts: {
 		 *  what is unsent is dropped. */
 		hangUp() {
 			const text = state.kind === "asking" ? [state.text, joiner.held].filter(Boolean).join(" ") : state.kind === "reopened" ? joiner.held : "";
+			const widgetId = state.kind === "asking" ? state.widgetId : begun?.widgetId;
 			state = { kind: "over" };
+			waiting = [];
+			deafen();
 			joiner.cancel();
 			box.clear();
-			if (text) opts.say(text.slice(0, MAX_SAY_CHARS), true).catch(() => {});
+			if (text) opts.say(text.slice(0, MAX_SAY_CHARS), { replaces: true, widgetId }).catch(() => {});
 		},
 	};
 }
@@ -438,7 +544,8 @@ export const BLOCK_PAUSE_MS = 200;
 
 /**
  * Speaks texts in order, chunk by chunk, fetching the next chunk while one plays, with a pause between blocks. A chunk
- * that fails is reported and skipped. `stop` silences it and forgets the rest.
+ * that fails is reported and skipped. `stop` silences it and forgets the rest. A text's `onStart` is called as it starts
+ * playing, or when its first chunk fails.
  */
 export function speechQueue<A>(opts: {
 	fetch: (text: string, signal: AbortSignal) => Promise<A>;
@@ -450,7 +557,7 @@ export function speechQueue<A>(opts: {
 	timers?: Timers;
 }) {
 	const timers = opts.timers ?? realTimers;
-	type Item = SpeechChunk & { audio?: Promise<{ audio: A } | { error: unknown }> };
+	type Item = SpeechChunk & { onStart?: () => void; audio?: Promise<{ audio: A } | { error: unknown }> };
 	let items: Item[] = [];
 	let abort = new AbortController();
 	let playback: Playback | undefined;
@@ -487,12 +594,17 @@ export function speechQueue<A>(opts: {
 			try {
 				if ("error" in result) throw result.error;
 				playback = opts.play(result.audio);
+				item.onStart?.();
 				// A chunk that arrived meanwhile is fetched while this one plays.
 				if (items[1]) load(items[1]);
 				await playback.done;
 				played = true;
 			} catch (e) {
-				if (!signal.aborted) opts.onError(e);
+				if (!signal.aborted) {
+					opts.onError(e);
+					// A voice that fails must not leave what it was to say unheard for good: it is on screen.
+					if (!playback) item.onStart?.();
+				}
 			}
 			if (signal.aborted) return;
 			playback = undefined;
@@ -506,9 +618,10 @@ export function speechQueue<A>(opts: {
 		setActive(false);
 	}
 	return {
-		say(text: string) {
+		say(text: string, onStart?: () => void) {
 			const chunks: Item[] = speechChunks(text);
 			if (!chunks.length) return;
+			chunks[0]!.onStart = onStart;
 			const idle = !items.length;
 			items.push(...chunks);
 			if (!idle) {

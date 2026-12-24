@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { MAX_SAY_CHARS, spokenMessage } from "@get-ouroboros/metalearn-protocol";
 import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
-import { BLOCK_PAUSE_MS, callAnswers, callDuration, callStatus, isMeaningful, isRealSpeech, outbox, parseSttMessage, reconnectDelay, SEND_NOW_WAIT_MS, speechQueue, spokenShown, spokenTracker, type Timers, FINISHED_GRACE_MS, UNCOMMITTED_WAIT_MS, UNFINISHED_GRACE_MS, UTTERANCE_GRACE_MS, utteranceJoiner, looksUnfinished } from "../src/voice-call.ts";
+import { BLOCK_PAUSE_MS, callAnswers, callDuration, callStatus, isMeaningful, isRealSpeech, outbox, parseSttMessage, reconnectDelay, SEND_NOW_WAIT_MS, speechQueue, HEARD_AFTER_MS, spokenShown, spokenTracker, type Timers, FINISHED_GRACE_MS, UNCOMMITTED_WAIT_MS, UNFINISHED_GRACE_MS, UTTERANCE_GRACE_MS, utteranceJoiner, looksUnfinished } from "../src/voice-call.ts";
 
 const msg = (m: object) => parseSttMessage(JSON.stringify(m));
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -349,45 +349,55 @@ describe("outbox", () => {
 	});
 });
 
-describe("callAnswers", () => {
-	function setup() {
-		const clock = fakeTimers();
-		const said: [string, boolean][] = [];
-		const spoken: string[] = [];
-		const stops: { resolve: (stopped: boolean) => void; reject: (e: Error) => void }[] = [];
-		const net = { online: true, fail: false };
-		let release: (() => void) | undefined;
-		let slow = false;
-		const answers = callAnswers({
-			say: async (text, replaces) => {
-				if (net.fail) throw new Error("no");
-				if (slow) await new Promise<void>((r) => (release = r));
-				said.push([text, replaces]);
-			},
-			stopTurn: () => new Promise<boolean>((resolve, reject) => stops.push({ resolve, reject })),
-			speak: (text) => spoken.push(text),
-			isOnline: () => net.online,
-			onError: () => {},
-			onChange: () => {},
-			timers: clock.timers,
-		});
-		/** Says `text` and waits until it is sent. */
-		const utter = async (text: string) => {
-			answers.committed(text);
-			clock.advance(UNFINISHED_GRACE_MS);
-			await tick();
-		};
-		/** Speech that starts while the tutor works. */
-		const goOn = (text: string) => {
-			answers.partial(text);
-		};
-		const decide = async (stopped: boolean) => {
-			stops.at(-1)!.resolve(stopped);
-			await tick();
-		};
-		return { ...clock, answers, said, spoken, stops, net, utter, goOn, decide, holdSay: () => (slow = true), releaseSay: () => release!() };
-	}
+/** callAnswers with a tutor, a server and a voice that the test drives. */
+function setupAnswers() {
+	const clock = fakeTimers();
+	const said: [string, boolean][] = [];
+	const spoken: string[] = [];
+	/** The widget each message was said about, and what starts each text's playback. */
+	const about: (number | undefined)[] = [];
+	const starts: (() => void)[] = [];
+	const stops: { resolve: (stopped: boolean) => void; reject: (e: Error) => void }[] = [];
+	const net = { online: true, fail: false };
+	let release: (() => void) | undefined;
+	let slow = false;
+	const answers = callAnswers({
+		say: async (text, { replaces, widgetId }) => {
+			if (net.fail) throw new Error("no");
+			if (slow) await new Promise<void>((r) => (release = r));
+			said.push([text, replaces]);
+			about.push(widgetId);
+		},
+		stopTurn: () => new Promise<boolean>((resolve, reject) => stops.push({ resolve, reject })),
+		speak: (text, onStart) => (spoken.push(text), starts.push(onStart)),
+		isOnline: () => net.online,
+		onError: () => {},
+		onChange: () => {},
+		timers: clock.timers,
+	});
+	/** Says `text` and waits until it is sent. */
+	const utter = async (text: string) => {
+		answers.committed(text);
+		clock.advance(UNFINISHED_GRACE_MS);
+		await tick();
+	};
+	/** Speech that starts while the tutor works. */
+	const goOn = (text: string) => {
+		answers.partial(text);
+	};
+	const decide = async (stopped: boolean) => {
+		stops.at(-1)!.resolve(stopped);
+		await tick();
+	};
+	/** The tutor shows a widget. */
+	const show = (widgetId: number, atStart?: true) => answers.tutorSays({ kind: "shown", text: `Widget ${widgetId}.`, widgetId, atStart });
+	/** The `i`th text read starts playing and goes on long enough to be heard. */
+	const play = (i = starts.length - 1) => (starts[i]!(), clock.advance(HEARD_AFTER_MS));
+	return { ...clock, answers, about, starts, show, play, said, spoken, stops, net, utter, goOn, decide, holdSay: () => (slow = true), releaseSay: () => release!() };
+}
 
+describe("callAnswers", () => {
+	const setup = setupAnswers;
 	test("going on before the tutor answers stops its turn and sends the whole answer as a replacement", async () => {
 		const { answers, said, stops, utter, goOn, decide, advance } = setup();
 		await utter("It is blue.");
@@ -409,7 +419,7 @@ describe("callAnswers", () => {
 		advance(FINISHED_GRACE_MS);
 		await tick();
 		expect(said.at(-1)).toEqual(["It is blue. Or rather green. And yellow.", true]);
-		answers.tutorSays("Right.");
+		answers.tutorSays({ kind: "feedback", text: "Right." });
 		await utter("Thanks.");
 		expect(said.at(-1)).toEqual(["Thanks.", false]);
 	});
@@ -472,7 +482,7 @@ describe("callAnswers", () => {
 
 	test("the window closes once the tutor says something, its turn ends or the connection drops", async () => {
 		for (const close of [
-			(a: ReturnType<typeof callAnswers>) => a.tutorSays("A question."),
+			(a: ReturnType<typeof callAnswers>) => a.tutorSays({ kind: "feedback", text: "A question." }),
 			(a: ReturnType<typeof callAnswers>) => a.turnEnded(undefined, false),
 			(a: ReturnType<typeof callAnswers>) => a.disconnected(),
 		]) {
@@ -535,19 +545,21 @@ describe("callAnswers", () => {
 
 	test("what the stopped turn wrote is not read, whether it ends before or after the answer", async () => {
 		for (const before of [true, false]) {
-			const { answers, spoken, utter, goOn, decide } = setup();
+			const { answers, spoken, utter, goOn, decide, advance } = setup();
 			await utter("one");
 			goOn("two");
 			if (before) answers.turnEnded("Half a", true);
 			await decide(true);
 			if (!before) answers.turnEnded("Half a", true);
 			expect(spoken).toEqual([]);
+			// The whole answer goes again.
+			advance(UNCOMMITTED_WAIT_MS);
 			answers.turnEnded("Stopped by hand.", true);
 			expect(spoken).toEqual(["Stopped by hand."]);
 		}
 		// After a drop the stopped turn's end never comes: a later turn stopped by hand is read.
 		for (const decidedFirst of [true, false]) {
-			const { answers, spoken, stops, net, utter, goOn, decide } = setup();
+			const { answers, spoken, stops, net, utter, goOn, decide, advance } = setup();
 			await utter("one");
 			goOn("two");
 			if (decidedFirst) await decide(true);
@@ -556,17 +568,23 @@ describe("callAnswers", () => {
 			if (!decidedFirst) stops[0]!.reject(new Error("connection lost"));
 			await tick();
 			net.online = true;
+			advance(UNCOMMITTED_WAIT_MS);
 			answers.turnEnded("Stopped by hand.", true);
 			expect(spoken).toEqual(["Stopped by hand."]);
 		}
-		// Not stopped: a turn that ended meanwhile is read.
-		const { answers, spoken, utter, goOn, decide } = setup();
-		await utter("one");
-		goOn("two");
-		answers.turnEnded("Done.", false);
-		expect(spoken).toEqual([]);
-		await decide(false);
-		expect(spoken).toEqual(["Done."]);
+		// Not stopped: a turn that ended meanwhile is read, unless what is being said is then sent.
+		for (const noise of [true, false]) {
+			const { answers, spoken, utter, goOn, decide, advance } = setup();
+			await utter("one");
+			goOn("two");
+			answers.turnEnded("Done.", false);
+			expect(spoken).toEqual([]);
+			await decide(false);
+			expect(spoken).toEqual([]);
+			answers.committed(noise ? "(cough)" : "two");
+			advance(UTTERANCE_GRACE_MS);
+			expect(spoken).toEqual(noise ? ["Done."] : []);
+		}
 	});
 
 	test("hanging up sends an answer taken back, and nothing else unsent", async () => {
@@ -593,11 +611,211 @@ describe("callAnswers", () => {
 
 		const plain = setup();
 		await plain.utter("one");
-		plain.answers.tutorSays("Right.");
+		plain.answers.tutorSays({ kind: "feedback", text: "Right." });
 		plain.answers.committed("two");
 		plain.answers.hangUp();
 		plain.advance(UNFINISHED_GRACE_MS);
 		expect(plain.said).toEqual([["one", false]]);
+	});
+});
+
+describe("callAnswers and what the learner has heard", () => {
+	const setup = setupAnswers;
+	test("an answer says the widget last heard when it was begun: the widget shown while speaking is not it", async () => {
+		const { answers, about, said, spoken, show, stops, decide, advance } = setup();
+		show(145, true);
+		answers.partial("Uh, I think");
+		answers.committed("Uh, I think they're feeling, uh, gloss.");
+		advance(UTTERANCE_GRACE_MS);
+		await tick();
+		answers.partial("because they're");
+		await decide(false);
+		answers.committed("... because they're failing to act upon their plan and such.");
+		advance(UTTERANCE_GRACE_MS);
+		await tick();
+		// Begun before the tutor's mark and the next question arrive.
+		answers.partial("Uh, clause");
+		expect(stops).toHaveLength(2);
+		answers.tutorSays({ kind: "feedback", text: "That's partly right." });
+		show(146);
+		await decide(false);
+		expect(spoken).toEqual(["Widget 145."]);
+		answers.committed("Uh, clause 10.");
+		advance(FINISHED_GRACE_MS);
+		await tick();
+		expect(said.at(-1)).toEqual(["Uh, clause 10.", false]);
+		expect(about).toEqual([145, 145, 145]);
+		// What waited is dropped, and 146 stays unheard until the tutor is heard again.
+		advance(UNCOMMITTED_WAIT_MS);
+		expect(spoken).toEqual(["Widget 145."]);
+		answers.committed("And then.");
+		advance(FINISHED_GRACE_MS);
+		await tick();
+		expect(about.at(-1)).toBe(145);
+		answers.turnEnded("Which clause was that?", false);
+		answers.committed("Early.");
+		advance(FINISHED_GRACE_MS);
+		await tick();
+		expect(about.at(-1)).toBe(145);
+	});
+
+	test("a widget is heard a moment after it starts playing, not when speech begins before that", async () => {
+		const { answers, about, starts, show, play, advance } = setup();
+		const answer = async (text: string) => {
+			answers.committed(text);
+			advance(UNFINISHED_GRACE_MS);
+			await tick();
+			// The tutor's turn is over: going on takes nothing back.
+			answers.turnEnded(undefined, false);
+		};
+		show(1, true);
+		show(2);
+		starts[1]!();
+		advance(HEARD_AFTER_MS - 1);
+		answers.partial("Wait, no");
+		advance(HEARD_AFTER_MS);
+		await answer("Wait, no.");
+		expect(about.at(-1)).toBe(1);
+		// Silenced, it is heard once any later speech has played for that long.
+		answers.turnEnded("Again.", false);
+		starts.at(-1)!();
+		advance(HEARD_AFTER_MS - 1);
+		await answer("One.");
+		expect(about.at(-1)).toBe(1);
+		await answer("Two.");
+		expect(about.at(-1)).toBe(2);
+		// Speech begun just before a widget is heard keeps the old label, though the voice goes on.
+		show(3);
+		starts.at(-1)!();
+		answers.partial("um");
+		play();
+		await answer("Three.");
+		expect(about.at(-1)).toBe(2);
+		await answer("Four.");
+		expect(about.at(-1)).toBe(3);
+	});
+
+	test("feedback read before the next widget doesn't make it heard", async () => {
+		const { answers, about, show, play, utter } = setup();
+		show(1, true);
+		answers.tutorSays({ kind: "feedback", text: "Right." });
+		show(2);
+		play(1);
+		await utter("yes");
+		expect(about).toEqual([1]);
+	});
+
+	test("feedback on an earlier widget, its grade revised, doesn't make a newer one heard; the tutor asking again does", async () => {
+		const { answers, about, starts, show, advance, utter } = setup();
+		show(145, true);
+		answers.partial("Uh, clause");
+		show(146);
+		await utter("Uh, clause 10.");
+		answers.tutorSays({ kind: "feedback", text: "That's correct." });
+		starts.at(-1)!();
+		advance(HEARD_AFTER_MS);
+		await utter("Improvement.");
+		answers.turnEnded("Which step is skipped?", false);
+		starts.at(-1)!();
+		advance(HEARD_AFTER_MS);
+		await utter("Check.");
+		expect(about).toEqual([145, 145, 146]);
+	});
+
+	test("Skip makes the latest shown widget heard at once", async () => {
+		const { answers, about, show, starts, utter } = setup();
+		show(1, true);
+		show(2);
+		starts[0]!();
+		answers.skipped();
+		await utter("B.");
+		expect(about).toEqual([2]);
+	});
+
+	test("an answer taken back and sent again, or sent on hanging up, keeps its widget", async () => {
+		for (const end of ["send", "hang up", "hang up while asking"] as const) {
+			const { answers, about, said, show, play, utter, goOn, decide, advance } = setup();
+			show(1, true);
+			await utter("one");
+			// Heard while the learner was silent, then they go on.
+			show(2);
+			answers.disconnected();
+			await utter("two");
+			play();
+			goOn("and three");
+			if (end !== "hang up while asking") await decide(true);
+			if (end === "send") advance(UNCOMMITTED_WAIT_MS);
+			else answers.hangUp();
+			await tick();
+			expect([end, said.at(-1)![1], about]).toEqual([end, true, [1, 1, 1]]);
+		}
+	});
+
+	test("what the tutor says waits while the learner speaks, and is read in order if nothing comes of it", () => {
+		for (const nothing of [
+			(c: ReturnType<typeof setup>) => c.answers.committed("(cough)"),
+			(c: ReturnType<typeof setup>) => c.answers.committed(""),
+			(c: ReturnType<typeof setup>) => c.answers.interrupted(),
+			// Muted, or the commit is lost.
+			(c: ReturnType<typeof setup>) => c.advance(UNCOMMITTED_WAIT_MS),
+			(c: ReturnType<typeof setup>) => (c.answers.sendNow(), c.advance(UNCOMMITTED_WAIT_MS)),
+		]) {
+			const c = setup();
+			c.answers.partial("something");
+			c.show(1);
+			c.answers.turnEnded("Take your time.", false);
+			c.advance(UNCOMMITTED_WAIT_MS - 1);
+			expect(c.spoken).toEqual([]);
+			nothing(c);
+			expect(c.spoken).toEqual(["Widget 1.", "Take your time."]);
+			c.answers.tutorSays({ kind: "feedback", text: "More." });
+			expect(c.spoken.at(-1)).toBe("More.");
+			expect(c.pending()).toBe(0);
+		}
+	});
+
+	test("what waited is dropped once what was said is sent, even with its end still under way", async () => {
+		for (const send of [
+			(c: ReturnType<typeof setup>) => c.advance(UNCOMMITTED_WAIT_MS),
+			(c: ReturnType<typeof setup>) => (c.answers.sendNow(), c.advance(SEND_NOW_WAIT_MS)),
+		]) {
+			const c = setup();
+			c.answers.committed("one");
+			c.answers.partial("two");
+			c.answers.tutorSays({ kind: "feedback", text: "Wait for me." });
+			send(c);
+			await tick();
+			expect(c.said).toEqual([["one", false]]);
+			c.advance(UNCOMMITTED_WAIT_MS);
+			expect(c.spoken).toEqual([]);
+			c.answers.tutorSays({ kind: "feedback", text: "Now." });
+			expect(c.spoken).toEqual(["Now."]);
+		}
+	});
+
+	test("\"Send now\" with a commit that never comes holds nothing back for ever, also while the server is asked", async () => {
+		const c = setup();
+		await c.utter("one");
+		c.goOn("two");
+		c.answers.committed("two");
+		c.answers.partial("three");
+		c.answers.sendNow();
+		c.advance(SEND_NOW_WAIT_MS);
+		await c.decide(true);
+		await tick();
+		c.advance(UNCOMMITTED_WAIT_MS);
+		c.answers.tutorSays({ kind: "feedback", text: "Heard you." });
+		expect(c.spoken).toEqual(["Heard you."]);
+	});
+
+	test("hanging up drops what waited", () => {
+		const c = setup();
+		c.answers.partial("something");
+		c.answers.tutorSays({ kind: "feedback", text: "Never read." });
+		c.answers.hangUp();
+		c.advance(UNCOMMITTED_WAIT_MS);
+		expect(c.spoken).toEqual([]);
+		expect(c.pending()).toBe(0);
 	});
 });
 
@@ -646,6 +864,23 @@ describe("speechQueue", () => {
 		await q.finish();
 		expect(q.played).toEqual(["One.", "Two.", "Three."]);
 		expect(q.active).toEqual([true, false]);
+	});
+	test("says when a text starts playing, or fails to", async () => {
+		const q = setup(["Bad."]);
+		const started: string[] = [];
+		q.queue.say("One.\nMore.", () => started.push("one"));
+		q.queue.say("Bad.", () => started.push("bad"));
+		q.queue.say("Two.", () => started.push("two"));
+		await tick();
+		expect(started).toEqual(["one"]);
+		await q.finish();
+		expect(started).toEqual(["one"]);
+		await q.finish();
+		expect(started).toEqual(["one", "bad", "two"]);
+		q.queue.say("Three.", () => started.push("three"));
+		q.queue.stop();
+		await tick();
+		expect(started).toHaveLength(3);
 	});
 	test("a failed chunk is reported and the rest goes on", async () => {
 		const q = setup(["Bad."]);
