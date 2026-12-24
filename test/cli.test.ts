@@ -110,3 +110,16 @@ test("update [--check]: its own command; --help wins; other arguments and option
 	expect(HELP).toContain("update");
 	expect(HELP).toContain("--check");
 });
+
+const voice = (...argv: string[]) => {
+	const c = parseCli(argv);
+	if (c.kind !== "run") throw new Error(c.kind);
+	return c.voice;
+};
+
+test("voice calls are on by default; --no-voice turns them off", () => {
+	expect(voice()).toBe(true);
+	expect(voice("--no-voice")).toBe(false);
+	expect(HELP).toContain("--no-voice");
+	expect(relaunchArgs(["--no-voice", "--open"])).toEqual(["--no-voice"]);
+});

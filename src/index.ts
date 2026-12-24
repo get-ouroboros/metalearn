@@ -27,8 +27,8 @@ import { compiled } from "@get-ouroboros/ouroboros-core/compiled";
 import pkg from "../package.json" with { type: "json" };
 import { banner, fitSize, formatHelp, formatRemote, formatRunning, printError, printStatus, printWarning } from "./banner.ts";
 import { type CliCommand, type CliConfig, CliError, HELP, parseCli, relaunchArgs } from "./cli.ts";
-import { AgyToolBridge, APP_NAME, createSessionManager, createTerminalRunner, deleteWorkspace, LearnStore, newWorkspaceChat, openPlanner, openStartSessions, openWorkspace, SessionStores, type SessionDeps } from "@get-ouroboros/metalearn-core";
-import { learnPage } from "@get-ouroboros/metalearn-server";
+import { AgyToolBridge, APP_NAME, CallRegistry, elevenLabsClient, secretsKeyStore, createSessionManager, createTerminalRunner, deleteWorkspace, LearnStore, newWorkspaceChat, openPlanner, openStartSessions, openWorkspace, SessionStores, type SessionDeps } from "@get-ouroboros/metalearn-core";
+import { learnPage, voicePageCsp, type VoiceOptions } from "@get-ouroboros/metalearn-server";
 import { vmPageCsp, vmPageHeaders } from "@get-ouroboros/metalearn-vm/server";
 
 /** The built page (`bun run build`). Without it the server answers that the web UI is not built. */
@@ -136,7 +136,10 @@ const settings = new SettingsStore(settingsPath(APP_NAME));
 const agyBridge = new AgyToolBridge();
 // The limit for the files of messages and of courses: the Settings page's, or none in dev mode.
 const maxFileBytes = () => (unlimitedUploads ? Infinity : settings.get().maxUploadMB * 1024 * 1024);
+// Voice calls, unless --no-voice. The key is entered in the page and kept in the OS's secure storage, read only once asked.
+const voice: VoiceOptions | undefined = cfg.voice ? { keys: secretsKeyStore(), client: elevenLabsClient(), calls: new CallRegistry() } : undefined;
 const deps: SessionDeps = {
+	...(voice && { voiceCalls: voice.calls }),
 	agy: agyBridge,
 	store,
 	tutor: { spec: cfg.model, effort: cfg.effort },
@@ -190,7 +193,12 @@ process.on("unhandledRejection", crash);
 // The learner's shells for terminal exercises; --no-run-code turns them off.
 const terminal = cfg.code === "off" ? undefined : createTerminalRunner();
 process.on("exit", () => terminal?.closeAll());
-const page = learnPage(store, { sessions, agyTools: agyBridge, terminal, vm: cfg.vm, demos: !compiled, maxFileBytes, openWorkspace: (id) => openWorkspace(deps, sessions, id), newChat: (id) => newWorkspaceChat(deps, sessions, id), openPlanner: (id) => openPlanner(deps, sessions, id), deleteWorkspace: (id) => deleteWorkspace(deps, sessions, id, undefined, { replace: true }), onError: (e) => printWarning(e.message) });
+const page = learnPage(store, { sessions, agyTools: agyBridge, terminal, vm: cfg.vm, demos: !compiled, ...(voice && { voice }), maxFileBytes, openWorkspace: (id) => openWorkspace(deps, sessions, id), newChat: (id) => newWorkspaceChat(deps, sessions, id), openPlanner: (id) => openPlanner(deps, sessions, id), deleteWorkspace: (id) => deleteWorkspace(deps, sessions, id, undefined, { replace: true }), onError: (e) => printWarning(e.message) });
+/** The page's policy: the VM's and voice calls' additions, as each is on. */
+const contentSecurityPolicy: typeof vmPageCsp = (d) => {
+	const withVm = cfg.vm ? vmPageCsp(d) : d;
+	return voice ? voicePageCsp(withVm) : withVm;
+};
 const isPortTaken = (e: unknown) => (e as { code?: string }).code === "EADDRINUSE";
 // Set when a /restart or a quit begins; the key handler, rebuild and restart check it.
 let quitting = false;
@@ -225,7 +233,8 @@ const serve = (p: number) =>
 		version: pkg.version,
 		remoteControl: remote,
 		extensions: [page.extension],
-		...(cfg.vm && { contentSecurityPolicy: vmPageCsp, pageHeaders: vmPageHeaders }),
+		contentSecurityPolicy,
+		...(cfg.vm && { pageHeaders: vmPageHeaders }),
 		onConnect: page.onConnect,
 		onMessage: page.onMessage,
 		// /restart: from source, rebuild the web UI, then relaunch on the same URL; the binary only relaunches into an
