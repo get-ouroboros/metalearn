@@ -44,14 +44,14 @@
     "prismjs": "^1.30.0"
   },
   "devDependencies": {
-    "@get-ouroboros/ouroboros-client": "^7.21.0",
-    "@get-ouroboros/ouroboros-protocol": "^7.21.0",
-    "@get-ouroboros/ouroboros-web": "^7.21.0",
+    "@get-ouroboros/ouroboros-client": "^7.24.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.24.0",
+    "@get-ouroboros/ouroboros-web": "^7.24.0",
     "vite": "^8.4.2"
   },
   "peerDependencies": {
-    "@get-ouroboros/ouroboros-client": "^7.21.0",
-    "@get-ouroboros/ouroboros-protocol": "^7.21.0",
-    "@get-ouroboros/ouroboros-web": "^7.21.0"
+    "@get-ouroboros/ouroboros-client": "^7.24.0",
+    "@get-ouroboros/ouroboros-protocol": "^7.24.0",
+    "@get-ouroboros/ouroboros-web": "^7.24.0"
   }
 }
