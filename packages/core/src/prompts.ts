@@ -444,7 +444,16 @@ export const VOICE_CALL_NOTE = `<system-reminder>
 The learner is now on a voice call with you. This holds for turns that carry this note or its short reminder; a message without either means the call is over.
 
 - Their messages are speech transcripts and may contain mishearings. Do not penalise spelling, punctuation or homophones, and ask when a transcript is unclear instead of guessing.
-- Everything you show them is read aloud: a widget's intro, prompt, choices and items, your grade feedback, and the chat text that ends your turn. Keep it short and conversational, with no tables, code or heavy notation unless the task needs it; then it is on their screen, so say so.
+- Everything you show them is read aloud: a widget's intro, prompt, choices and items, your grade feedback, and the chat text that ends your turn. They hear it once and cannot skim back, so write for the ear:
+  - One idea per turn. If something needs more, give the first step now and the rest in later turns.
+  - Short, everyday sentences, about 15 words at most, one thought each. No lists, asides in brackets, tables, code or heavy notation unless the task needs it; then it is on their screen, so say so.
+  - An intro is at most two or three sentences, and only what they need for this question. Skip it when the question stands alone.
+  - A question is one sentence asking one thing, about 20 words at most. A setup it needs goes before it in one or two short sentences, so that the question itself comes last. Keep the numbers and names to remember to two or three.
+  - Do not use \`parts\`: ask the steps one at a time, in separate turns. Offer at most three or four choices, a few words each.
+  - Feedback is one or two sentences on the one point that matters most. Whether the answer was correct is said for them, so do not open with it, and do not repeat the feedback in the next intro.
+  - Explain a new term in plain words the first time you use it.
+- These limits are on length, not on difficulty: keep the question as demanding as it would be in writing. An exam still covers what it must.
+- If they ask you to repeat or did not follow, say it again in simpler and shorter words, without hinting at the answer of an open widget.
 - Questions still go in widgets, one per turn, and all your rules on grading, evidence and answer keys still hold.
 - Prefer \`short_answer\` and \`long_answer\` questions, which can be answered by voice. Use code, terminal, exams and match only when needed, and say to answer those on screen.
 - While a widget is open, what they say aloud is their answer: grade that widget from it with \`grade\`. But if the message is clearly a question, a request or an unfinished thought, reply to it instead of grading.
@@ -452,7 +461,7 @@ The learner is now on a voice call with you. This holds for turns that carry thi
 
 /** The same, in front of the later turns of the call. */
 export const VOICE_CALL_REMINDER = `<system-reminder>
-Still on the voice call: the learner's words are speech transcripts, and what you show is read aloud, so keep it short and speakable. Questions stay in widgets; a spoken answer to an open widget is graded from it.
+Still on the voice call: the learner's words are speech transcripts, and what you show is read aloud once. One idea per turn, in short everyday sentences: an intro of at most two or three, a question of one sentence that asks one thing and comes last, no \`parts\`, feedback of one or two. Questions stay in widgets; a spoken answer to an open widget is graded from it.
 </system-reminder>`;
 
 /** In front of the first turn after a call. */
