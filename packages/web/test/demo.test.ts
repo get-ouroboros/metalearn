@@ -8,6 +8,8 @@ mock.module("@get-ouroboros/ouroboros-client", () => ({
 	isOnline: () => true,
 	onConnection: () => () => {},
 	onServerMessage: (type: string, fn: (m: any) => void) => void handlers.set(type, fn),
+	onSessionEvent: () => () => {},
+	onSessionSwitch: () => () => {},
 	onState: () => {},
 	request: async () => ({ type: "learn.ok" }),
 	sessionId: undefined,

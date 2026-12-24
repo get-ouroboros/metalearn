@@ -3,6 +3,8 @@ import { beforeAll, expect, mock, test } from "bun:test";
 
 const handlers = new Map<string, (m: any) => void>();
 let connection: (online: boolean) => void = () => {};
+let sessionEvent: (e: any) => void = () => {};
+let sessionSwitch: () => void = () => {};
 const sent: any[] = [];
 const switched: string[] = [];
 /** How the next request is answered; default: learn.ok at once. */
@@ -14,6 +16,8 @@ mock.module("@get-ouroboros/ouroboros-client", () => ({
 		return () => {};
 	},
 	onServerMessage: (type: string, fn: (m: any) => void) => void handlers.set(type, fn),
+	onSessionEvent: (fn: (e: any) => void) => void (sessionEvent = fn),
+	onSessionSwitch: (fn: () => void) => void (sessionSwitch = fn),
 	onState: () => {},
 	request: (msg: any, opts?: { signal?: AbortSignal }) => {
 		sent.push(msg);
@@ -139,4 +143,29 @@ test("openPlanner switches to the session the server names", async () => {
 	expect(sent.at(-1)).toEqual({ type: "learn.openPlanner", workspaceId: "w1" });
 	expect(switched).toEqual(["p"]);
 	answer = async () => ({ type: "learn.ok" });
+});
+
+test("spoken keeps the shown chat's lines, and is fresh only once a snapshot follows the history", () => {
+	const said = (text: string, ts: number) => ({ type: "user", role: "tutor", source: "chat", hidden: true, text: `<spoken>\n${text}\n</spoken>`, ts });
+	const replay = (sessionId: string, events: object[]) => handlers.get("replay")!({ type: "replay", sessionId, events });
+	const snapshot = () => ({ workspace: { id: "w1", dir: "/r/w1" }, widgets: [] }) as any;
+	const texts = () => state.spoken().lines.map((l) => l.text);
+	let changes = 0;
+	const off = state.onSpokenChange(() => changes++);
+	state.learn.currentId = "w1";
+	state.learn.snapshots.set("w1", snapshot());
+	replay("a", [said("one", 1)]);
+	expect(texts()).toEqual(["one"]);
+	expect(state.spoken()).toMatchObject({ sessionId: "a", fresh: false });
+	state.learn.snapshots.set("w1", snapshot());
+	expect(state.spoken().fresh).toBe(true);
+	sessionEvent(said("two", 2));
+	sessionEvent({ type: "turn-start", role: "tutor" });
+	expect(texts()).toEqual(["one", "two"]);
+	expect(changes).toBe(2);
+	sessionSwitch();
+	expect(state.spoken()).toMatchObject({ lines: [], sessionId: undefined });
+	expect(changes).toBe(3);
+	off();
+	state.learn.snapshots.delete("w1");
 });

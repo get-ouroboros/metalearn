@@ -1,11 +1,12 @@
 // The client store: the workspaces list, the snapshots by workspace id, and which workspace the viewed session is in.
 // Fed by the server's learn.* messages and upstream's session state (its cwd). Components subscribe and re-render.
 
-import type { SessionState, SessionSummary } from "@get-ouroboros/ouroboros-protocol";
+import type { SessionEvent, SessionState, SessionSummary } from "@get-ouroboros/ouroboros-protocol";
 import { MAX_ATTACHMENTS_BYTES } from "@get-ouroboros/ouroboros-protocol/types";
-import { isOnline, onConnection, onServerMessage, onState, request, sessionId, switchSession } from "@get-ouroboros/ouroboros-client";
-import { DEFAULT_REFERENCE_BYTES, type LearnClientMessage, type LearnServerMessage, type PlanSnapshot, type WorkspaceSnapshot, type WorkspaceSummary } from "@get-ouroboros/metalearn-protocol";
+import { isOnline, onConnection, onServerMessage, onSessionEvent, onSessionSwitch, onState, request, sessionId, switchSession } from "@get-ouroboros/ouroboros-client";
+import { DEFAULT_REFERENCE_BYTES, type LearnClientMessage, type LearnServerMessage, type PlanSnapshot, TUTOR, type WorkspaceSnapshot, type WorkspaceSummary } from "@get-ouroboros/metalearn-protocol";
 import { isLobby, workspaceForCwd } from "./learn.ts";
+import { spokenTracker } from "./voice-call.ts";
 
 type Listener = () => void;
 
@@ -54,8 +55,8 @@ export function subscribe(fn: Listener): () => void {
 	listeners.add(fn);
 	return () => void listeners.delete(fn);
 }
-function notify() {
-	for (const fn of Array.from(listeners)) {
+function notify(to = listeners) {
+	for (const fn of Array.from(to)) {
 		try {
 			fn();
 		} catch (e) {
@@ -72,6 +73,29 @@ export const inLobby = () => isLobby(learn.cwd, learn.root);
 
 /** The session the page shows: the URL's, else the first one the server listed (what it picks when the URL names none). */
 export const currentSessionId = () => sessionId ?? learn.sessions[0]?.id;
+
+const speech = spokenTracker(TUTOR);
+/** The chat the spoken lines are of. */
+let speechSession: string | undefined;
+/** The snapshots held when the chat's history arrived. */
+let heldAtReplay = new WeakSet<WorkspaceSnapshot>();
+const speechListeners = new Set<Listener>();
+
+/**
+ * What the learner said in the shown chat's voice calls, and that chat (undefined while its history has not arrived).
+ * `fresh`: the current snapshot came after the history. One held before may miss a closed-book test opened since (the
+ * server sends a new one after the history).
+ */
+export function spoken() {
+	const snapshot = currentSnapshot();
+	return { lines: speech.lines, sessionId: speechSession, fresh: !!snapshot && !heldAtReplay.has(snapshot) };
+}
+
+/** Calls `fn` when the spoken lines may have changed; `subscribe` does not report them. Returns the unsubscribe function. */
+export function onSpokenChange(fn: Listener): () => void {
+	speechListeners.add(fn);
+	return () => void speechListeners.delete(fn);
+}
 
 /** Opens the workspace's session (its live or latest one, else a new one) and switches the page to it. */
 export async function openWorkspace(workspaceId: string): Promise<void> {
@@ -269,6 +293,21 @@ export function initState() {
 		learn.demos = m.demos;
 		learn.voice = m.voice === true;
 		notify();
+	});
+	onServerMessage<{ type: "replay"; events: SessionEvent[]; sessionId: string }>("replay", (m) => {
+		speechSession = m.sessionId;
+		heldAtReplay = new WeakSet(learn.snapshots.values());
+		speech.reset(m.events);
+		notify(speechListeners);
+	});
+	onSessionEvent((e) => {
+		if (speech.event(e)) notify(speechListeners);
+	});
+	// The previous chat's lines go at once.
+	onSessionSwitch(() => {
+		speechSession = undefined;
+		speech.reset();
+		notify(speechListeners);
 	});
 	onState((state: SessionState) => {
 		learn.cwd = state.cwd;

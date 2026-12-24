@@ -1,24 +1,16 @@
 // The voice call transcript: what the learner said in the shown chat's calls, above the call bar (the composer when there
-// is none). learn.say sends speech as hidden messages, so the chat has no bubbles for it; this lists them, from the
-// replayed history and the live events. It stays after a call and returns after a reload.
+// is none). learn.say sends speech as hidden messages, so the chat has no bubbles for it; this lists them (the lines are
+// kept by metalearn-client's state.ts). It stays after a call and returns after a reload.
 
-import { onServerMessage, onSessionEvent, onSessionSwitch } from "@get-ouroboros/ouroboros-client";
-import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
+import { onSessionSwitch } from "@get-ouroboros/ouroboros-client";
 import { el } from "@get-ouroboros/ouroboros-web/ui";
 import { primaryPane } from "@get-ouroboros/ouroboros-web/extend";
-import { currentSnapshot, learn, type SpokenLine, spokenShown, spokenTracker, subscribe } from "@get-ouroboros/metalearn-client";
-import { openClosedBook, TUTOR, type WorkspaceSnapshot } from "@get-ouroboros/metalearn-protocol";
+import { currentSnapshot, onSpokenChange, spoken, type SpokenLine, spokenShown, subscribe } from "@get-ouroboros/metalearn-client";
+import { openClosedBook } from "@get-ouroboros/metalearn-protocol";
 import s from "./call.module.css";
 
 /** Scrolled this close to the end still counts as at the end. */
 const END_SLACK_PX = 8;
-
-const tracker = spokenTracker(TUTOR);
-/** The chat the tracker's lines are of. */
-let sessionId: string | undefined;
-/** The snapshots held when the history arrived: they may miss a closed-book test opened since, so none of them counts
- *  (the server sends a fresh one after the history). */
-let stale = new WeakSet<WorkspaceSnapshot>();
 
 let bar: HTMLElement;
 let block: HTMLDetailsElement;
@@ -67,8 +59,9 @@ function row(line: SpokenLine): HTMLLIElement {
 export function placeTranscript() {
 	const form = document.body.dataset.view === "settings" ? undefined : primaryPane()?.send.closest("form");
 	const snapshot = currentSnapshot();
-	// Without a current snapshot a closed-book test can't be ruled out.
-	const lines = form && snapshot && !stale.has(snapshot) ? spokenShown(tracker.lines, openClosedBook(snapshot.widgets), sessionId) : [];
+	const said = spoken();
+	// Without a fresh snapshot a closed-book test can't be ruled out.
+	const lines = form && snapshot && said.fresh ? spokenShown(said.lines, openClosedBook(snapshot.widgets), said.sessionId) : [];
 	if (!form || !lines.length) return block.remove();
 	const next = bar.parentElement === form.parentElement ? bar : form;
 	const moved = block.nextElementSibling !== next;
@@ -93,22 +86,10 @@ export function transcriptCall(on: boolean) {
 export function initTranscript(callBar: HTMLElement) {
 	bar = callBar;
 	build();
-	onServerMessage<{ type: "replay"; events: SessionEvent[]; sessionId: string }>("replay", (m) => {
-		sessionId = m.sessionId;
-		stale = new WeakSet(learn.snapshots.values());
-		tracker.reset(m.events);
-		placeTranscript();
-	});
-	onSessionEvent((e) => {
-		if (tracker.event(e)) placeTranscript();
-	});
-	// The previous chat's lines go at once.
+	onSpokenChange(placeTranscript);
 	onSessionSwitch(() => {
-		sessionId = undefined;
-		tracker.reset();
 		block.open = false;
 		follow = true;
-		placeTranscript();
 	});
 	subscribe(placeTranscript);
 	new MutationObserver(placeTranscript).observe(document.body, { attributes: true, attributeFilter: ["data-view"] });
