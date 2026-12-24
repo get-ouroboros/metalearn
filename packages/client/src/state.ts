@@ -248,6 +248,7 @@ export function initState() {
 	onServerMessage("learn.voiceStatus", () => {});
 	onServerMessage("learn.voices", () => {});
 	onServerMessage("learn.call", () => {});
+	onServerMessage("learn.resumed", () => {});
 	onServerMessage<{ type: "sessions"; sessions: SessionSummary[] }>("sessions", (m) => {
 		learn.sessions = m.sessions.map(({ id, cwd, busy }) => ({ id, cwd, busy }));
 		syncPlan();

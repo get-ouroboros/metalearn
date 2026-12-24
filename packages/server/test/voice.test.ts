@@ -57,7 +57,7 @@ function setup({ key, managed, persists = true, off = false }: { key?: string; m
 	];
 	const page = learnPage(store, {
 		sessions: {
-			all: (principal) => live.filter((s) => principal === undefined || s.owner === principal).map((s) => ({ id: s.id, owner: s.owner, session: { cwd: s.cwd, busy: false, rename: () => {}, after: async (role, text, _i, _f, options) => void said.push({ id: s.id, role, text, options }) } })),
+			all: (principal) => live.filter((s) => principal === undefined || s.owner === principal).map((s) => ({ id: s.id, owner: s.owner, session: { cwd: s.cwd, busy: false, rename: () => {}, stop: async () => {}, history: () => [], after: async (role, text, _i, _f, options) => void said.push({ id: s.id, role, text, options }) } })),
 		},
 		openWorkspace: () => ({ sessionId: "x" }),
 		newChat: () => ({ sessionId: "x" }),
@@ -83,7 +83,7 @@ test("without voice: not offered, every message refused, no speech route", async
 	const sent: any[] = [];
 	page.onConnect((m) => sent.push(m), { sessionId: "a1", principal: "alice", session: { cwd: store.dirOf(alice.id) } });
 	expect(sent[0]).toEqual({ type: "learn.config", demos: false });
-	for (const type of ["voiceStatus", "setVoiceKey", "removeVoiceKey", "listVoices", "startCall", "renewCall", "endCall", "say"])
+	for (const type of ["voiceStatus", "setVoiceKey", "removeVoiceKey", "listVoices", "startCall", "renewCall", "endCall", "say", "resumeSay"])
 		await expect(send({ type: `learn.${type}`, ...chat, key: "k", text: "hi" })).rejects.toThrow("Voice calls are off");
 	expect(extension.onRequest).toBeUndefined();
 });
@@ -141,6 +141,10 @@ test("a call: start, renew, say as hidden speech, end", async () => {
 	expect(said).toEqual([{ id: "a1", role: TUTOR, text: spokenMessage("clear the air"), options: { hidden: true } }]);
 	await expect(send({ type: "learn.say", ...chat, text: " // " })).rejects.toThrow("empty");
 	await expect(send({ type: "learn.say", ...chat, text: "a".repeat(MAX_SAY_CHARS + 1) })).rejects.toThrow("at most");
+	await send({ type: "learn.say", ...chat, text: "all of it", replaces: true });
+	expect(said.at(-1)!.text).toBe(spokenMessage("all of it", true));
+	// An idle session has no turn to stop.
+	expect(await send({ type: "learn.resumeSay", ...chat })).toEqual({ type: "learn.resumed", stopped: false });
 	await send({ type: "learn.endCall", ...chat });
 	expect(calls.active("a1")).toBe(false);
 });
@@ -166,7 +170,7 @@ test("a call that can't start is not on; a failed token renewal keeps it; an end
 test("a call is only in the user's own chat of their own workspace", async () => {
 	const { send, chat, calls, said } = setup({ key: "sk" });
 	await send({ type: "learn.startCall", ...chat });
-	for (const type of ["startCall", "renewCall", "endCall", "say"]) {
+	for (const type of ["startCall", "renewCall", "endCall", "say", "resumeSay"]) {
 		// bob naming alice's workspace and chat
 		await expect(send({ type: `learn.${type}`, ...chat, text: "hi" }, "bob")).rejects.toThrow("There is no workspace");
 		// alice's workspace with bob's chat
@@ -230,6 +234,90 @@ test("embedded: off by default; on adds its socket before the host's policy", as
 	const post = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "" }) };
 	expect((await on.request(SPEECH_PATH, post)).status).toBe(401);
 	expect((await on.request(`${SPEECH_PATH}?token=${on.m.token}`, post)).status).toBe(400);
+});
+
+/** A tutor whose turns go on until the test ends them, or they are interrupted, after which they take a moment to end. */
+class HeldTutor extends FakeTutor {
+	private end?: (stopReason: string) => void;
+	override async send(prompt: string) {
+		this.prompts.push(prompt);
+		const stopReason = await new Promise<string>((resolve) => (this.end = resolve));
+		return { text: "", stopReason };
+	}
+	finish() {
+		this.end?.("end_turn");
+		this.end = undefined;
+	}
+	override async interrupt() {
+		const end = this.end;
+		this.end = undefined;
+		setTimeout(() => end?.("cancelled"), 60);
+	}
+}
+
+test("embedded: a turn answering speech is stopped, and what is said next gets a turn of its own", async () => {
+	// The call's token is the only thing asked of ElevenLabs here: answered locally.
+	const real = globalThis.fetch;
+	globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => (String(input instanceof Request ? input.url : input).startsWith("https://api.elevenlabs.io/") ? Promise.resolve(Response.json({ token: "t" })) : real(input, init))) as typeof fetch;
+	cleanups.push(() => void (globalThis.fetch = real));
+	const tutors: HeldTutor[] = [];
+	const { m } = await start({ voice: { apiKey: "host-key" }, createTutor: (o) => (tutors.push(new HeldTutor(o)), tutors.at(-1)!) });
+	const workspace = m.store.createWorkspace({ name: "Algebra", goal: "groups" });
+	const { sessionId } = m.open(workspace.id);
+	const session = m.sessions.all().find((e) => e.id === sessionId)!.session;
+	const tutor = () => tutors.find((t) => t.opts.cwd.startsWith(m.store.dirOf(workspace.id)))!;
+
+	const ws = new WebSocket(`ws://127.0.0.1:${m.port}/ws?session=${sessionId}&token=${m.token}`, { headers: { origin: `http://127.0.0.1:${m.port}` } } as never);
+	cleanups.push(() => ws.close());
+	const got: any[] = [];
+	ws.onmessage = (e) => void got.push(JSON.parse(String(e.data)));
+	await new Promise((resolve) => (ws.onopen = resolve));
+	const until = async (ok: () => unknown) => {
+		for (let i = 0; i < 300 && !ok(); i++) await Bun.sleep(10);
+		expect(ok()).toBeTruthy();
+	};
+	let n = 0;
+	const send = async (type: string, extra: object = {}) => {
+		const id = `r${++n}`;
+		ws.send(JSON.stringify({ type, id, workspaceId: workspace.id, sessionId, ...extra }));
+		await until(() => got.some((g) => g.id === id));
+		return got.find((g) => g.id === id);
+	};
+	await send("learn.startCall");
+
+	await send("learn.say", { text: "it is" });
+	await until(() => tutor()?.prompts.length === 1);
+	expect(await send("learn.resumeSay")).toEqual({ type: "learn.resumed", id: expect.any(String), stopped: true } as never);
+	// Sent while the stopped turn winds down: it waits for the end rather than being left as a note.
+	expect(session.busy).toBe(true);
+	expect((await send("learn.say", { text: "it is blue", replaces: true })).type).toBe("learn.ok");
+	await until(() => tutor().prompts.length === 2);
+	expect(tutor().prompts[1]).toContain(spokenMessage("it is blue", true));
+	expect(tutor().prompts[1]).not.toContain("Note from the user");
+	// An answer that replaced one can be replaced too.
+	expect((await send("learn.resumeSay")).stopped).toBe(true);
+	await send("learn.say", { text: "it is blue, mostly", replaces: true });
+	await until(() => tutor().prompts.length === 3);
+	tutor().finish();
+	await until(() => !session.busy);
+	expect((await send("learn.resumeSay")).stopped).toBe(false);
+
+	// Busy with other work: the speech waits behind it, and that work is not stopped.
+	void session.after(TUTOR, "grade this", undefined, undefined, { hidden: true });
+	await until(() => tutor().prompts.length === 4);
+	await send("learn.say", { text: "hello" });
+	expect((await send("learn.resumeSay")).stopped).toBe(false);
+	tutor().finish();
+	await until(() => tutor().prompts.length === 5);
+	expect(tutor().prompts[4]).toContain(spokenMessage("hello"));
+	// Something queued behind the speech: stopping would leave it without a turn.
+	void session.after(TUTOR, "submitted", undefined, undefined, { hidden: true });
+	await until(() => session.history().some((e) => e.type === "user" && e.text === "submitted"));
+	expect((await send("learn.resumeSay")).stopped).toBe(false);
+	tutor().finish();
+	await until(() => tutor().prompts.length === 6);
+	tutor().finish();
+	await until(() => !session.busy);
 });
 
 test("embedded: one keychain can't serve several users, a host's key can", async () => {

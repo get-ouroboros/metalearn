@@ -1,8 +1,9 @@
 // The voice call with the tutor: the composer's "Call" button and the call bar above the composer. The learner's speech
 // is transcribed by ElevenLabs (call-mic.ts, call-stt.ts) and sent to the tutor as their message (learn.say), listed in
 // the voice call transcript above the bar (call-transcript.ts) rather than as chat bubbles; what the tutor writes and
-// shows is read aloud (call-tts.ts). The logic without a browser is in metalearn-client (voice.ts,
-// voice-call.ts). At most one call at a time; it ends when the page leaves its chat.
+// shows is read aloud (call-tts.ts). Going on talking before the tutor answers takes the sent answer back (callAnswers).
+// The logic without a browser is in metalearn-client (voice.ts, voice-call.ts). At most one call at a time; it ends when
+// the page leaves its chat.
 
 import { onConnection, onSessionEvent, onSessionSwitch, primaryRole, storageKey } from "@get-ouroboros/ouroboros-client";
 import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
@@ -11,6 +12,7 @@ import { type ActionButton, addComposerButton, primaryPane } from "@get-ouroboro
 import {
 	ask,
 	CALL_STATUS_TEXT,
+	callAnswers,
 	callDuration,
 	callStatus,
 	chatText,
@@ -19,12 +21,11 @@ import {
 	isMeaningful,
 	isRealSpeech,
 	learn,
-	outbox,
 	reconnectDelay,
+	RESUME_TIMEOUT_MS,
 	speechQueue,
 	subscribe,
 	type SttMessage,
-	utteranceJoiner,
 	viewedSessionBusy,
 	widgetTracker,
 } from "@get-ouroboros/metalearn-client";
@@ -72,11 +73,10 @@ interface Call {
 	waiting: boolean;
 	backlog: ArrayBuffer[];
 	timers: { retry?: ReturnType<typeof setTimeout>; renew?: ReturnType<typeof setInterval>; tick?: ReturnType<typeof setInterval>; offline?: ReturnType<typeof setTimeout>; note?: ReturnType<typeof setTimeout> };
-	sending: number;
 	voiceId?: string;
 	queue: ReturnType<typeof speechQueue<AudioBuffer>>;
-	joiner: ReturnType<typeof utteranceJoiner>;
-	outbox: ReturnType<typeof outbox>;
+	/** What the learner says, on its way to the tutor. */
+	answers: ReturnType<typeof callAnswers>;
 	chat: ReturnType<typeof chatText>;
 }
 
@@ -155,12 +155,12 @@ function render() {
 	if (!c) return;
 	const speaking = c.queue.active;
 	const connection = !c.on ? "connecting" : c.liveSince === undefined ? "reconnecting" : "live";
-	const status = callStatus({ connection, speaking, thinking: c.sending > 0 || viewedSessionBusy(), muted: c.muted });
+	const status = callStatus({ connection, speaking, thinking: c.answers.sending > 0 || viewedSessionBusy(), muted: c.muted });
 	statusText.dataset.status = status;
 	setText(statusText, CALL_STATUS_TEXT[status]);
 	setText(time, c.on ? callDuration(Date.now() - c.on.startedAt) : "");
 	// Everything not sent yet: what is held for the rest of the answer, then what is being heard.
-	const unsent = [c.joiner.held, c.partial].filter(Boolean).join(" ");
+	const unsent = [c.answers.held, c.partial].filter(Boolean).join(" ");
 	if (partial.textContent !== unsent) {
 		const words = el("bdi", null, unsent);
 		partial.replaceChildren(...(unsent ? [words] : []));
@@ -172,7 +172,7 @@ function render() {
 	// The button about to go takes the focus along.
 	if (!speaking && document.activeElement === skip) mute.focus();
 	skip.hidden = !speaking;
-	const pending = !!c.joiner.held || isMeaningful(c.partial);
+	const pending = !!c.answers.held || isMeaningful(c.partial);
 	if (!pending && document.activeElement === sendHeld) mute.focus();
 	sendHeld.hidden = !pending;
 	voices.hidden = !voices.options.length;
@@ -204,8 +204,8 @@ function hangUp(c: Call, reason?: string) {
 	clearInterval(c.timers.tick);
 	clearTimeout(c.timers.offline);
 	clearTimeout(c.timers.note);
-	c.joiner.cancel();
-	c.outbox.clear();
+	// Before the call is ended: it may still have an answer to send.
+	c.answers.hangUp();
 	c.queue.stop();
 	c.stt?.close();
 	c.mic?.close();
@@ -236,7 +236,7 @@ function toggleMute() {
 function sendNow() {
 	const c = call;
 	if (!c) return;
-	if (c.joiner.sendNow()) c.stt?.commit();
+	if (c.answers.sendNow()) c.stt?.commit();
 	render();
 }
 
@@ -256,12 +256,12 @@ function onStt(c: Call, m: SttMessage) {
 	} else if (m.kind === "partial") {
 		if (c.muted) return;
 		c.partial = m.text;
-		c.joiner.partial(m.text);
+		c.answers.partial(m.text);
 		// Barge-in: the learner talking over the tutor silences it.
 		if (c.queue.active && isRealSpeech(m.text)) c.queue.stop();
 	} else if (m.kind === "committed") {
 		c.partial = "";
-		c.joiner.committed(m.text);
+		c.answers.committed(m.text);
 	} else if (m.fatal) return hangUp(c, m.message);
 	// commit_throttled: "Send now" asked for a commit too soon; the silence commits it anyway.
 	else if (!["insufficient_audio_activity", "session_time_limit_exceeded", "commit_throttled"].includes(m.code)) warn(c, m.message);
@@ -280,7 +280,7 @@ function begin(c: Call) {
 
 function readWidgets(c: Call) {
 	const snapshot = learn.snapshots.get(c.workspaceId);
-	if (snapshot && c.on) for (const text of c.on.news(snapshot)) c.queue.say(text);
+	if (snapshot && c.on) for (const text of c.on.news(snapshot)) c.answers.tutorSays(text);
 }
 
 /** Gets a token and opens the transcription socket. */
@@ -305,7 +305,7 @@ function dropped(c: Call) {
 	c.liveSince = undefined;
 	c.stt = undefined;
 	c.partial = "";
-	c.joiner.interrupted();
+	c.answers.interrupted();
 	retry(c);
 	render();
 }
@@ -415,26 +415,23 @@ async function start() {
 		waiting: false,
 		backlog: [],
 		timers: {},
-		sending: 0,
 		queue: speechQueue<AudioBuffer>({
 			fetch: (text, signal) => fetchSpeech(ctx, { text, ...(c.voiceId && { voiceId: c.voiceId }) }, signal),
 			play: (audio) => playSpeech(ctx, audio),
 			onActive: () => render(),
 			onError: (e) => warn(c, `Couldn't speak: ${message(e)}`),
 		}),
-		joiner: utteranceJoiner((text) => {
-			c.sending++;
-			render();
-			void c.outbox.add(text).finally(() => {
-				c.sending--;
-				render();
-			});
+		answers: callAnswers({
+			say: (text, replaces) => ask({ type: "learn.say", workspaceId, sessionId, text, ...(replaces && { replaces }) }),
+			stopTurn: async () => {
+				const reply = await ask<LearnServerMessage & { type: "learn.resumed" }>({ type: "learn.resumeSay", workspaceId, sessionId }, { timeoutMs: RESUME_TIMEOUT_MS });
+				return reply.stopped;
+			},
+			speak: (text) => c.queue.say(text),
+			isOnline: () => learn.online,
+			onError: (e) => warn(c, `Not sent: ${message(e)}`),
+			onChange: () => render(),
 		}),
-		outbox: outbox(
-			(text) => ask({ type: "learn.say", workspaceId, sessionId, text }),
-			() => learn.online,
-			(e) => warn(c, `Not sent: ${message(e)}`),
-		),
 		chat: chatText(),
 	};
 	call = c;
@@ -499,7 +496,7 @@ function hear(e: SessionEvent) {
 	if (!c) return;
 	const text = c.chat.event(e, primaryRole());
 	// A turn that ends before the call is on (the key or microphone prompt is open) is not read.
-	if (text && c.on) c.queue.say(text);
+	if (e.type === "turn-end" && e.role === primaryRole()) c.answers.turnEnded(c.on ? text : undefined, e.stopReason === "cancelled");
 	render();
 }
 
@@ -517,6 +514,7 @@ export function initCall(): void {
 		if (!c) return updateButton();
 		if (!online) {
 			c.chat.reset();
+			c.answers.disconnected();
 			// Each failed reconnection reports the drop again: the limit counts from the first.
 			c.timers.offline ??= setTimeout(() => hangUp(c, "Lost the connection to metalearn."), OFFLINE_LIMIT_MS);
 			return;
@@ -525,7 +523,7 @@ export function initCall(): void {
 		c.timers.offline = undefined;
 		// The call first: a restarted server refuses what is said before it knows of the call again.
 		void (c.on ? renew(c) : Promise.resolve()).then(() => {
-			if (call === c) void c.outbox.flush();
+			if (call === c) void c.answers.flush();
 		});
 		if (c.waiting) {
 			c.waiting = false;

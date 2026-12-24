@@ -737,8 +737,13 @@ export type LearnClientMessage =
 	| { type: "learn.renewCall"; id?: string; workspaceId: string; sessionId: string }
 	| { type: "learn.endCall"; id?: string; workspaceId: string; sessionId: string }
 	/** What the learner said in a call (the transcript): sent to the tutor as their message, wrapped by spokenMessage and
-	 *  hidden (no chat bubble: the page lists it in the voice call transcript). Replies learn.ok. */
-	| { type: "learn.say"; id?: string; workspaceId: string; sessionId: string; text: string };
+	 *  hidden (no chat bubble: the page lists it in the voice call transcript). `replaces`: the learner went on talking and
+	 *  this is their whole answer, in place of what they said last (learn.resumeSay). Replies learn.ok, after a turn being
+	 *  stopped has ended. */
+	| { type: "learn.say"; id?: string; workspaceId: string; sessionId: string; text: string; replaces?: true }
+	/** The learner went on talking before the tutor answered: stop the turn answering what they last said, and only that
+	 *  one (not when the tutor is busy with anything else, or has more waiting). Replies learn.resumed. */
+	| { type: "learn.resumeSay"; id?: string; workspaceId: string; sessionId: string };
 
 /** A voice the tutor can speak with (ElevenLabs). */
 export interface VoiceInfo {
@@ -757,10 +762,14 @@ export interface SpeechRequest {
 export const MAX_SPEECH_CHARS = 2000;
 /** The most characters one learn.say may have. */
 export const MAX_SAY_CHARS = 20_000;
-/** A call's transcript as the message the tutor gets: the tags tell speech from what was typed. */
-export const spokenMessage = (text: string) => `<spoken>\n${text}\n</spoken>`;
+/** A call's transcript as the message the tutor gets: the tags tell speech from what was typed. `replaces`: it is the
+ *  learner's whole answer, in place of the spoken message before it. */
+export const spokenMessage = (text: string, replaces = false) => `<spoken${replaces ? ' replaces="previous"' : ""}>\n${text}\n</spoken>`;
+const SPOKEN = /^<spoken( replaces="previous")?>\n([\s\S]*)\n<\/spoken>$/;
 /** What was said in a message made by spokenMessage; undefined unless the whole message is so wrapped. */
-export const spokenText = (message: string): string | undefined => /^<spoken>\n([\s\S]*)\n<\/spoken>$/.exec(message)?.[1];
+export const spokenText = (message: string): string | undefined => SPOKEN.exec(message)?.[2];
+/** Whether a message made by spokenMessage replaces the spoken one before it. */
+export const spokenReplaces = (message: string): boolean => !!SPOKEN.exec(message)?.[1];
 /** How often the page renews a call, and how long the server keeps one that is not renewed. */
 export const CALL_RENEW_MS = 45_000;
 export const CALL_EXPIRES_MS = 150_000;
@@ -785,6 +794,8 @@ export type LearnServerMessage =
 	| { type: "learn.plan"; id?: string; snapshot: PlanSnapshot }
 	/** Reply to learn.run: the logged entry (the workspace snapshot that follows carries it too). */
 	| { type: "learn.ran"; id?: string; widgetId: number; entry: TerminalEntry }
+	/** Reply to learn.resumeSay: whether the turn answering what the learner last said is being stopped. */
+	| { type: "learn.resumed"; id?: string; stopped: boolean }
 	/** Reply to learn.voiceStatus, learn.setVoiceKey and learn.removeVoiceKey. `configured`: there is a key. `managed`: the
 	 *  host provides it, so the page can't change it. `persisted`: false when the OS has no secure storage, so the key is
 	 *  only kept until the server stops. */

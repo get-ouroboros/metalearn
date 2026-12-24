@@ -3,7 +3,7 @@
 // the status the page shows.
 // DOM-free: timers, requests and playback are passed in.
 
-import { MAX_SAY_CHARS, spokenText, type Widget } from "@get-ouroboros/metalearn-protocol";
+import { MAX_SAY_CHARS, spokenReplaces, spokenText, type Widget } from "@get-ouroboros/metalearn-protocol";
 import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
 import { type SpeechChunk, speechChunks } from "./voice.ts";
 
@@ -76,27 +76,37 @@ export function looksUnfinished(text: string): boolean {
 	return FILLERS.has(last) || OPEN_WORDS.has(last);
 }
 
+const grace = (text: string) => (looksUnfinished(text) ? UNFINISHED_GRACE_MS : UTTERANCE_GRACE_MS);
+
 /**
  * Joins the committed segments of one utterance: it is sent once no new speech follows a segment for a grace (longer
  * when it looks unfinished), so a pause mid-thought doesn't split an answer. `sendNow` sends it without the grace.
+ * `hold` keeps it from being sent until `release`, and `reopen` takes back what was sent (callAnswers).
  */
 export function utteranceJoiner(send: (text: string) => void, timers: Timers = realTimers) {
 	let parts: string[] = [];
 	let timer: unknown;
 	/** Speech heard that is not committed yet; "committing": "Send now" was pressed during it, so its commit is sent at once. */
 	let speech: "idle" | "uncommitted" | "committing" = "idle";
+	/** Nothing is sent while "held" or "due"; "due": it would have been. */
+	let gate: "open" | "held" | "due" = "open";
 	const stop = () => {
 		if (timer !== undefined) timers.clear(timer);
 		timer = undefined;
 	};
 	const flush = () => {
 		stop();
+		if (gate !== "open") {
+			gate = "due";
+			return;
+		}
 		const text = parts.join(" ");
 		parts = [];
 		if (text) send(text);
 	};
 	const wait = (ms: number) => {
 		stop();
+		if (gate === "due") gate = "held";
 		if (parts.length) timer = timers.set(flush, ms);
 	};
 	/** The speech under way is over (committed or lost): send, or wait for more. */
@@ -104,7 +114,7 @@ export function utteranceJoiner(send: (text: string) => void, timers: Timers = r
 		const asked = speech === "committing";
 		speech = "idle";
 		if (asked) flush();
-		else wait(looksUnfinished(parts.join(" ")) ? UNFINISHED_GRACE_MS : UTTERANCE_GRACE_MS);
+		else wait(grace(parts.join(" ")));
 	};
 	return {
 		partial(text: string) {
@@ -138,6 +148,25 @@ export function utteranceJoiner(send: (text: string) => void, timers: Timers = r
 			stop();
 			parts = [];
 			speech = "idle";
+			gate = "open";
+		},
+		hold() {
+			gate = "held";
+		},
+		/** Puts `text`, sent already, back in front of what is held. */
+		reopen(text: string) {
+			parts.unshift(text);
+		},
+		/** Sends what became due while held, else waits as after the last thing heard. */
+		release() {
+			const due = gate === "due";
+			gate = "open";
+			if (due) flush();
+			else wait(speech === "idle" ? grace(parts.join(" ")) : speech === "committing" ? SEND_NOW_WAIT_MS : UNCOMMITTED_WAIT_MS);
+		},
+		/** "Send now" waits for the commit of the speech under way. */
+		get committing() {
+			return speech === "committing";
 		},
 		/** What is committed and not sent yet. */
 		get held() {
@@ -155,11 +184,12 @@ export interface SpokenLine {
 
 /**
  * What the learner said in the chat's calls, from the session events of its `role`: the hidden messages learn.say made,
- * following clears, edits (rewinds) and withdrawn messages.
+ * following clears, edits (rewinds) and withdrawn messages. A message that replaces the one before it (the learner went
+ * on talking) is listed instead of it.
  */
 export function spokenTracker(role: string) {
 	// The spoken messages, and every message an edit can rewind to (it has a mid), in order.
-	let entries: { mid?: string; id?: string; line?: SpokenLine }[] = [];
+	let entries: { mid?: string; id?: string; line?: SpokenLine; replaces?: boolean }[] = [];
 	/** Whether the lines may have changed. */
 	function event(e: SessionEvent): boolean {
 		if (e.type === "rewound" && e.events) {
@@ -172,7 +202,7 @@ export function spokenTracker(role: string) {
 			const said = e.hidden ? spokenText(e.text) : undefined;
 			const mid = e.source === "chat" ? e.mid : undefined;
 			if (said === undefined && mid === undefined) return false;
-			entries.push({ mid, ...(e.source === "steer" && { id: e.id }), ...(said !== undefined && { line: { text: said, ts: e.ts } }) });
+			entries.push({ mid, ...(e.source === "steer" && { id: e.id }), ...(said !== undefined && { line: { text: said, ts: e.ts }, replaces: spokenReplaces(e.text) }) });
 			return said !== undefined;
 		}
 		if (e.type === "cleared") entries = [];
@@ -192,7 +222,9 @@ export function spokenTracker(role: string) {
 		event,
 		reset,
 		get lines(): SpokenLine[] {
-			return entries.flatMap((x) => (x.line ? [x.line] : []));
+			// Worked out here, so that rewinding the replacement brings back what it replaced.
+			const spoken = entries.filter((x) => x.line);
+			return spoken.flatMap((x, i) => (spoken[i + 1]?.replaces ? [] : [x.line!]));
 		},
 	};
 }
@@ -209,18 +241,21 @@ export function spokenShown(lines: SpokenLine[], open: Pick<Widget, "sessionId" 
 
 /**
  * Sends the learner's utterances in order, keeping one that could not be sent for lack of a connection until `flush`
- * is called again. A refused one is dropped and reported.
+ * is called again. A refused one is dropped and reported. `replaces`: it stands for the one before it; `onSent`: the
+ * server has it.
  */
-export function outbox(send: (text: string) => Promise<unknown>, isOnline: () => boolean, onError: (e: unknown) => void) {
-	const queue: string[] = [];
+export function outbox(send: (text: string, replaces: boolean) => Promise<unknown>, isOnline: () => boolean, onError: (e: unknown) => void) {
+	const queue: { text: string; replaces: boolean; onSent?: () => void }[] = [];
 	let sending = false;
 	async function flush() {
 		if (sending) return;
 		sending = true;
 		try {
 			while (queue.length && isOnline()) {
+				const { text, replaces, onSent } = queue[0]!;
 				try {
-					await send(queue[0]!);
+					await send(text, replaces);
+					onSent?.();
 				} catch (e) {
 					// Dropped mid-request: keep it (the server may get it twice, which beats losing the answer).
 					if (!isOnline() || (e instanceof Error && e.message === "connection lost")) break;
@@ -233,8 +268,8 @@ export function outbox(send: (text: string) => Promise<unknown>, isOnline: () =>
 		}
 	}
 	return {
-		add(text: string) {
-			queue.push(text.slice(0, MAX_SAY_CHARS));
+		add(text: string, replaces = false, onSent?: () => void) {
+			queue.push({ text: text.slice(0, MAX_SAY_CHARS), replaces, onSent });
 			return flush();
 		},
 		flush,
@@ -243,6 +278,137 @@ export function outbox(send: (text: string) => Promise<unknown>, isOnline: () =>
 		},
 		get pending() {
 			return queue.length;
+		},
+	};
+}
+
+/** How long to wait for the server to say whether it stops the tutor's turn (learn.resumeSay). */
+export const RESUME_TIMEOUT_MS = 1500;
+
+/**
+ * The learner's answers on their way to the tutor: joined (utteranceJoiner), sent in order (outbox), and taken back when
+ * they go on talking before the tutor has said anything. The tutor's turn is then stopped and what was sent is put back
+ * in the joiner, to be sent again with the rest as one message that replaces it: always, so that a stopped turn leaves
+ * no one without a reply, even when the new speech was only noise.
+ *
+ * Only the server knows whether the turn can be stopped. While it is asked, nothing is sent, so nothing overtakes the
+ * answer that may come back. A request that fails or times out counts as stopped: the server may have done it, and
+ * hearing an answer twice beats no reply.
+ */
+export function callAnswers(opts: {
+	say: (text: string, replaces: boolean) => Promise<unknown>;
+	/** Asks the server to stop the turn answering the last message; false when it won't. */
+	stopTurn: () => Promise<boolean>;
+	/** Reads aloud what the tutor wrote. */
+	speak: (text: string) => void;
+	isOnline: () => boolean;
+	onError: (e: unknown) => void;
+	/** `sending` or what is held changed. */
+	onChange: () => void;
+	timers?: Timers;
+}) {
+	let state:
+		| { kind: "idle" }
+		/** The answer last sent, while going on talking still takes it back: until the tutor says or shows something. */
+		| { kind: "sent"; text: string; delivered: boolean }
+		/** The server is being asked to stop the turn answering `text`; `ends`: turns that ended meanwhile. */
+		| { kind: "asking"; text: string; ends: { text?: string; cancelled: boolean }[] }
+		/** The joiner holds an answer taken back, so what it sends next replaces it. */
+		| { kind: "reopened" }
+		/** The call has ended. */
+		| { kind: "over" } = { kind: "idle" };
+	/** The end of the stopped turn is still to come: what it wrote is not read. */
+	let drop = false;
+	let sending = 0;
+	const box = outbox(opts.say, opts.isOnline, opts.onError);
+	const joiner = utteranceJoiner((text) => {
+		const answer = { kind: "sent" as const, text, delivered: false };
+		const replaces = state.kind === "reopened";
+		state = answer;
+		sending++;
+		opts.onChange();
+		void box.add(text, replaces, () => (answer.delivered = true)).finally(() => {
+			sending--;
+			opts.onChange();
+		});
+	}, opts.timers);
+	/** What is said from now on is a new message. */
+	const settle = () => {
+		if (state.kind === "sent") state = { kind: "idle" };
+	};
+	/** The tutor said or showed something. */
+	const tutorSays = (text: string) => {
+		settle();
+		opts.speak(text);
+	};
+	function decided(stopped: boolean) {
+		if (state.kind !== "asking") return;
+		const { text, ends } = state;
+		state = { kind: stopped ? "reopened" : "idle" };
+		if (stopped) {
+			joiner.reopen(text);
+			// Offline, its end is not heard: the history comes back without live events.
+			drop = opts.isOnline() && !ends.some((e) => e.cancelled);
+		}
+		for (const end of ends) if (end.text && !(stopped && end.cancelled)) tutorSays(end.text);
+		joiner.release();
+		opts.onChange();
+	}
+	/** The learner goes on talking: takes the last answer back, if it still can be. */
+	const takeBack = () => {
+		// Not while "Send now" waits for the commit: what is heard is the rest of what it just sent the start of.
+		if (state.kind !== "sent" || !state.delivered || joiner.committing) return;
+		state = { kind: "asking", text: state.text, ends: [] };
+		joiner.hold();
+		opts.stopTurn().then(decided, () => decided(true));
+	};
+	return {
+		get sending() {
+			return sending;
+		},
+		/** What is committed and not sent yet. */
+		get held() {
+			return joiner.held;
+		},
+		/** What is being heard, so far. */
+		partial(text: string) {
+			joiner.partial(text);
+			if (isRealSpeech(text)) takeBack();
+		},
+		/** A segment of speech, done. It is sent whatever it says, so even a word too short to count in a partial takes the
+		 *  last answer back: before it is joined, or it could go on its own. */
+		committed(text: string) {
+			if (isMeaningful(text)) takeBack();
+			joiner.committed(text);
+		},
+		interrupted: joiner.interrupted,
+		sendNow: joiner.sendNow,
+		/** Sends what could not be sent for lack of a connection. */
+		flush: box.flush,
+		tutorSays,
+		/** A turn of the tutor ended; `text`: what it wrote, to read aloud. */
+		turnEnded(text: string | undefined, cancelled: boolean) {
+			// The server's answer says what this end means.
+			if (state.kind === "asking") return void state.ends.push({ text, cancelled });
+			const stoppedOne = drop && cancelled;
+			drop = false;
+			if (stoppedOne) return;
+			settle();
+			if (text) opts.speak(text);
+		},
+		/** The connection dropped: nothing sent before it is taken back, and the end of a stopped turn is not heard. */
+		disconnected() {
+			settle();
+			drop = false;
+		},
+		/** The call ends. An answer taken back is sent at once, as far as it goes, as its turn was stopped; the rest of
+		 *  what is unsent is dropped. */
+		hangUp() {
+			const text = state.kind === "asking" ? [state.text, joiner.held].filter(Boolean).join(" ") : state.kind === "reopened" ? joiner.held : "";
+			state = { kind: "over" };
+			joiner.cancel();
+			box.clear();
+			if (text) opts.say(text.slice(0, MAX_SAY_CHARS), true).catch(() => {});
 		},
 	};
 }

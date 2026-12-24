@@ -534,7 +534,7 @@ function multiSetup(multiUser = true, canAuthor?: (p: string | undefined) => boo
 	stores.push(store);
 	const live = new Map<string, { cwd: string; owner?: string }>();
 	const calls: string[] = [];
-	const session = (id: string, cwd: string) => ({ cwd, busy: false, rename: () => {}, after: async () => void calls.push(id) });
+	const session = (id: string, cwd: string) => ({ cwd, busy: false, rename: () => {}, stop: async () => {}, history: () => [], after: async () => void calls.push(id) });
 	const listeners = new Set<(e: { type: string; owner?: string }) => void>();
 	const sessions = {
 		all: (principal?: string) => [...live].filter(([, s]) => principal === undefined || s.owner === principal).map(([id, s]) => ({ id, owner: s.owner, session: session(id, s.cwd) })),

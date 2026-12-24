@@ -29,6 +29,7 @@ import {
 	TerminalEntry,
 	TUTOR,
 	spokenMessage,
+	spokenText,
 	type VmScriptResult,
 	type WorkspaceSnapshot,
 } from "@get-ouroboros/metalearn-protocol";
@@ -46,6 +47,10 @@ export const MAX_ANSWER_CHARS = 50_000;
 export const MAX_VOICE_KEY_CHARS = 200;
 /** The largest body of a speech request: MAX_SPEECH_CHARS characters as JSON, even all escaped, fit. */
 const MAX_SPEECH_BODY_BYTES = 16 * 1024;
+
+/** The longest learn.say and learn.submit wait for a turn learn.resumeSay stopped to end, and how often they look. */
+const STOP_WAIT_MS = 20_000;
+const STOP_POLL_MS = 20;
 
 /** What voice calls need (core's voice.ts). */
 export interface VoiceOptions {
@@ -67,7 +72,7 @@ export interface LearnPageOptions {
 	/** The live sessions (SessionManager): looked up by id for startPlacement and submit. With a principal, `all` returns
 	 *  only that user's. */
 	sessions: {
-		all(principal?: string): { id: string; owner?: string; session: Pick<Session, "cwd" | "after" | "busy" | "rename"> }[];
+		all(principal?: string): { id: string; owner?: string; session: Pick<Session, "cwd" | "after" | "busy" | "rename" | "stop" | "history"> }[];
 		/** Told of every change to the set of sessions (SessionManager.subscribe); the page publishes `learn.chats` after
 		 *  an "added", "removed" or "reordered" one (publishTo). Without it the list is sent on connect only. */
 		subscribe?(fn: (e: { type: string; owner?: string }) => void): () => void;
@@ -404,6 +409,31 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 		return entry.session;
 	};
 
+	type LiveSession = ReturnType<LearnPageOptions["sessions"]["all"]>[number]["session"];
+
+	/** The sessions (by id) whose turn learn.resumeSay stopped, until they are idle. A message queued behind a stopped turn
+	 *  is only kept as a note for the next prompt, with no turn of its own, so what is said or submitted meanwhile waits. */
+	const stopping = new Map<string, Promise<void>>();
+	const stopTurn = async (session: LiveSession) => {
+		await session.stop();
+		// stop() only interrupts: the turn ends afterwards.
+		const until = Date.now() + STOP_WAIT_MS;
+		while (session.busy && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, STOP_POLL_MS));
+	};
+
+	/** Whether all the session is doing is the turn that answers the last thing said: that message started the turn (it was
+	 *  not queued behind other work), the turn is still on, and nothing was added or queued since. */
+	const answeringSpeech = (session: LiveSession): boolean => {
+		if (!session.busy) return false;
+		const events = session.history();
+		const at = events.findLastIndex((e) => e.type === "user" && "hidden" in e && spokenText(e.text) !== undefined);
+		const said = events[at];
+		if (said?.type !== "user" || said.role !== TUTOR || said.source !== "chat") return false;
+		const since = events.slice(at + 1);
+		const started = since.filter((e) => e.type === "turn-start");
+		return started.length === 1 && started[0]!.role === TUTOR && !since.some((e) => e.type === "user" || e.type === "turn-end");
+	};
+
 	/** Unowned data is legacy single-user data once users sign in: no signed-in user may see it. */
 	const hidden = (owner: string | undefined) => owner === undefined && opts.multiUser;
 
@@ -533,9 +563,22 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 				// No leading slash: speech is never a slash command.
 				const said = text(msg, "text", { max: MAX_SAY_CHARS, required: true })!.replace(/^[\s/]+/, "").trim();
 				if (!said) throw new Error("The text can't be empty.");
+				// A turn being stopped ends first. The reply comes after the message is in the history, where
+				// learn.resumeSay looks for it.
+				const winding = stopping.get(id);
+				if (winding) await winding;
 				// Hidden: the page shows speech in the voice call transcript, not as a chat bubble. The history keeps it.
-				session.after(TUTOR, spokenMessage(said), undefined, undefined, { hidden: true }).catch(onError);
+				session.after(TUTOR, spokenMessage(said, msg.replaces === true), undefined, undefined, { hidden: true }).catch(onError);
 				ok();
+				break;
+			}
+			case "learn.resumeSay": {
+				const { id, session } = callChat(msg, ctx.principal);
+				if (!voice.calls.active(id)) throw new Error("The call has ended; start it again.");
+				// Answered at once: the wait for the turn to end is learn.say's.
+				const stopped = stopping.has(id) || answeringSpeech(session);
+				if (stopped && !stopping.has(id)) stopping.set(id, stopTurn(session).catch(onError).finally(() => stopping.delete(id)));
+				ctx.reply({ type: "learn.resumed", stopped } satisfies LearnServerMessage);
 				break;
 			}
 		}
@@ -725,7 +768,8 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 					if (msg.verify !== undefined && !isVmExercise(before.payload)) throw new Error(`Widget #${widgetId} is not a vm terminal exercise, so it takes no verify result.`);
 					const verify = msg.verify === undefined ? undefined : scriptResult(msg.verify, "verify result");
 					const widget = store.submitWidget(id, widgetId, given, verify);
-					session.after(TUTOR, formatSubmission(widget, widget.answers ?? given), undefined, undefined, { hidden: true }).catch(onError);
+					const submit = () => session.after(TUTOR, formatSubmission(widget, widget.answers ?? given), undefined, undefined, { hidden: true });
+					(stopping.get(sessionId(msg))?.then(submit) ?? submit()).catch(onError);
 					ctx.reply({ type: "learn.ok" } satisfies LearnServerMessage);
 					return true;
 				}
@@ -804,6 +848,7 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 				case "learn.renewCall":
 				case "learn.endCall":
 				case "learn.say":
+				case "learn.resumeSay":
 					return onVoice(msg, ctx);
 				default:
 					return false;

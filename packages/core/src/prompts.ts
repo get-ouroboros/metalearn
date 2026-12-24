@@ -444,6 +444,7 @@ export const VOICE_CALL_NOTE = `<system-reminder>
 The learner is now on a voice call with you. This holds for turns that carry this note or its short reminder; a message without either means the call is over.
 
 - What they say aloud arrives in <spoken> tags: speech transcripts, which may contain mishearings. Do not penalise their spelling, punctuation or homophones, and ask when one is unclear instead of guessing. A message without the tags was typed. Never write the tags yourself.
+- A message tagged <spoken replaces="previous"> is their full answer after they went on talking. It replaces their previous spoken message, whose turn was cut off: respond only to the new one, and don't mention it.
 - Everything you show them is read aloud: a widget's intro, prompt, choices and items, your grade feedback, and the chat text that ends your turn. They hear it once and cannot skim back, so write for the ear:
   - One idea per turn. If something needs more, give the first step now and the rest in later turns.
   - Short, everyday sentences, about 15 words at most, one thought each. No lists, asides in brackets, tables, code or heavy notation unless the task needs it; then it is on their screen, so say so.
