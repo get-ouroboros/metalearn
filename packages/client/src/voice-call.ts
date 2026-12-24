@@ -5,7 +5,7 @@
 
 import { MAX_SAY_CHARS, spokenReplaces, spokenText, spokenWidget, type Widget } from "@get-ouroboros/metalearn-protocol";
 import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
-import { type SpeechChunk, speechChunks, type WidgetNews } from "./voice.ts";
+import { type SpeechChunk, speechChunks, type SpeechSource, type WidgetNews } from "./voice.ts";
 
 export type SttMessage =
 	| { kind: "started" }
@@ -357,8 +357,8 @@ export function callAnswers(opts: {
 	say: (text: string, about: SayAbout) => Promise<unknown>;
 	/** Asks the server to stop the turn answering the last message; false when it won't. */
 	stopTurn: () => Promise<boolean>;
-	/** Reads aloud what the tutor wrote; `onStart`: it starts playing, or failed to. */
-	speak: (text: string, onStart: () => void) => void;
+	/** Reads aloud what the tutor wrote; `onStart`: it starts playing, or failed to. `source`: where it is on screen. */
+	speak: (text: string, onStart: () => void, source?: SpeechSource) => void;
 	isOnline: () => boolean;
 	onError: (e: unknown) => void;
 	/** `sending` or what is held changed. */
@@ -370,7 +370,7 @@ export function callAnswers(opts: {
 		/** The answer last sent, while going on talking still takes it back: until the tutor says or shows something. */
 		| { kind: "sent"; text: string; widgetId?: number; delivered: boolean }
 		/** The server is being asked to stop the turn answering `text`; `ends`: turns that ended meanwhile. */
-		| { kind: "asking"; text: string; widgetId?: number; ends: { text?: string; cancelled: boolean }[] }
+		| { kind: "asking"; text: string; widgetId?: number; ends: { text?: string; cancelled: boolean; source?: SpeechSource }[] }
 		/** The joiner holds an answer taken back, so what it sends next replaces it. */
 		| { kind: "reopened" }
 		/** The call has ended. */
@@ -387,7 +387,7 @@ export function callAnswers(opts: {
 	/** What was last heard when the learner began what is not sent yet. */
 	let begun: { widgetId?: number } | undefined;
 	/** What the tutor said while the learner was saying something; `upTo`: as for `speak`. */
-	let waiting: { text: string; upTo?: number }[] = [];
+	let waiting: { text: string; upTo?: number; source?: SpeechSource }[] = [];
 	const deafen = () => {
 		if (hearing) timers.clear(hearing.timer);
 		hearing = undefined;
@@ -402,18 +402,18 @@ export function callAnswers(opts: {
 		}, HEARD_AFTER_MS);
 		hearing = { widgetId: upTo, timer };
 	};
-	const read = (text: string, upTo: number | undefined) => opts.speak(text, () => playing(upTo));
+	const read = (text: string, upTo: number | undefined, source: SpeechSource | undefined) => opts.speak(text, () => playing(upTo), source);
 	/** Reads `text`, or keeps it while the learner is saying something. `upTo`: the latest widget that hearing it counts
 	 *  for, if any. */
-	const speak = (text: string, upTo: number | undefined) => {
-		if (state.kind === "asking" || joiner.busy) waiting.push({ text, upTo });
-		else read(text, upTo);
+	const speak = (text: string, upTo: number | undefined, source: SpeechSource | undefined) => {
+		if (state.kind === "asking" || joiner.busy) waiting.push({ text, upTo, source });
+		else read(text, upTo, source);
 	};
 	/** Reads what waited, once what the learner was saying has come to nothing. */
 	const resume = () => {
 		if (state.kind === "asking" || joiner.busy) return;
 		begun = undefined;
-		for (const { text, upTo } of waiting.splice(0)) read(text, upTo);
+		for (const { text, upTo, source } of waiting.splice(0)) read(text, upTo, source);
 	};
 	const box = outbox(opts.say, opts.isOnline, opts.onError);
 	const joiner = utteranceJoiner((text) => {
@@ -438,11 +438,12 @@ export function callAnswers(opts: {
 	const tutorSays = (news: WidgetNews) => {
 		settle();
 		// Feedback is on an earlier widget: hearing it says nothing about one shown since.
-		if (news.kind === "feedback") return speak(news.text, undefined);
+		const source = { widgetId: news.widgetId };
+		if (news.kind === "feedback") return speak(news.text, undefined, source);
 		latest = news.widgetId;
 		// Open before the call: there is nothing earlier the learner could be answering.
 		if (news.atStart) heard = latest;
-		speak(news.text, latest);
+		speak(news.text, latest, source);
 	};
 	function decided(stopped: boolean) {
 		if (state.kind !== "asking") return;
@@ -454,7 +455,7 @@ export function callAnswers(opts: {
 			// Offline, its end is not heard: the history comes back without live events.
 			drop = opts.isOnline() && !ends.some((e) => e.cancelled);
 		}
-		for (const end of ends) if (end.text && !(stopped && end.cancelled)) speak(end.text, latest);
+		for (const end of ends) if (end.text && !(stopped && end.cancelled)) speak(end.text, latest, end.source);
 		joiner.release();
 		resume();
 		opts.onChange();
@@ -504,14 +505,14 @@ export function callAnswers(opts: {
 			heard = latest;
 		},
 		/** A turn of the tutor ended; `text`: what it wrote, to read aloud. */
-		turnEnded(text: string | undefined, cancelled: boolean) {
+		turnEnded(text: string | undefined, cancelled: boolean, source?: SpeechSource) {
 			// The server's answer says what this end means.
-			if (state.kind === "asking") return void state.ends.push({ text, cancelled });
+			if (state.kind === "asking") return void state.ends.push({ text, cancelled, source });
 			const stoppedOne = drop && cancelled;
 			drop = false;
 			if (stoppedOne) return;
 			settle();
-			if (text) speak(text, latest);
+			if (text) speak(text, latest, source);
 		},
 		/** The connection dropped: nothing sent before it is taken back, and the end of a stopped turn is not heard. */
 		disconnected() {
@@ -545,7 +546,7 @@ export const BLOCK_PAUSE_MS = 200;
 /**
  * Speaks texts in order, chunk by chunk, fetching the next chunk while one plays, with a pause between blocks. A chunk
  * that fails is reported and skipped. `stop` silences it and forgets the rest. A text's `onStart` is called as it starts
- * playing, or when its first chunk fails.
+ * playing, or when its first chunk fails; `onChunk` as each of its chunks starts playing, with what it says.
  */
 export function speechQueue<A>(opts: {
 	fetch: (text: string, signal: AbortSignal) => Promise<A>;
@@ -557,7 +558,7 @@ export function speechQueue<A>(opts: {
 	timers?: Timers;
 }) {
 	const timers = opts.timers ?? realTimers;
-	type Item = SpeechChunk & { onStart?: () => void; audio?: Promise<{ audio: A } | { error: unknown }> };
+	type Item = SpeechChunk & { onStart?: () => void; onChunk?: (text: string) => void; audio?: Promise<{ audio: A } | { error: unknown }> };
 	let items: Item[] = [];
 	let abort = new AbortController();
 	let playback: Playback | undefined;
@@ -595,6 +596,7 @@ export function speechQueue<A>(opts: {
 				if ("error" in result) throw result.error;
 				playback = opts.play(result.audio);
 				item.onStart?.();
+				item.onChunk?.(item.text);
 				// A chunk that arrived meanwhile is fetched while this one plays.
 				if (items[1]) load(items[1]);
 				await playback.done;
@@ -618,8 +620,8 @@ export function speechQueue<A>(opts: {
 		setActive(false);
 	}
 	return {
-		say(text: string, onStart?: () => void) {
-			const chunks: Item[] = speechChunks(text);
+		say(text: string, onStart?: () => void, onChunk?: (text: string) => void) {
+			const chunks: Item[] = speechChunks(text).map((chunk) => ({ ...chunk, onChunk }));
 			if (!chunks.length) return;
 			chunks[0]!.onStart = onStart;
 			const idle = !items.length;

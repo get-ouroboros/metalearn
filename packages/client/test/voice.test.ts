@@ -102,7 +102,7 @@ describe("widgetTracker", () => {
 		const graded = question({ id: 2, status: "graded", grades: [{ questionId: "q1", verdict: "correct", feedback: "Yes" }] });
 		const next = question({ id: 4 });
 		const widgets = [old, graded, next, question({ id: 5, sessionId: "other" }), question({ id: 6, status: "superseded" })];
-		expect(news({ widgets })).toEqual([{ kind: "feedback", text: "That's correct. Yes." }, { kind: "shown", text: widgetShownSpeech(next), widgetId: 4 }]);
+		expect(news({ widgets })).toEqual([{ kind: "feedback", text: "That's correct. Yes.", widgetId: 2 }, { kind: "shown", text: widgetShownSpeech(next), widgetId: 4 }]);
 		expect(news({ widgets })).toEqual([]);
 	});
 	test("a revised grade is read again, an unchanged one is not", () => {
@@ -110,7 +110,7 @@ describe("widgetTracker", () => {
 		const graded = (feedback: string, gradedAt: string) => question({ status: "graded", gradedAt, grades: [{ questionId: "q1", verdict: "correct", feedback }] });
 		news({ widgets: [graded("Old", "1")] });
 		expect(news({ widgets: [graded("Old", "1")] })).toEqual([]);
-		expect(news({ widgets: [graded("New", "2")] })).toEqual([{ kind: "feedback", text: "That's correct. New." }]);
+		expect(news({ widgets: [graded("New", "2")] })).toEqual([{ kind: "feedback", text: "That's correct. New.", widgetId: 1 }]);
 		expect(news({ widgets: [graded("New", "2")] })).toEqual([]);
 	});
 	test("nothing open at the start", () => {

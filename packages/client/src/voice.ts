@@ -5,8 +5,9 @@ import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
 import { choiceLetter, partLabel, partQuestion, type QuestionSpec, type Widget, type WorkspaceSnapshot } from "@get-ouroboros/metalearn-protocol";
 import { scoreLine, widgetQuestions } from "./learn.ts";
 
-const CODE_NOTE = "There is code on the screen.";
-const TABLE_NOTE = "There is a table on the screen.";
+/** Said instead of a code block or a table (also what the page looks for to follow the voice there). */
+export const CODE_NOTE = "There is code on the screen.";
+export const TABLE_NOTE = "There is a table on the screen.";
 const FORMULA_NOTE = "the formula on the screen";
 /** A formula longer than this (as written) is left to the screen. */
 const MAX_SPOKEN_TEX = 60;
@@ -260,9 +261,12 @@ export function widgetGradedSpeech(w: Pick<Widget, "payload" | "grades" | "summa
 	return grades.map((g) => [verdict[g.verdict], say(g.feedback)].filter(Boolean).join(" ")).join("\n");
 }
 
+/** Where on the page something read aloud is: a widget's card, or the chat text of a turn of the tutor. */
+export type SpeechSource = { widgetId: number } | { turn: number };
+
 /** Something of a widget to read aloud: feedback on its grade, or the widget itself, newly shown or (`atStart`) open when
  *  the call began. */
-export type WidgetNews = { kind: "feedback"; text: string } | { kind: "shown"; text: string; widgetId: number; atStart?: true };
+export type WidgetNews = { kind: "feedback"; text: string; widgetId: number } | { kind: "shown"; text: string; widgetId: number; atStart?: true };
 
 /** A widget's status, with the time of its grade: a new one means new feedback. */
 const statusKey = (w: Widget) => (w.status === "graded" ? `graded ${w.gradedAt}` : w.status);
@@ -286,7 +290,7 @@ export function widgetTracker(sessionId: string): (snapshot: Pick<WorkspaceSnaps
 		const graded = mine.filter((w) => w.status === "graded" && known.get(w.id) !== statusKey(w)).toSorted((a, b) => (a.gradedAt ?? "").localeCompare(b.gradedAt ?? ""));
 		const shown = mine.filter((w) => w.status === "open" && !known.has(w.id));
 		for (const w of mine) known.set(w.id, statusKey(w));
-		return [...graded.map((w) => ({ kind: "feedback" as const, text: widgetGradedSpeech(w) })), ...shown.map(shownNews)].filter((n) => n.text);
+		return [...graded.map((w) => ({ kind: "feedback" as const, text: widgetGradedSpeech(w), widgetId: w.id })), ...shown.map(shownNews)].filter((n) => n.text);
 	};
 }
 

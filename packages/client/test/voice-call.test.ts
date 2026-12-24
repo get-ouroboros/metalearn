@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { MAX_SAY_CHARS, spokenMessage } from "@get-ouroboros/metalearn-protocol";
 import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
+import type { SpeechSource } from "../src/voice.ts";
 import { BLOCK_PAUSE_MS, callAnswers, callDuration, callStatus, isMeaningful, isRealSpeech, outbox, parseSttMessage, reconnectDelay, SEND_NOW_WAIT_MS, speechQueue, HEARD_AFTER_MS, spokenShown, spokenTracker, type Timers, FINISHED_GRACE_MS, UNCOMMITTED_WAIT_MS, UNFINISHED_GRACE_MS, UTTERANCE_GRACE_MS, utteranceJoiner, looksUnfinished } from "../src/voice-call.ts";
 
 const msg = (m: object) => parseSttMessage(JSON.stringify(m));
@@ -357,6 +358,7 @@ function setupAnswers() {
 	/** The widget each message was said about, and what starts each text's playback. */
 	const about: (number | undefined)[] = [];
 	const starts: (() => void)[] = [];
+	const sources: (SpeechSource | undefined)[] = [];
 	const stops: { resolve: (stopped: boolean) => void; reject: (e: Error) => void }[] = [];
 	const net = { online: true, fail: false };
 	let release: (() => void) | undefined;
@@ -369,7 +371,7 @@ function setupAnswers() {
 			about.push(widgetId);
 		},
 		stopTurn: () => new Promise<boolean>((resolve, reject) => stops.push({ resolve, reject })),
-		speak: (text, onStart) => (spoken.push(text), starts.push(onStart)),
+		speak: (text, onStart, source) => (spoken.push(text), starts.push(onStart), sources.push(source)),
 		isOnline: () => net.online,
 		onError: () => {},
 		onChange: () => {},
@@ -393,7 +395,7 @@ function setupAnswers() {
 	const show = (widgetId: number, atStart?: true) => answers.tutorSays({ kind: "shown", text: `Widget ${widgetId}.`, widgetId, atStart });
 	/** The `i`th text read starts playing and goes on long enough to be heard. */
 	const play = (i = starts.length - 1) => (starts[i]!(), clock.advance(HEARD_AFTER_MS));
-	return { ...clock, answers, about, starts, show, play, said, spoken, stops, net, utter, goOn, decide, holdSay: () => (slow = true), releaseSay: () => release!() };
+	return { ...clock, answers, about, starts, sources, show, play, said, spoken, stops, net, utter, goOn, decide, holdSay: () => (slow = true), releaseSay: () => release!() };
 }
 
 describe("callAnswers", () => {
@@ -419,7 +421,7 @@ describe("callAnswers", () => {
 		advance(FINISHED_GRACE_MS);
 		await tick();
 		expect(said.at(-1)).toEqual(["It is blue. Or rather green. And yellow.", true]);
-		answers.tutorSays({ kind: "feedback", text: "Right." });
+		answers.tutorSays({ kind: "feedback", widgetId: 1, text: "Right." });
 		await utter("Thanks.");
 		expect(said.at(-1)).toEqual(["Thanks.", false]);
 	});
@@ -482,7 +484,7 @@ describe("callAnswers", () => {
 
 	test("the window closes once the tutor says something, its turn ends or the connection drops", async () => {
 		for (const close of [
-			(a: ReturnType<typeof callAnswers>) => a.tutorSays({ kind: "feedback", text: "A question." }),
+			(a: ReturnType<typeof callAnswers>) => a.tutorSays({ kind: "feedback", widgetId: 1, text: "A question." }),
 			(a: ReturnType<typeof callAnswers>) => a.turnEnded(undefined, false),
 			(a: ReturnType<typeof callAnswers>) => a.disconnected(),
 		]) {
@@ -611,7 +613,7 @@ describe("callAnswers", () => {
 
 		const plain = setup();
 		await plain.utter("one");
-		plain.answers.tutorSays({ kind: "feedback", text: "Right." });
+		plain.answers.tutorSays({ kind: "feedback", widgetId: 1, text: "Right." });
 		plain.answers.committed("two");
 		plain.answers.hangUp();
 		plain.advance(UNFINISHED_GRACE_MS);
@@ -636,7 +638,7 @@ describe("callAnswers and what the learner has heard", () => {
 		// Begun before the tutor's mark and the next question arrive.
 		answers.partial("Uh, clause");
 		expect(stops).toHaveLength(2);
-		answers.tutorSays({ kind: "feedback", text: "That's partly right." });
+		answers.tutorSays({ kind: "feedback", widgetId: 1, text: "That's partly right." });
 		show(146);
 		await decide(false);
 		expect(spoken).toEqual(["Widget 145."]);
@@ -698,7 +700,7 @@ describe("callAnswers and what the learner has heard", () => {
 	test("feedback read before the next widget doesn't make it heard", async () => {
 		const { answers, about, show, play, utter } = setup();
 		show(1, true);
-		answers.tutorSays({ kind: "feedback", text: "Right." });
+		answers.tutorSays({ kind: "feedback", widgetId: 1, text: "Right." });
 		show(2);
 		play(1);
 		await utter("yes");
@@ -711,7 +713,7 @@ describe("callAnswers and what the learner has heard", () => {
 		answers.partial("Uh, clause");
 		show(146);
 		await utter("Uh, clause 10.");
-		answers.tutorSays({ kind: "feedback", text: "That's correct." });
+		answers.tutorSays({ kind: "feedback", widgetId: 1, text: "That's correct." });
 		starts.at(-1)!();
 		advance(HEARD_AFTER_MS);
 		await utter("Improvement.");
@@ -768,7 +770,7 @@ describe("callAnswers and what the learner has heard", () => {
 			expect(c.spoken).toEqual([]);
 			nothing(c);
 			expect(c.spoken).toEqual(["Widget 1.", "Take your time."]);
-			c.answers.tutorSays({ kind: "feedback", text: "More." });
+			c.answers.tutorSays({ kind: "feedback", widgetId: 1, text: "More." });
 			expect(c.spoken.at(-1)).toBe("More.");
 			expect(c.pending()).toBe(0);
 		}
@@ -782,13 +784,13 @@ describe("callAnswers and what the learner has heard", () => {
 			const c = setup();
 			c.answers.committed("one");
 			c.answers.partial("two");
-			c.answers.tutorSays({ kind: "feedback", text: "Wait for me." });
+			c.answers.tutorSays({ kind: "feedback", widgetId: 1, text: "Wait for me." });
 			send(c);
 			await tick();
 			expect(c.said).toEqual([["one", false]]);
 			c.advance(UNCOMMITTED_WAIT_MS);
 			expect(c.spoken).toEqual([]);
-			c.answers.tutorSays({ kind: "feedback", text: "Now." });
+			c.answers.tutorSays({ kind: "feedback", widgetId: 1, text: "Now." });
 			expect(c.spoken).toEqual(["Now."]);
 		}
 	});
@@ -804,14 +806,32 @@ describe("callAnswers and what the learner has heard", () => {
 		await c.decide(true);
 		await tick();
 		c.advance(UNCOMMITTED_WAIT_MS);
-		c.answers.tutorSays({ kind: "feedback", text: "Heard you." });
+		c.answers.tutorSays({ kind: "feedback", widgetId: 1, text: "Heard you." });
 		expect(c.spoken).toEqual(["Heard you."]);
+	});
+
+	test("each text says where on screen it is, also one that waited", async () => {
+		const c = setup();
+		c.show(1);
+		c.answers.turnEnded("Think.", false, { turn: 3 });
+		c.answers.partial("something");
+		c.answers.tutorSays({ kind: "feedback", widgetId: 1, text: "Right." });
+		c.answers.turnEnded("Next.", false, { turn: 4 });
+		c.answers.committed("(cough)");
+		expect(c.sources).toEqual([{ widgetId: 1 }, { turn: 3 }, { widgetId: 1 }, { turn: 4 }]);
+		// Also one whose turn ended while the server was asked about stopping it.
+		await c.utter("one");
+		c.goOn("two");
+		c.answers.turnEnded("Late.", false, { turn: 5 });
+		await c.decide(false);
+		c.answers.committed("(cough)");
+		expect([c.spoken.at(-1), c.sources.at(-1)]).toEqual(["Late.", { turn: 5 }]);
 	});
 
 	test("hanging up drops what waited", () => {
 		const c = setup();
 		c.answers.partial("something");
-		c.answers.tutorSays({ kind: "feedback", text: "Never read." });
+		c.answers.tutorSays({ kind: "feedback", widgetId: 1, text: "Never read." });
 		c.answers.hangUp();
 		c.advance(UNCOMMITTED_WAIT_MS);
 		expect(c.spoken).toEqual([]);
@@ -881,6 +901,18 @@ describe("speechQueue", () => {
 		q.queue.stop();
 		await tick();
 		expect(started).toHaveLength(3);
+	});
+	test("reports each chunk as it starts playing", async () => {
+		const q = setup(["Bad."]);
+		const chunks: string[] = [];
+		q.queue.say("One.\nMore.", undefined, (t) => chunks.push(t));
+		q.queue.say("Bad.", undefined, (t) => chunks.push(t));
+		await tick();
+		expect(chunks).toEqual(["One."]);
+		await q.finish();
+		expect(chunks).toEqual(["One.", "More."]);
+		await q.finish();
+		expect(chunks).toEqual(["One.", "More."]);
 	});
 	test("a failed chunk is reported and the rest goes on", async () => {
 		const q = setup(["Bad."]);
