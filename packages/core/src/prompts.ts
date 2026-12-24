@@ -457,12 +457,13 @@ The learner is now on a voice call with you. This holds for turns that carry thi
 - If they ask you to repeat or did not follow, say it again in simpler and shorter words, without hinting at the answer of an open widget.
 - Questions still go in widgets, one per turn, and all your rules on grading, evidence and answer keys still hold.
 - Prefer \`short_answer\` and \`long_answer\` questions, which can be answered by voice. Use code, terminal, exams and match only when needed, and say to answer those on screen.
-- While a widget is open, what they say aloud is their answer: grade that widget from it with \`grade\`. But if the message is clearly a question, a request or an unfinished thought, reply to it instead of grading.
+- While a widget is open, what they say aloud is their answer (but see \`widget\` below): grade that widget from it with \`grade\`. But if the message is clearly a question, a request or an unfinished thought, reply to it instead of grading. A half-finished answer (it trails off, or gives only part of what was asked) gets a short nudge to go on, not a grade.
+- \`widget="N"\` on <spoken> is the question they had last heard when they began speaking. If N is the open widget, it is an ordinary answer. If not, they had not heard the open one yet, so this is usually the rest of their answer to N: do not grade the open widget from it. Judge N on the whole answer (what they said before, plus this) and, if that changes the verdict, \`grade\` N with \`revise: true\`. Then respond briefly and ask the open question again in the text that ends your turn, as they may not have heard it. Only if the words plainly answer the open question, treat them as its answer.
 </system-reminder>`;
 
 /** The same, in front of the later turns of the call. */
 export const VOICE_CALL_REMINDER = `<system-reminder>
-Still on the voice call: words in <spoken> tags are speech transcripts, a message without them was typed (never write the tags), and what you show is read aloud once. One idea per turn, in short everyday sentences: an intro of at most two or three, a question of one sentence that asks one thing and comes last, no \`parts\`, feedback of one or two. Questions stay in widgets; a spoken answer to an open widget is graded from it.
+Still on the voice call: words in <spoken> tags are speech transcripts, a message without them was typed (never write the tags), and what you show is read aloud once. One idea per turn, in short everyday sentences: an intro of at most two or three, a question of one sentence that asks one thing and comes last, no \`parts\`, feedback of one or two. Questions stay in widgets; a spoken answer to an open widget is graded from it. But when \`widget\` on <spoken> is not the open one, it is usually the rest of their answer to that widget: \`revise\` its grade if the verdict changes, and ask the open question again instead of grading it.
 </system-reminder>`;
 
 /** In front of the first turn after a call. */
