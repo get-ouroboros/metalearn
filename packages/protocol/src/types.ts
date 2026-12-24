@@ -738,9 +738,10 @@ export type LearnClientMessage =
 	| { type: "learn.endCall"; id?: string; workspaceId: string; sessionId: string }
 	/** What the learner said in a call (the transcript): sent to the tutor as their message, wrapped by spokenMessage and
 	 *  hidden (no chat bubble: the page lists it in the voice call transcript). `replaces`: the learner went on talking and
-	 *  this is their whole answer, in place of what they said last (learn.resumeSay). Replies learn.ok, after a turn being
-	 *  stopped has ended. */
-	| { type: "learn.say"; id?: string; workspaceId: string; sessionId: string; text: string; replaces?: true }
+	 *  this is their whole answer, in place of what they said last (learn.resumeSay). `widgetId`: the widget they had last
+	 *  heard when they began to say it, which may no longer be the open one. Replies learn.ok, after a turn being stopped
+	 *  has ended. */
+	| { type: "learn.say"; id?: string; workspaceId: string; sessionId: string; text: string; replaces?: true; widgetId?: number }
 	/** The learner went on talking before the tutor answered: stop the turn answering what they last said, and only that
 	 *  one (not when the tutor is busy with anything else, or has more waiting). Replies learn.resumed. */
 	| { type: "learn.resumeSay"; id?: string; workspaceId: string; sessionId: string };
@@ -763,13 +764,20 @@ export const MAX_SPEECH_CHARS = 2000;
 /** The most characters one learn.say may have. */
 export const MAX_SAY_CHARS = 20_000;
 /** A call's transcript as the message the tutor gets: the tags tell speech from what was typed. `replaces`: it is the
- *  learner's whole answer, in place of the spoken message before it. */
-export const spokenMessage = (text: string, replaces = false) => `<spoken${replaces ? ' replaces="previous"' : ""}>\n${text}\n</spoken>`;
-const SPOKEN = /^<spoken( replaces="previous")?>\n([\s\S]*)\n<\/spoken>$/;
+ *  learner's whole answer, in place of the spoken message before it. `widgetId`: the widget they had last heard when they
+ *  began to say it. */
+export const spokenMessage = (text: string, { replaces = false, widgetId }: { replaces?: boolean; widgetId?: number } = {}) =>
+	`<spoken${replaces ? ' replaces="previous"' : ""}${widgetId === undefined ? "" : ` widget="${widgetId}"`}>\n${text}\n</spoken>`;
+const SPOKEN = /^<spoken( replaces="previous")?(?: widget="(\d+)")?>\n([\s\S]*)\n<\/spoken>$/;
 /** What was said in a message made by spokenMessage; undefined unless the whole message is so wrapped. */
-export const spokenText = (message: string): string | undefined => SPOKEN.exec(message)?.[2];
+export const spokenText = (message: string): string | undefined => SPOKEN.exec(message)?.[3];
 /** Whether a message made by spokenMessage replaces the spoken one before it. */
 export const spokenReplaces = (message: string): boolean => !!SPOKEN.exec(message)?.[1];
+/** The widget a message made by spokenMessage was said about: the last one heard when the learner began to speak. */
+export const spokenWidget = (message: string): number | undefined => {
+	const id = SPOKEN.exec(message)?.[2];
+	return id === undefined ? undefined : Number(id);
+};
 /** How often the page renews a call, and how long the server keeps one that is not renewed. */
 export const CALL_RENEW_MS = 45_000;
 export const CALL_EXPIRES_MS = 150_000;

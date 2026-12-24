@@ -75,7 +75,7 @@ function setup({ key, managed, persists = true, off = false }: { key?: string; m
 		const req = new Request(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body), ...init });
 		return extension.onRequest!(req, url, {});
 	};
-	return { page, store, send, chat, calls, said, state, spoken, failing, speech, extension, alice };
+	return { page, store, send, chat, calls, said, state, spoken, failing, speech, extension, alice, bobs: bob };
 }
 
 test("without voice: not offered, every message refused, no speech route", async () => {
@@ -131,7 +131,7 @@ test("voices: listed with the default; a key without access to them says calls s
 });
 
 test("a call: start, renew, say as hidden speech, end", async () => {
-	const { send, chat, calls, said } = setup({ key: "sk" });
+	const { send, chat, calls, said, store, bobs } = setup({ key: "sk" });
 	await expect(send({ type: "learn.say", ...chat, text: "hi" })).rejects.toThrow("call has ended");
 	await expect(send({ type: "learn.renewCall", ...chat })).rejects.toThrow("call has ended");
 	expect(await send({ type: "learn.startCall", ...chat })).toEqual({ type: "learn.call", token: "token-for-sk" });
@@ -142,7 +142,22 @@ test("a call: start, renew, say as hidden speech, end", async () => {
 	await expect(send({ type: "learn.say", ...chat, text: " // " })).rejects.toThrow("empty");
 	await expect(send({ type: "learn.say", ...chat, text: "a".repeat(MAX_SAY_CHARS + 1) })).rejects.toThrow("at most");
 	await send({ type: "learn.say", ...chat, text: "all of it", replaces: true });
-	expect(said.at(-1)!.text).toBe(spokenMessage("all of it", true));
+	expect(said.at(-1)!.text).toBe(spokenMessage("all of it", { replaces: true }));
+	// The widget they had heard goes with it, if it is one of this chat's.
+	const ask = (workspaceId: string, sessionId: string) => {
+		if (store.workspace(workspaceId)?.phase === "setup") store.setPhase(workspaceId, "placement", "learner");
+		store.saveSkillMap(workspaceId, { topic: "T", subskills: ["a", "b", "c"].map((s) => ({ id: s, name: s, description: s })) });
+		return store.showWidget(workspaceId, { sessionId, payload: { kind: "exam", purpose: "placement", title: "P", questions: ["a", "b", "c"].map((s) => ({ id: s, prompt: "Why?", format: "short_answer", subskillIds: [s] })) } }).id;
+	};
+	const heard = ask(chat.workspaceId, "a1");
+	const otherChat = ask(chat.workspaceId, "a2");
+	const foreign = ask(bobs.id, "a1");
+	await send({ type: "learn.say", ...chat, text: "because", widgetId: heard });
+	expect(said.at(-1)!.text).toBe(spokenMessage("because", { widgetId: heard }));
+	for (const widgetId of [otherChat, foreign, 999, 0, 1.5, "1", null]) {
+		await send({ type: "learn.say", ...chat, text: "because", widgetId });
+		expect(said.at(-1)!.text).toBe(spokenMessage("because"));
+	}
 	// An idle session has no turn to stop.
 	expect(await send({ type: "learn.resumeSay", ...chat })).toEqual({ type: "learn.resumed", stopped: false });
 	await send({ type: "learn.endCall", ...chat });
@@ -292,7 +307,7 @@ test("embedded: a turn answering speech is stopped, and what is said next gets a
 	expect(session.busy).toBe(true);
 	expect((await send("learn.say", { text: "it is blue", replaces: true })).type).toBe("learn.ok");
 	await until(() => tutor().prompts.length === 2);
-	expect(tutor().prompts[1]).toContain(spokenMessage("it is blue", true));
+	expect(tutor().prompts[1]).toContain(spokenMessage("it is blue", { replaces: true }));
 	expect(tutor().prompts[1]).not.toContain("Note from the user");
 	// An answer that replaced one can be replaced too.
 	expect((await send("learn.resumeSay")).stopped).toBe(true);

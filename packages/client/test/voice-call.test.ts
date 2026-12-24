@@ -237,7 +237,7 @@ describe("spokenTracker", () => {
 	});
 	test("a replacement is listed instead of what it replaces", () => {
 		const t = spokenTracker("tutor");
-		const again = (text: string, extra: object = {}) => chat(spokenMessage(text, true), { hidden: true, ...extra });
+		const again = (text: string, extra: object = {}) => chat(spokenMessage(text, { replaces: true }), { hidden: true, ...extra });
 		t.reset([said("zero"), said("one", { mid: "m1" }), chat("typed", { mid: "m2" })]);
 		t.event(again("one two", { mid: "m3" }));
 		expect(texts(t)).toEqual(["zero", "one two"]);

@@ -563,12 +563,15 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 				// No leading slash: speech is never a slash command.
 				const said = text(msg, "text", { max: MAX_SAY_CHARS, required: true })!.replace(/^[\s/]+/, "").trim();
 				if (!said) throw new Error("The text can't be empty.");
+				// The widget they had heard: dropped unless it is one of this chat's, as losing the answer would be worse.
+				const heard = typeof msg.widgetId === "number" && Number.isSafeInteger(msg.widgetId) ? store.widget(workspaceId(msg), msg.widgetId) : undefined;
+				const widgetId = heard?.sessionId === id ? heard.id : undefined;
 				// A turn being stopped ends first. The reply comes after the message is in the history, where
 				// learn.resumeSay looks for it.
 				const winding = stopping.get(id);
 				if (winding) await winding;
 				// Hidden: the page shows speech in the voice call transcript, not as a chat bubble. The history keeps it.
-				session.after(TUTOR, spokenMessage(said, msg.replaces === true), undefined, undefined, { hidden: true }).catch(onError);
+				session.after(TUTOR, spokenMessage(said, { replaces: msg.replaces === true, widgetId }), undefined, undefined, { hidden: true }).catch(onError);
 				ok();
 				break;
 			}
