@@ -1,0 +1,203 @@
+import { describe, expect, test } from "bun:test";
+import { MAX_SAY_CHARS } from "@get-ouroboros/metalearn-protocol";
+import { callDuration, callStatus, isMeaningful, isRealSpeech, outbox, parseSttMessage, reconnectDelay, speechQueue, type Timers, UNCOMMITTED_WAIT_MS, UTTERANCE_GRACE_MS, utteranceJoiner } from "../src/voice-call.ts";
+
+const msg = (m: object) => parseSttMessage(JSON.stringify(m));
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+describe("parseSttMessage", () => {
+	test("transcripts and errors", () => {
+		expect(msg({ message_type: "session_started" })).toEqual({ kind: "started" });
+		expect(msg({ message_type: "partial_transcript", text: "hi" })).toEqual({ kind: "partial", text: "hi" });
+		expect(msg({ message_type: "committed_transcript", text: "hi" })).toEqual({ kind: "committed", text: "hi" });
+		for (const type of ["auth_error", "quota_exceeded", "unaccepted_terms"]) expect(msg({ message_type: type, error: "x" })).toMatchObject({ kind: "error", fatal: true });
+		expect(msg({ message_type: "rate_limited", error: "slow" })).toMatchObject({ kind: "error", fatal: false, message: "Transcription error: slow" });
+		expect(msg({ message_type: "something_new" })).toBeUndefined();
+		expect(parseSttMessage("not json")).toBeUndefined();
+		expect(parseSttMessage("null")).toBeUndefined();
+	});
+	test("noise is not speech", () => {
+		for (const t of ["", " ... ", "(coughs)", "[music]"]) expect(isMeaningful(t)).toBe(false);
+		expect(isMeaningful("A")).toBe(true);
+		for (const t of ["", "a", "um, uh", "(laughs)"]) expect(isRealSpeech(t)).toBe(false);
+		for (const t of ["no", "wait a second"]) expect(isRealSpeech(t)).toBe(true);
+	});
+});
+
+function fakeTimers() {
+	let now = 0;
+	const due = new Map<number, { at: number; fn: () => void }>();
+	let id = 0;
+	const timers: Timers = { set: (fn, ms) => (due.set(++id, { at: now + ms, fn }), id), clear: (h) => void due.delete(h as number) };
+	const advance = (ms: number) => {
+		now += ms;
+		for (const [k, t] of due) if (t.at <= now && due.delete(k)) t.fn();
+	};
+	return { timers, advance };
+}
+
+describe("utteranceJoiner", () => {
+	const setup = () => {
+		const sent: string[] = [];
+		const clock = fakeTimers();
+		return { sent, ...clock, join: utteranceJoiner((t) => sent.push(t), clock.timers) };
+	};
+	test("joins segments across a pause, sends after the grace", () => {
+		const { sent, advance, join } = setup();
+		join.committed("I think");
+		advance(UTTERANCE_GRACE_MS - 1);
+		join.partial("it is");
+		advance(UTTERANCE_GRACE_MS * 3);
+		expect(sent).toEqual([]);
+		join.committed("it is blue (cough)");
+		advance(UTTERANCE_GRACE_MS);
+		expect(sent).toEqual(["I think it is blue"]);
+	});
+	test("noise is neither sent nor holds an answer back", () => {
+		const { sent, advance, join } = setup();
+		join.committed("...");
+		advance(UTTERANCE_GRACE_MS);
+		expect(sent).toEqual([]);
+		join.committed("yes");
+		join.partial(" ");
+		advance(UTTERANCE_GRACE_MS);
+		expect(sent).toEqual(["yes"]);
+	});
+	test("speech that is never committed, or a dropped socket, does not hold it for ever", () => {
+		const { sent, advance, join } = setup();
+		join.committed("one");
+		join.partial("two");
+		advance(UNCOMMITTED_WAIT_MS);
+		join.committed("three");
+		join.partial("four");
+		join.interrupted();
+		advance(UTTERANCE_GRACE_MS);
+		expect(sent).toEqual(["one", "three"]);
+		join.committed("five");
+		join.cancel();
+		advance(UNCOMMITTED_WAIT_MS);
+		expect(sent).toHaveLength(2);
+	});
+});
+
+describe("outbox", () => {
+	test("keeps utterances over a lost connection, in order", async () => {
+		let online = false;
+		let drop = true;
+		const sent: string[] = [];
+		const errors: unknown[] = [];
+		const box = outbox(
+			async (t) => {
+				if (t === "b" && drop) {
+					drop = false;
+					online = false;
+					throw new Error("connection lost");
+				}
+				if (t === "refused") throw new Error("no");
+				sent.push(t);
+			},
+			() => online,
+			(e) => errors.push(e),
+		);
+		await box.add("a");
+		await box.add("b");
+		expect(sent).toEqual([]);
+		online = true;
+		await box.flush();
+		expect(sent).toEqual(["a"]);
+		expect(box.pending).toBe(1);
+		online = true;
+		await box.add("refused");
+		await box.add("c");
+		expect(sent).toEqual(["a", "b", "c"]);
+		expect(errors).toHaveLength(1);
+	});
+	test("cuts to the limit", async () => {
+		let length = 0;
+		await outbox(async (t) => (length = t.length), () => true, () => {}).add("x".repeat(MAX_SAY_CHARS + 5));
+		expect(length).toBe(MAX_SAY_CHARS);
+	});
+});
+
+describe("speechQueue", () => {
+	const setup = (fail: string[] = []) => {
+		const fetched: string[] = [];
+		const played: string[] = [];
+		const active: boolean[] = [];
+		const errors: unknown[] = [];
+		let finish: () => void = () => {};
+		let stopped = 0;
+		const queue = speechQueue<string>({
+			fetch: async (t) => {
+				fetched.push(t);
+				if (fail.includes(t)) throw new Error("boom");
+				return t;
+			},
+			play: (a) => {
+				played.push(a);
+				let done!: () => void;
+				const promise = new Promise<void>((r) => (done = r));
+				finish = done;
+				return { done: promise, stop: () => (stopped++, done()) };
+			},
+			onActive: (a) => active.push(a),
+			onError: (e) => errors.push(e),
+		});
+		return { queue, fetched, played, active, errors, finish: async () => (finish(), await tick()), stopped: () => stopped };
+	};
+	test("plays in order and prefetches the next", async () => {
+		const q = setup();
+		q.queue.say("One.");
+		q.queue.say("Two.");
+		q.queue.say("Three.");
+		await tick();
+		expect(q.fetched).toEqual(["One.", "Two."]);
+		expect(q.played).toEqual(["One."]);
+		await q.finish();
+		expect(q.fetched).toEqual(["One.", "Two.", "Three."]);
+		await q.finish();
+		await q.finish();
+		expect(q.played).toEqual(["One.", "Two.", "Three."]);
+		expect(q.active).toEqual([true, false]);
+	});
+	test("a failed chunk is reported and the rest goes on", async () => {
+		const q = setup(["Bad."]);
+		q.queue.say("Bad.");
+		q.queue.say("Good.");
+		await tick();
+		expect(q.errors).toHaveLength(1);
+		expect(q.played).toEqual(["Good."]);
+	});
+	test("stop silences and forgets, and it can speak again", async () => {
+		const q = setup();
+		q.queue.say("One.");
+		q.queue.say("Two.");
+		await tick();
+		q.queue.stop();
+		expect(q.stopped()).toBe(1);
+		expect(q.queue.active).toBe(false);
+		q.queue.say("New.");
+		await tick();
+		expect(q.played).toEqual(["One.", "New."]);
+		expect(q.queue.active).toBe(true);
+	});
+	test("stop while fetching plays nothing", async () => {
+		const q = setup();
+		q.queue.say("One.");
+		q.queue.stop();
+		await tick();
+		expect(q.played).toEqual([]);
+	});
+});
+
+test("status, backoff and duration", () => {
+	const base = { connection: "live" as const, speaking: false, thinking: false, muted: false };
+	expect(callStatus(base)).toBe("listening");
+	expect(callStatus({ ...base, muted: true })).toBe("muted");
+	expect(callStatus({ ...base, muted: true, thinking: true })).toBe("thinking");
+	expect(callStatus({ ...base, speaking: true, thinking: true })).toBe("speaking");
+	expect(callStatus({ ...base, connection: "reconnecting" })).toBe("reconnecting");
+	expect(callStatus({ ...base, connection: "connecting" })).toBe("connecting");
+	expect([0, 4, 5].map(reconnectDelay)).toEqual([500, 8000, undefined]);
+	expect([callDuration(65_000), callDuration(3_723_000), callDuration(-1)]).toEqual(["1:05", "1:02:03", "0:00"]);
+});

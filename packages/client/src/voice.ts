@@ -1,0 +1,277 @@
+// What the tutor says in a voice call: markdown as speakable text, cut into chunks for speech synthesis, what to read of
+// a widget, and two sources of news (the workspace's widgets and the tutor's chat text). DOM-free.
+
+import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
+import { choiceLetter, partLabel, partQuestion, type QuestionSpec, type Widget, type WorkspaceSnapshot } from "@get-ouroboros/metalearn-protocol";
+import { scoreLine, widgetQuestions } from "./learn.ts";
+
+const CODE_NOTE = "There is code on the screen.";
+const TABLE_NOTE = "There is a table on the screen.";
+const FORMULA_NOTE = "the formula on the screen";
+/** A formula longer than this (as written) is left to the screen. */
+const MAX_SPOKEN_TEX = 60;
+
+const TEX_WORDS: Record<string, string> = {
+	times: "times", cdot: "times", div: "divided by", pm: "plus or minus", le: "is at most", leq: "is at most",
+	ge: "is at least", geq: "is at least", ne: "is not equal to", neq: "is not equal to", approx: "is about",
+	to: "to", rightarrow: "to", infty: "infinity", in: "in", sum: "the sum of", int: "the integral of",
+	log: "log", ln: "natural log", sin: "sine", cos: "cosine", tan: "tangent", circ: "degrees",
+	alpha: "alpha", beta: "beta", gamma: "gamma", delta: "delta", Delta: "delta", epsilon: "epsilon", theta: "theta",
+	lambda: "lambda", mu: "mu", pi: "pi", sigma: "sigma", Sigma: "sigma", phi: "phi", omega: "omega", nabla: "nabla",
+};
+
+/** A simple formula in words, or "the formula on the screen"; never raw LaTeX. */
+export function speakMath(tex: string): string {
+	const source = tex.trim();
+	if (!source || source.length > MAX_SPOKEN_TEX) return FORMULA_NOTE;
+	let t = source
+		.replace(/\\(?:left|right)\b/g, "")
+		.replace(/\\[,;:! ]/g, " ")
+		.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]*)\}/g, "$1")
+		.replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, " $1 over $2 ")
+		.replace(/\\sqrt\{([^{}]*)\}/g, " the square root of $1 ")
+		.replace(/\^\{?\\circ\}?/g, " degrees ")
+		.replace(/\^(?:2|\{2\})/g, " squared ")
+		.replace(/\^(?:3|\{3\})/g, " cubed ")
+		.replace(/\^\{([^{}]*)\}|\^([A-Za-z0-9])/g, (_m, a, b) => ` to the power ${a ?? b} `)
+		.replace(/_\{([^{}]*)\}|_([A-Za-z0-9])/g, (_m, a, b) => ` sub ${a ?? b} `);
+	let unknown = false;
+	t = t.replace(/\\([A-Za-z]+)/g, (_m, name: string) => {
+		if (Object.hasOwn(TEX_WORDS, name)) return ` ${TEX_WORDS[name]} `;
+		unknown = true;
+		return "";
+	});
+	if (unknown || /[\\{}&^_|#]/.test(t)) return FORMULA_NOTE;
+	return t
+		.replace(/=/g, " equals ")
+		.replace(/\+/g, " plus ")
+		.replace(/(^|[\s(])-(?=\s*[A-Za-z0-9(])/g, "$1 minus ")
+		.replace(/([A-Za-z0-9)])\s*-\s*(?=[A-Za-z0-9(])/g, "$1 minus ")
+		.replace(/\*/g, " times ")
+		.replace(/</g, " is less than ")
+		.replace(/>/g, " is greater than ")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+/** `s` ending in punctuation, so the voice pauses after it. */
+export function sentence(s: string): string {
+	const t = s.trim();
+	if (!t) return "";
+	return /[.!?…:;,]["')\]]*$/.test(t) ? t : `${t}.`;
+}
+
+/** The text with every fenced code block (also an unclosed one) replaced by a note. */
+function dropFences(markdown: string): string {
+	const out: string[] = [];
+	let fence: string | undefined;
+	for (const line of markdown.split("\n")) {
+		const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+		if (fence) {
+			if (mark && mark[0] === fence[0] && mark.length >= fence.length) fence = undefined;
+		} else if (mark) {
+			fence = mark;
+			out.push("", CODE_NOTE, "");
+		} else out.push(line);
+	}
+	return out.join("\n");
+}
+
+/** A table's |---| row. */
+const isRule = (l = "") => l.includes("|") && l.includes("-") && /^\s*\|?[\s:|-]+\|?\s*$/.test(l);
+
+/** The text with every table (a header row, a |---| row and its rows) replaced by a note. */
+function dropTables(text: string): string {
+	const lines = text.split("\n");
+	const out: string[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		if (lines[i]!.includes("|") && isRule(lines[i + 1])) {
+			while (i + 1 < lines.length && lines[i + 1]!.includes("|")) i++;
+			out.push("", TABLE_NOTE, "");
+		} else out.push(lines[i]!);
+	}
+	return out.join("\n");
+}
+
+/** Markdown (with $math$) as plain text to read aloud. */
+export function speechText(markdown: string): string {
+	let text = dropTables(dropFences(markdown.replace(/\r\n?/g, "\n")));
+	// Inline code and formulas are set aside so the emphasis rules below leave their underscores and stars alone.
+	const kept: string[] = [];
+	const keep = (s: string) => `\uE000${kept.push(s) - 1}\uE000`;
+	text = text
+		.replace(/(`+)([^`\n]+?)\1/g, (_m, _t, code: string) => keep(code.trim()))
+		.replace(/\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]/g, (_m, a, b) => keep(speakMath(a ?? b)))
+		.replace(/\\\(([\s\S]+?)\\\)/g, (_m, a) => keep(speakMath(a)))
+		// Pandoc's rule, so "$5 and $10" stays money.
+		.replace(/(?<![\\$])\$(?![\s$])((?:\\.|[^$\n])+?)(?<![\s\\])\$(?!\d)/g, (_m, a) => keep(speakMath(a)))
+		.replace(/<!--[\s\S]*?-->/g, " ")
+		.replace(/<\/?[A-Za-z][^<>\n]*>/g, " ")
+		.replace(/!\[([^\]]*)\]\([^)]*\)/g, (_m, alt: string) => alt.trim() || "an image on the screen")
+		.replace(/\[([^\]]+)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")
+		.replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+		.replace(/<?https?:\/\/[^\s<>)]*[^\s<>).,;:!?]>?/g, "a link");
+	const blocks: string[] = [];
+	let paragraph: string[] = [];
+	const flush = () => {
+		if (paragraph.length) blocks.push(sentence(paragraph.join(" ")));
+		paragraph = [];
+	};
+	let quoted = false;
+	for (let line of text.split("\n")) {
+		line = line.trim();
+		// A quote is a block of its own.
+		if (line.startsWith(">") !== quoted) flush();
+		quoted = line.startsWith(">");
+		line = line.replace(/^(>\s*)+/, "");
+		if (!line || /^([-*_])(\s*\1){2,}$/.test(line) || /^=+$/.test(line)) {
+			flush();
+			continue;
+		}
+		const heading = /^#{1,6}\s+(.*?)\s*#*$/.exec(line);
+		const item = /^(?:[-*+]|\d{1,3}[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(line);
+		if (heading || item) {
+			flush();
+			paragraph.push((heading ?? item)![1]!);
+			if (heading) flush();
+		} else paragraph.push(line);
+	}
+	flush();
+	return blocks
+		.join(" ")
+		.replace(/(\*\*|__|~~)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+		.replace(/(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])/g, "$1")
+		.replace(/(?<!\w)_(?=[^\s_])(.+?)(?<=[^\s_])_(?!\w)/g, "$1")
+		.replace(/\\([\\`*_{}[\]()#+\-.!|>~$])/g, "$1")
+		.replace(/\uE000(\d+)\uE000/g, (_m, i) => kept[Number(i)] ?? "")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+/** Where to cut a text longer than `max`: after clause punctuation, else at a space, else in the word. */
+function cutAt(text: string, max: number): number {
+	const head = text.slice(0, max + 1);
+	for (const re of [/[,;:)—]\s+(?=[^,;:)—]*$)/, /\s+(?=\S*$)/]) {
+		const m = re.exec(head);
+		if (m && m.index > max / 4) return m.index + m[0].length;
+	}
+	return max;
+}
+
+function split(text: string, max: number): string[] {
+	const out: string[] = [];
+	let rest = text;
+	while (rest.length > max) {
+		const at = cutAt(rest, max);
+		out.push(rest.slice(0, at).trim());
+		rest = rest.slice(at).trim();
+	}
+	if (rest) out.push(rest);
+	return out;
+}
+
+/** Cuts speakable text at sentence ends into chunks of at most `max` characters, the first one short (`first`) so the
+ *  voice starts soon. */
+export function speechChunks(text: string, { first = 120, max = 300 }: { first?: number; max?: number } = {}): string[] {
+	const sentences = text.trim().split(/(?<=[.!?…]["')\]]?)\s+/).filter(Boolean);
+	if (!sentences.length) return [];
+	let head = sentences.shift()!;
+	if (head.length > first) {
+		const at = cutAt(head, first);
+		sentences.unshift(head.slice(at).trim());
+		head = head.slice(0, at).trim();
+	}
+	const chunks = [head];
+	let current = "";
+	for (const part of sentences.flatMap((s) => split(s, max))) {
+		if (current && current.length + 1 + part.length > max) {
+			chunks.push(current);
+			current = part;
+		} else current = current ? `${current} ${part}` : part;
+	}
+	if (current) chunks.push(current);
+	return chunks;
+}
+
+const say = (markdown: string | undefined) => (markdown ? sentence(speechText(markdown)) : "");
+const lettered = (choices: readonly string[]) => choices.map((c, i) => sentence(`${choiceLetter(i)}: ${speechText(c)}`));
+
+function questionSpeech(q: QuestionSpec): string[] {
+	const out = [say(q.prompt)];
+	if (q.parts) {
+		q.parts.forEach((_, i) => {
+			const part = partQuestion(q, i);
+			out.push(sentence(`Part ${partLabel(i).replace(/[()]/g, "")}: ${speechText(part.prompt)}`));
+			if (part.choices) out.push(...lettered(part.choices), ...(part.format === "multi_select" ? ["Choose all that apply."] : []));
+		});
+		return out;
+	}
+	if (q.format === "match") out.push("The categories:", ...lettered(q.choices ?? []), "The items to match:", ...(q.items ?? []).map(say));
+	else if (q.format === "order") out.push("Put these in order:", ...(q.items ?? []).map((item, i) => sentence(`${i + 1}: ${speechText(item)}`)));
+	else if (q.choices) out.push(...lettered(q.choices), ...(q.format === "multi_select" ? ["Choose all that apply."] : []));
+	return out;
+}
+
+/** What to say when a widget is shown. */
+export function widgetShownSpeech(w: Pick<Widget, "payload">): string {
+	const p = w.payload;
+	let out: string[];
+	if (p.kind === "exam") out = [`There is an exam of ${p.questions.length} ${p.questions.length === 1 ? "question" : "questions"} on the screen.`, say(p.instructions)];
+	else if (p.kind === "question") out = [say(p.intro), ...questionSpeech(p.question)];
+	else out = [say(p.intro), say(p.task), p.format === "code" || p.format === "terminal" ? "Do this one on the screen." : ""];
+	return out.filter(Boolean).join(" ");
+}
+
+/** What to say when a widget is graded: the feedback; of an exam only its summary. */
+export function widgetGradedSpeech(w: Pick<Widget, "payload" | "grades" | "summary">): string {
+	const grades = w.grades ?? [];
+	if (w.payload.kind === "exam") return say(w.summary) || (grades.length ? sentence(`Your exam is graded. ${scoreLine(grades, widgetQuestions(w).length)}`) : "");
+	const verdict = { correct: "That's correct.", partial: "That's partly right.", incorrect: "That's not right yet." };
+	return grades.flatMap((g) => [verdict[g.verdict], say(g.feedback)]).filter(Boolean).join(" ");
+}
+
+/**
+ * Turns consecutive snapshots of the call's workspace into what is news since the call began, for the widgets of the
+ * call's session: feedback on newly graded ones, then newly shown ones, each once. The first snapshot is where the call
+ * starts from: only its open widget is read.
+ */
+export function widgetTracker(sessionId: string): (snapshot: Pick<WorkspaceSnapshot, "widgets">) => string[] {
+	let seen: Map<number, Widget["status"]> | undefined;
+	return (snapshot) => {
+		const mine = snapshot.widgets.filter((w) => w.sessionId === sessionId);
+		if (!seen) {
+			seen = new Map(mine.map((w) => [w.id, w.status]));
+			const open = mine.filter((w) => w.status === "open").at(-1);
+			return open ? [widgetShownSpeech(open)] : [];
+		}
+		const known = seen;
+		const graded = mine.filter((w) => w.status === "graded" && known.get(w.id) !== "graded").toSorted((a, b) => (a.gradedAt ?? "").localeCompare(b.gradedAt ?? ""));
+		const shown = mine.filter((w) => w.status === "open" && !known.has(w.id));
+		for (const w of mine) known.set(w.id, w.status);
+		return [...graded.map(widgetGradedSpeech), ...shown.map(widgetShownSpeech)].filter(Boolean);
+	};
+}
+
+/**
+ * The tutor's chat text from the live session events: collected over a turn of the primary role (subagents' left out)
+ * and returned, as text to read aloud, when the turn ends. Only live events may be fed to it, never a replayed history.
+ */
+export function chatText() {
+	let text = "";
+	return {
+		event(e: SessionEvent, primary: string | undefined): string | undefined {
+			if (!("role" in e) || e.role !== primary) return;
+			if (e.type === "turn-start") text = "";
+			else if (e.type === "agent" && e.event.type === "text" && !e.event.parentId) text += e.event.text;
+			else if (e.type === "turn-end") {
+				const done = speechText(text);
+				text = "";
+				return done || undefined;
+			}
+		},
+		/** Forgets the turn so far (the connection dropped: its end may never arrive). */
+		reset() {
+			text = "";
+		},
+	};
+}

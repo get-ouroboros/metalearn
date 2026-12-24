@@ -1,0 +1,114 @@
+import { describe, expect, test } from "bun:test";
+import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
+import type { Widget } from "@get-ouroboros/metalearn-protocol";
+import { chatText, speakMath, speechChunks, speechText, widgetGradedSpeech, widgetShownSpeech, widgetTracker } from "../src/voice.ts";
+
+describe("speechText", () => {
+	test("drops markdown marks", () => {
+		expect(speechText("## Title\n\nSome **bold**, *slanted* and __strong__ words\nover two lines.\n\n- one\n- two\n1. three\n> quoted")).toBe(
+			"Title. Some bold, slanted and strong words over two lines. one. two. three. quoted.",
+		);
+	});
+	test("code, tables, links and images", () => {
+		expect(speechText("Look:\n\n```py\nprint(1)\n```\n\nThen run `git_log --all`.")).toBe("Look: There is code on the screen. Then run git_log --all.");
+		expect(speechText("```\nunclosed")).toBe("There is code on the screen.");
+		expect(speechText("| a | b |\n|---|---|\n| 1 | 2 |\n\nDone")).toBe("There is a table on the screen. Done.");
+		expect(speechText("See [the docs](https://example.com/a_(b)) or https://example.com/x. ![a graph](g.png)")).toBe("See the docs or a link. a graph.");
+	});
+	test("keeps identifiers, comparisons and money", () => {
+		expect(speechText("snake_case_name costs $5 and $10, and a < b > c")).toBe("snake_case_name costs $5 and $10, and a < b > c.");
+	});
+	test("reads simple math and leaves the rest to the screen", () => {
+		expect(speechText("Solve $x^2 + 1 = 0$ now")).toBe("Solve x squared plus 1 equals 0 now.");
+		expect(speakMath("\\frac{a}{b} \\le \\lambda_1")).toBe("a over b is at most lambda sub 1");
+		expect(speechText("$$\\begin{pmatrix} 1 & 0 \\end{pmatrix}$$")).toBe("the formula on the screen.");
+		expect(speechText("so \\(\\mathbf{v} \\cdot \\mathbf{w}\\)")).toBe("so v times w.");
+		for (const out of [speakMath("\\oint_C \\vec F"), speechText("$\\unknown{x}$")]) expect(out).not.toContain("\\");
+	});
+});
+
+describe("speechChunks", () => {
+	test("keeps the first chunk short and none over the limit", () => {
+		const text = `Right. ${"This is a fairly ordinary sentence about vectors. ".repeat(20)}${"word ".repeat(200)}`;
+		const chunks = speechChunks(text);
+		expect(chunks[0]).toBe("Right.");
+		expect(chunks.every((c) => c.length <= 300)).toBe(true);
+		expect(chunks.join(" ").replace(/\s+/g, " ")).toBe(text.trim().replace(/\s+/g, " "));
+		expect(speechChunks("x".repeat(700)).map((c) => c.length)).toEqual([120, 300, 280]);
+		expect(speechChunks("  ")).toEqual([]);
+		expect(speechChunks("It is 3.5 metres.")).toEqual(["It is 3.5 metres."]);
+	});
+});
+
+const question = (over: Partial<Widget> = {}): Widget => ({
+	id: 1,
+	workspaceId: "w",
+	sessionId: "s",
+	status: "open",
+	createdAt: "",
+	payload: { kind: "question", check: "probe", intro: "Recall **this**", question: { id: "q1", prompt: "Which one?", format: "multiple_choice", choices: ["Red", "Blue"], subskillIds: [] } },
+	...over,
+});
+
+describe("widget speech", () => {
+	test("a question with its choices", () => {
+		expect(widgetShownSpeech(question())).toBe("Recall this. Which one? A: Red. B: Blue.");
+	});
+	test("parts and items", () => {
+		const parts = widgetShownSpeech({ payload: { kind: "question", check: "probe", question: { id: "q", prompt: "A setup", format: "short_answer", subskillIds: [], parts: ["Compute it", { prompt: "Pick", choices: ["x", "y"], multi: true }] } } });
+		expect(parts).toBe("A setup. Part a: Compute it. Part b: Pick. A: x. B: y. Choose all that apply.");
+		const order = widgetShownSpeech({ payload: { kind: "question", check: "probe", question: { id: "q", prompt: "Sort", format: "order", items: ["last", "first"], subskillIds: [] } } });
+		expect(order).toBe("Sort. Put these in order: 1: last. 2: first.");
+	});
+	test("an exam is only announced, an exercise to type says so", () => {
+		const questions = [{ id: "a", prompt: "NOT READ", format: "short_answer" as const, subskillIds: [] }];
+		expect(widgetShownSpeech({ payload: { kind: "exam", purpose: "placement", title: "T", instructions: "Take your time", questions } })).toBe("There is an exam of 1 question on the screen. Take your time.");
+		expect(widgetShownSpeech({ payload: { kind: "exercise", check: "probe", title: "T", task: "Write a loop", format: "code", subskillIds: [] } })).toBe("Write a loop. Do this one on the screen.");
+	});
+	test("feedback: an exam's summary, not every grade", () => {
+		const grades = [{ questionId: "q1", verdict: "partial" as const, feedback: "Nearly" }];
+		expect(widgetGradedSpeech(question({ grades }))).toBe("That's partly right. Nearly.");
+		const payload = { kind: "exam" as const, purpose: "final" as const, title: "T", questions: [] };
+		expect(widgetGradedSpeech({ payload, grades, summary: "Well done" })).toBe("Well done.");
+		expect(widgetGradedSpeech({ payload, grades })).not.toContain("Nearly");
+	});
+});
+
+describe("widgetTracker", () => {
+	test("reads the open widget at the start, then only news, feedback first, each once", () => {
+		const news = widgetTracker("s");
+		const old = question({ id: 1, status: "graded", grades: [{ questionId: "q1", verdict: "correct", feedback: "old" }] });
+		const open = question({ id: 2 });
+		expect(news({ widgets: [old, open, question({ id: 3, sessionId: "other" })] })).toEqual([widgetShownSpeech(open)]);
+		expect(news({ widgets: [old, open] })).toEqual([]);
+		const graded = question({ id: 2, status: "graded", grades: [{ questionId: "q1", verdict: "correct", feedback: "Yes" }] });
+		const next = question({ id: 4 });
+		const widgets = [old, graded, next, question({ id: 5, sessionId: "other" }), question({ id: 6, status: "superseded" })];
+		expect(news({ widgets })).toEqual(["That's correct. Yes.", widgetShownSpeech(next)]);
+		expect(news({ widgets })).toEqual([]);
+	});
+	test("nothing open at the start", () => {
+		expect(widgetTracker("s")({ widgets: [] })).toEqual([]);
+	});
+});
+
+describe("chatText", () => {
+	const text = (t: string, over: object = {}): SessionEvent => ({ type: "agent", role: "tutor", turn: 1, event: { type: "text", text: t, ...over } });
+	const end: SessionEvent = { type: "turn-end", role: "tutor", turn: 1, stopReason: "end_turn" };
+	test("yields the primary role's own text at the end of the turn", () => {
+		const chat = chatText();
+		expect(chat.event({ type: "turn-start", role: "tutor", turn: 1 }, "tutor")).toBeUndefined();
+		chat.event(text("**Hel"), "tutor");
+		chat.event(text("lo** `there`"), "tutor");
+		chat.event(text("subagent", { parentId: "a" }), "tutor");
+		chat.event({ type: "agent", role: "other", turn: 1, event: { type: "text", text: "no" } }, "tutor");
+		expect(chat.event(end, "tutor")).toBe("Hello there.");
+		expect(chat.event(end, "tutor")).toBeUndefined();
+	});
+	test("reset forgets an unfinished turn", () => {
+		const chat = chatText();
+		chat.event(text("lost"), "tutor");
+		chat.reset();
+		expect(chat.event(end, "tutor")).toBeUndefined();
+	});
+});

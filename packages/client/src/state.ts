@@ -19,6 +19,8 @@ export const learn = {
 	canLeave: true,
 	/** Whether the composer's /demo command is enabled (dev mode), from learn.config. */
 	demos: false,
+	/** Whether voice calls are offered, from learn.config. */
+	voice: false,
 	/** The largest course file this user may upload, from upstream's `settings` message (their maxUploadMB; a server
 	 *  without settings sends none) or its `uploadLimit` message (the host's own limit, which wins). */
 	maxFileBytes: DEFAULT_REFERENCE_BYTES,
@@ -243,6 +245,9 @@ export function initState() {
 	onServerMessage("learn.opened", () => {});
 	onServerMessage("learn.ok", () => {});
 	onServerMessage("learn.ran", () => {});
+	onServerMessage("learn.voiceStatus", () => {});
+	onServerMessage("learn.voices", () => {});
+	onServerMessage("learn.call", () => {});
 	onServerMessage<{ type: "sessions"; sessions: SessionSummary[] }>("sessions", (m) => {
 		learn.sessions = m.sessions.map(({ id, cwd, busy }) => ({ id, cwd, busy }));
 		syncPlan();
@@ -261,6 +266,7 @@ export function initState() {
 	// Upstream runs only the last handler registered for a learn.* type: read `learn` elsewhere, don't register another.
 	onServerMessage<LearnServerMessage & { type: "learn.config" }>("learn.config", (m) => {
 		learn.demos = m.demos;
+		learn.voice = m.voice === true;
 		notify();
 	});
 	onState((state: SessionState) => {

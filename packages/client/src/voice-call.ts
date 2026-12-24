@@ -1,0 +1,253 @@
+// The voice call's moving parts that need no browser: ElevenLabs' transcription messages, joining what the learner says
+// into messages, keeping them over a lost connection, the queue of speech to play, and the status the page shows.
+// DOM-free: timers, requests and playback are passed in.
+
+import { MAX_SAY_CHARS } from "@get-ouroboros/metalearn-protocol";
+import { speechChunks } from "./voice.ts";
+
+export type SttMessage =
+	| { kind: "started" }
+	| { kind: "partial"; text: string }
+	| { kind: "committed"; text: string }
+	/** `fatal`: reconnecting can't help; `message` says why, for the learner. */
+	| { kind: "error"; code: string; message: string; fatal: boolean };
+
+const FATAL_STT: Record<string, string> = {
+	auth_error: "ElevenLabs refused the API key.",
+	quota_exceeded: "Your ElevenLabs quota is used up.",
+	unaccepted_terms: "Accept ElevenLabs' terms for speech to text in your ElevenLabs account first.",
+};
+const STT_ERRORS = new Set(["error", "commit_throttled", "rate_limited", "queue_overflow", "resource_exhausted", "session_time_limit_exceeded", "input_error", "invalid_request", "chunk_size_exceeded", "insufficient_audio_activity", "transcriber_error", ...Object.keys(FATAL_STT)]);
+
+/** A message of ElevenLabs' realtime transcription socket; undefined for one the call has no use for. */
+export function parseSttMessage(data: unknown): SttMessage | undefined {
+	let m: { message_type?: unknown; text?: unknown; error?: unknown };
+	try {
+		m = JSON.parse(String(data));
+	} catch {
+		return;
+	}
+	const type = m?.message_type;
+	if (typeof type !== "string") return;
+	if (type === "session_started") return { kind: "started" };
+	if (type === "partial_transcript" || type === "committed_transcript") return { kind: type === "partial_transcript" ? "partial" : "committed", text: typeof m.text === "string" ? m.text : "" };
+	if (!STT_ERRORS.has(type)) return;
+	const fatal = Object.hasOwn(FATAL_STT, type);
+	const detail = typeof m.error === "string" ? m.error : type;
+	return { kind: "error", code: type, fatal, message: fatal ? FATAL_STT[type]! : `Transcription error: ${detail}` };
+}
+
+/** A transcript without the noise tags ("(coughs)", "[music]"). */
+export const cleanTranscript = (text: string) => text.replace(/\([^)]*\)|\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
+/** Whether a transcript says anything (not empty, noise or punctuation only). */
+export const isMeaningful = (text: string) => /[\p{L}\p{N}]/u.test(cleanTranscript(text));
+const FILLERS = new Set(["uh", "um", "uhm", "erm", "hm", "hmm", "mm", "mhm", "ah", "eh", "oh"]);
+/** Whether a partial transcript is someone really speaking, so the tutor should stop: not a blip or a filler sound. */
+export function isRealSpeech(partial: string): boolean {
+	const words = cleanTranscript(partial).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+	return words.filter((w) => !FILLERS.has(w)).join("").length >= 2;
+}
+
+export interface Timers {
+	set(fn: () => void, ms: number): unknown;
+	clear(handle: unknown): void;
+}
+const realTimers: Timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) };
+
+/** Silence after a committed segment before it is sent. */
+export const UTTERANCE_GRACE_MS = 700;
+/** How long to wait for the commit of speech that started after one, before sending without it. */
+export const UNCOMMITTED_WAIT_MS = 6000;
+
+/**
+ * Joins the committed segments of one utterance: it is sent once no new speech follows a segment for a short grace, so a
+ * pause mid-thought doesn't split an answer.
+ */
+export function utteranceJoiner(send: (text: string) => void, timers: Timers = realTimers) {
+	let parts: string[] = [];
+	let timer: unknown;
+	const stop = () => {
+		if (timer !== undefined) timers.clear(timer);
+		timer = undefined;
+	};
+	const flush = () => {
+		stop();
+		const text = parts.join(" ");
+		parts = [];
+		if (text) send(text);
+	};
+	const wait = (ms: number) => {
+		stop();
+		if (parts.length) timer = timers.set(flush, ms);
+	};
+	return {
+		partial(text: string) {
+			if (isMeaningful(text)) wait(UNCOMMITTED_WAIT_MS);
+		},
+		committed(text: string) {
+			const clean = cleanTranscript(text);
+			if (isMeaningful(clean)) parts.push(clean);
+			wait(UTTERANCE_GRACE_MS);
+		},
+		/** The transcription socket dropped: speech it had not committed is lost, so wait no longer for it. */
+		interrupted() {
+			wait(UTTERANCE_GRACE_MS);
+		},
+		cancel() {
+			stop();
+			parts = [];
+		},
+	};
+}
+
+/**
+ * Sends the learner's utterances in order, keeping one that could not be sent for lack of a connection until `flush`
+ * is called again. A refused one is dropped and reported.
+ */
+export function outbox(send: (text: string) => Promise<unknown>, isOnline: () => boolean, onError: (e: unknown) => void) {
+	const queue: string[] = [];
+	let sending = false;
+	async function flush() {
+		if (sending) return;
+		sending = true;
+		try {
+			while (queue.length && isOnline()) {
+				try {
+					await send(queue[0]!);
+				} catch (e) {
+					// Dropped mid-request: keep it (the server may get it twice, which beats losing the answer).
+					if (!isOnline() || (e instanceof Error && e.message === "connection lost")) break;
+					onError(e);
+				}
+				queue.shift();
+			}
+		} finally {
+			sending = false;
+		}
+	}
+	return {
+		add(text: string) {
+			queue.push(text.slice(0, MAX_SAY_CHARS));
+			return flush();
+		},
+		flush,
+		clear() {
+			queue.length = 0;
+		},
+		get pending() {
+			return queue.length;
+		},
+	};
+}
+
+/** Something to play: `done` resolves when it has played or was stopped. */
+export interface Playback {
+	done: Promise<void>;
+	stop(): void;
+}
+
+/**
+ * Speaks texts in order, chunk by chunk, fetching the next chunk while one plays. A chunk that fails is reported and
+ * skipped. `stop` silences it and forgets the rest.
+ */
+export function speechQueue<A>(opts: {
+	fetch: (text: string, signal: AbortSignal) => Promise<A>;
+	play: (audio: A) => Playback;
+	/** Called when it starts or stops having something to say. */
+	onActive: (active: boolean) => void;
+	onError: (e: unknown) => void;
+}) {
+	type Item = { text: string; audio?: Promise<{ audio: A } | { error: unknown }> };
+	let items: Item[] = [];
+	let abort = new AbortController();
+	let playback: Playback | undefined;
+	let active = false;
+	const setActive = (next: boolean) => {
+		if (next === active) return;
+		active = next;
+		opts.onActive(next);
+	};
+	const load = (item: Item) =>
+		(item.audio ??= opts.fetch(item.text, abort.signal).then(
+			(audio) => ({ audio }),
+			(error: unknown) => ({ error }),
+		));
+	async function run(signal: AbortSignal) {
+		while (items.length && !signal.aborted) {
+			const item = items[0]!;
+			const loading = load(item);
+			if (items[1]) load(items[1]);
+			const result = await loading;
+			if (signal.aborted) return;
+			try {
+				if ("error" in result) throw result.error;
+				playback = opts.play(result.audio);
+				// A chunk that arrived meanwhile is fetched while this one plays.
+				if (items[1]) load(items[1]);
+				await playback.done;
+			} catch (e) {
+				if (!signal.aborted) opts.onError(e);
+			}
+			if (signal.aborted) return;
+			playback = undefined;
+			items.shift();
+		}
+		setActive(false);
+	}
+	return {
+		say(text: string) {
+			const chunks = speechChunks(text).map((t): Item => ({ text: t }));
+			if (!chunks.length) return;
+			const idle = !items.length;
+			items.push(...chunks);
+			if (!idle) {
+				if (playback && items[1]) load(items[1]);
+				return;
+			}
+			setActive(true);
+			void run(abort.signal);
+		},
+		stop() {
+			abort.abort();
+			abort = new AbortController();
+			items = [];
+			playback?.stop();
+			playback = undefined;
+			setActive(false);
+		},
+		get active() {
+			return active;
+		},
+	};
+}
+
+export type CallStatus = "connecting" | "reconnecting" | "speaking" | "thinking" | "muted" | "listening";
+export const CALL_STATUS_TEXT: Record<CallStatus, string> = {
+	connecting: "Connecting…",
+	reconnecting: "Reconnecting…",
+	speaking: "Tutor is speaking",
+	thinking: "Tutor is thinking",
+	muted: "Microphone muted",
+	listening: "Listening",
+};
+
+/** What the call bar says, the most pressing first. `connection`: of the transcription, "connecting" until it was first up. */
+export function callStatus(c: { connection: "connecting" | "live" | "reconnecting"; speaking: boolean; thinking: boolean; muted: boolean }): CallStatus {
+	if (c.connection !== "live") return c.connection;
+	if (c.speaking) return "speaking";
+	if (c.thinking) return "thinking";
+	return c.muted ? "muted" : "listening";
+}
+
+const RECONNECT_DELAYS = [500, 1000, 2000, 4000, 8000];
+/** The wait before reconnection attempt `attempt` (from 0); undefined: give up. */
+export const reconnectDelay = (attempt: number): number | undefined => RECONNECT_DELAYS[attempt];
+
+const two = (n: number) => String(n).padStart(2, "0");
+
+/** "1:05", "1:02:03". */
+export function callDuration(ms: number): string {
+	const total = Math.max(0, Math.floor(ms / 1000));
+	const [h, m, s] = [Math.floor(total / 3600), Math.floor(total / 60) % 60, total % 60];
+	return h ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
+}
