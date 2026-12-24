@@ -18,6 +18,7 @@ Open a course's chat and press **Call** next to the message box (it appears once
 - When you answer aloud, the question's card shows the transcript of what you said, and keeps it once the tutor has marked it.
 - What you say may be transcribed wrongly. The tutor doesn't count spelling against you, and asks when a transcript is unclear.
 - Talk over the tutor, or press **Skip**, to stop it speaking.
+- The tutor doesn't talk over you: what it has to say waits while you speak.
 - Headphones help: they keep the tutor's voice out of your microphone.
 
 The browser only gives a page the microphone on `localhost` or over HTTPS. The URL metalearn prints and the [remote access](./remote-access) URL both qualify.
@@ -44,9 +45,13 @@ While the tutor speaks, its voice is the signal. To turn the sounds off, press *
 
 ## When your words are sent
 
-The call sends what you said after about a second and a quarter of silence when it ends a sentence, after about two seconds when it doesn't, and after about four if you seem to have stopped mid-sentence (on a comma, "and", "because", "um" and the like). To skip the wait, press **Send now**.
+The call sends what you said after about a second and a quarter of silence when it ends a sentence, after about two seconds when it doesn't or when you were hesitating (an "uh" or "um" along the way), and after about four if you seem to have stopped mid-sentence (on a comma, "and", "because", "um" and the like). To skip the wait, press **Send now**.
 
 Carry on talking before the tutor answers and it starts over with your whole answer: what you had said is sent again, together with the rest, as one message, which the transcript lists once. Once the tutor has spoken or shown something, or while it is busy with something else (marking an answer you sent from the screen, say), what you say next is a new message.
+
+While you talk, or your words are not sent yet, the tutor holds back what it has to say. Once they are sent, it replies to them instead, and asks again any question you didn't get to hear. If what it heard was only noise, it goes on where it was.
+
+Words count for the question you were answering: the last one you had heard when you began to speak, even if the tutor has moved on by the time they arrive. It may then correct the mark it gave that question.
 
 ## Transcript
 
