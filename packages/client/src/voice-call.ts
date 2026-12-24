@@ -1,8 +1,10 @@
 // The voice call's moving parts that need no browser: ElevenLabs' transcription messages, joining what the learner says
-// into messages, keeping them over a lost connection, the queue of speech to play, and the status the page shows.
+// into messages, keeping them over a lost connection, the transcript of what was said, the queue of speech to play, and
+// the status the page shows.
 // DOM-free: timers, requests and playback are passed in.
 
-import { MAX_SAY_CHARS } from "@get-ouroboros/metalearn-protocol";
+import { MAX_SAY_CHARS, spokenText, type Widget } from "@get-ouroboros/metalearn-protocol";
+import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
 import { type SpeechChunk, speechChunks } from "./voice.ts";
 
 export type SttMessage =
@@ -142,6 +144,67 @@ export function utteranceJoiner(send: (text: string) => void, timers: Timers = r
 			return parts.join(" ");
 		},
 	};
+}
+
+/** Something the learner said in a call, as the voice call transcript shows it. */
+export interface SpokenLine {
+	text: string;
+	/** When it reached the chat (epoch ms). */
+	ts?: number;
+}
+
+/**
+ * What the learner said in the chat's calls, from the session events of its `role`: the hidden messages learn.say made,
+ * following clears, edits (rewinds) and withdrawn messages.
+ */
+export function spokenTracker(role: string) {
+	// The spoken messages, and every message an edit can rewind to (it has a mid), in order.
+	let entries: { mid?: string; id?: string; line?: SpokenLine }[] = [];
+	/** Whether the lines may have changed. */
+	function event(e: SessionEvent): boolean {
+		if (e.type === "rewound" && e.events) {
+			reset(e.events);
+			return true;
+		}
+		if (!("role" in e) || e.role !== role) return false;
+		if (e.type === "user") {
+			if (e.source !== "chat" && e.source !== "steer") return false;
+			const said = e.hidden ? spokenText(e.text) : undefined;
+			const mid = e.source === "chat" ? e.mid : undefined;
+			if (said === undefined && mid === undefined) return false;
+			entries.push({ mid, ...(e.source === "steer" && { id: e.id }), ...(said !== undefined && { line: { text: said, ts: e.ts } }) });
+			return said !== undefined;
+		}
+		if (e.type === "cleared") entries = [];
+		else if (e.type === "steer-cancelled") entries = entries.filter((x) => x.id !== e.id);
+		else if (e.type === "rewound") {
+			const from = entries.findIndex((x) => x.mid === e.mid);
+			if (from >= 0) entries.length = from;
+		} else return false;
+		return true;
+	}
+	/** Starts over from a history. */
+	function reset(events: readonly SessionEvent[] = []) {
+		entries = [];
+		for (const e of events) event(e);
+	}
+	return {
+		event,
+		reset,
+		get lines(): SpokenLine[] {
+			return entries.flatMap((x) => (x.line ? [x.line] : []));
+		},
+	};
+}
+
+/**
+ * The lines that may be on show. While a closed-book test is `open` in the workspace the earlier conversation is hidden:
+ * only what was said after the test was shown in this chat (`sessionId`) stays, and nothing when that can't be told.
+ */
+export function spokenShown(lines: SpokenLine[], open: Pick<Widget, "sessionId" | "createdAt"> | undefined, sessionId: string | undefined): SpokenLine[] {
+	if (!open) return lines;
+	const since = sessionId !== undefined && open.sessionId === sessionId ? Date.parse(open.createdAt) : NaN;
+	return lines.filter((l) => l.ts !== undefined && l.ts > since);
 }
 
 /**

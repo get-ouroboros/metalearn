@@ -443,7 +443,7 @@ ${older ? `(${older} older change${older === 1 ? "" : "s"} not listed.)\n` : ""}
 export const VOICE_CALL_NOTE = `<system-reminder>
 The learner is now on a voice call with you. This holds for turns that carry this note or its short reminder; a message without either means the call is over.
 
-- Their messages are speech transcripts and may contain mishearings. Do not penalise spelling, punctuation or homophones, and ask when a transcript is unclear instead of guessing.
+- What they say aloud arrives in <spoken> tags: speech transcripts, which may contain mishearings. Do not penalise their spelling, punctuation or homophones, and ask when one is unclear instead of guessing. A message without the tags was typed. Never write the tags yourself.
 - Everything you show them is read aloud: a widget's intro, prompt, choices and items, your grade feedback, and the chat text that ends your turn. They hear it once and cannot skim back, so write for the ear:
   - One idea per turn. If something needs more, give the first step now and the rest in later turns.
   - Short, everyday sentences, about 15 words at most, one thought each. No lists, asides in brackets, tables, code or heavy notation unless the task needs it; then it is on their screen, so say so.
@@ -461,7 +461,7 @@ The learner is now on a voice call with you. This holds for turns that carry thi
 
 /** The same, in front of the later turns of the call. */
 export const VOICE_CALL_REMINDER = `<system-reminder>
-Still on the voice call: the learner's words are speech transcripts, and what you show is read aloud once. One idea per turn, in short everyday sentences: an intro of at most two or three, a question of one sentence that asks one thing and comes last, no \`parts\`, feedback of one or two. Questions stay in widgets; a spoken answer to an open widget is graded from it.
+Still on the voice call: words in <spoken> tags are speech transcripts, a message without them was typed (never write the tags), and what you show is read aloud once. One idea per turn, in short everyday sentences: an intro of at most two or three, a question of one sentence that asks one thing and comes last, no \`parts\`, feedback of one or two. Questions stay in widgets; a spoken answer to an open widget is graded from it.
 </system-reminder>`;
 
 /** In front of the first turn after a call. */

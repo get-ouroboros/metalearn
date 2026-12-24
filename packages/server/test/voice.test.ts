@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CallRegistry, DEFAULT_VOICE_ID, type ElevenLabsClient, fixedKeyStore, LearnStore, VoiceError, type VoiceKeyStore } from "@get-ouroboros/metalearn-core";
-import { MAX_SAY_CHARS, MAX_SPEECH_CHARS, SPEECH_PATH, TUTOR } from "@get-ouroboros/metalearn-protocol";
+import { MAX_SAY_CHARS, MAX_SPEECH_CHARS, SPEECH_PATH, spokenMessage, TUTOR } from "@get-ouroboros/metalearn-protocol";
 import { startMetalearn, type MetalearnOptions } from "../src/embed.ts";
 import { learnPage, voicePageCsp } from "../src/page.ts";
 import { FakeTutor } from "../src/testing.ts";
@@ -130,7 +130,7 @@ test("voices: listed with the default; a key without access to them says calls s
 	await expect(send({ type: "learn.listVoices" })).rejects.toThrow("default voice");
 });
 
-test("a call: start, renew, say as the learner's own message, end", async () => {
+test("a call: start, renew, say as hidden speech, end", async () => {
 	const { send, chat, calls, said } = setup({ key: "sk" });
 	await expect(send({ type: "learn.say", ...chat, text: "hi" })).rejects.toThrow("call has ended");
 	await expect(send({ type: "learn.renewCall", ...chat })).rejects.toThrow("call has ended");
@@ -138,7 +138,7 @@ test("a call: start, renew, say as the learner's own message, end", async () => 
 	expect(await send({ type: "learn.startCall", ...chat })).toEqual({ type: "learn.call", token: "token-for-sk" });
 	expect(await send({ type: "learn.renewCall", ...chat })).toEqual({ type: "learn.ok" });
 	await send({ type: "learn.say", ...chat, text: "  / /clear the air  " });
-	expect(said).toEqual([{ id: "a1", role: TUTOR, text: "clear the air", options: undefined }]);
+	expect(said).toEqual([{ id: "a1", role: TUTOR, text: spokenMessage("clear the air"), options: { hidden: true } }]);
 	await expect(send({ type: "learn.say", ...chat, text: " // " })).rejects.toThrow("empty");
 	await expect(send({ type: "learn.say", ...chat, text: "a".repeat(MAX_SAY_CHARS + 1) })).rejects.toThrow("at most");
 	await send({ type: "learn.endCall", ...chat });

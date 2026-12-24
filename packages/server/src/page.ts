@@ -28,6 +28,7 @@ import {
 	MAX_TERMINAL_ENTRIES,
 	TerminalEntry,
 	TUTOR,
+	spokenMessage,
 	type VmScriptResult,
 	type WorkspaceSnapshot,
 } from "@get-ouroboros/metalearn-protocol";
@@ -532,8 +533,8 @@ export function learnPage(store: LearnStoreApi, opts: LearnPageOptions): LearnPa
 				// No leading slash: speech is never a slash command.
 				const said = text(msg, "text", { max: MAX_SAY_CHARS, required: true })!.replace(/^[\s/]+/, "").trim();
 				if (!said) throw new Error("The text can't be empty.");
-				// The learner's own chat message, so not hidden.
-				session.after(TUTOR, said).catch(onError);
+				// Hidden: the page shows speech in the voice call transcript, not as a chat bubble. The history keeps it.
+				session.after(TUTOR, spokenMessage(said), undefined, undefined, { hidden: true }).catch(onError);
 				ok();
 				break;
 			}

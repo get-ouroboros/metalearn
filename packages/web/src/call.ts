@@ -1,6 +1,7 @@
 // The voice call with the tutor: the composer's "Call" button and the call bar above the composer. The learner's speech
-// is transcribed by ElevenLabs (call-mic.ts, call-stt.ts) and sent to the tutor as their chat message (learn.say); what
-// the tutor writes and shows is read aloud (call-tts.ts). The logic without a browser is in metalearn-client (voice.ts,
+// is transcribed by ElevenLabs (call-mic.ts, call-stt.ts) and sent to the tutor as their message (learn.say), listed in
+// the voice call transcript above the bar (call-transcript.ts) rather than as chat bubbles; what the tutor writes and
+// shows is read aloud (call-tts.ts). The logic without a browser is in metalearn-client (voice.ts,
 // voice-call.ts). At most one call at a time; it ends when the page leaves its chat.
 
 import { onConnection, onSessionEvent, onSessionSwitch, primaryRole, storageKey } from "@get-ouroboros/ouroboros-client";
@@ -31,6 +32,7 @@ import { CALL_RENEW_MS, type LearnServerMessage, type VoiceInfo } from "@get-our
 import { keyDialog, type VoiceStatus } from "./call-key.ts";
 import { type Mic, openMic, voiceUnsupported } from "./call-mic.ts";
 import { openStt, type Stt } from "./call-stt.ts";
+import { initTranscript, placeTranscript, transcriptCall } from "./call-transcript.ts";
 import { fetchSpeech, playSpeech } from "./call-tts.ts";
 import s from "./call.module.css";
 
@@ -138,6 +140,7 @@ function placeBar() {
 	if (form) {
 		if (bar.nextElementSibling !== form) form.before(bar);
 	} else if (bar.parentElement !== document.body) document.body.append(bar);
+	placeTranscript();
 }
 
 const closeBar = () => bar.remove();
@@ -217,6 +220,7 @@ function hangUp(c: Call, reason?: string) {
 		for (const control of [mute, skip, sendHeld, voices, changeKey]) control.hidden = true;
 		setText(end, "Dismiss");
 	} else closeBar();
+	transcriptCall(false);
 	updateButton();
 }
 
@@ -435,6 +439,7 @@ async function start() {
 	};
 	call = c;
 	document.body.append(bar);
+	transcriptCall(true);
 	placeBar();
 	updateButton();
 	render();
@@ -500,6 +505,7 @@ function hear(e: SessionEvent) {
 
 export function initCall(): void {
 	buildBar();
+	initTranscript(bar);
 	subscribe(changed);
 	onSessionEvent(hear);
 	onSessionSwitch((id) => {

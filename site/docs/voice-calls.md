@@ -1,6 +1,6 @@
 # Voice calls
 
-You can talk with the tutor instead of typing. A voice call uses [ElevenLabs](https://elevenlabs.io): your speech is turned into text, sent to the tutor as your chat message, and the tutor's reply is read aloud.
+You can talk with the tutor instead of typing. A voice call uses [ElevenLabs](https://elevenlabs.io): your speech is turned into text and sent to the tutor, and the tutor's reply is read aloud.
 
 ## Set up
 
@@ -26,6 +26,10 @@ Calls are on by default; start metalearn with `--no-voice` to turn them off. In 
 ## When your words are sent
 
 The call waits for you to finish: it sends what you said after about three and a half seconds of silence, or about five and a half if you seem to have stopped mid-sentence (on a comma, "and", "because", "um" and the like). Start talking again before then and it all goes as one message. To skip the wait, press **Send now**.
+
+## Transcript
+
+What you say doesn't appear as chat messages. It is listed, with the time, in the **Voice call transcript** block above the call bar. The block opens when a call starts and collapses when it ends; you can open or close it at any time. It stays with the chat after the call and after a reload. While a closed-book test is open, it shows only what you said since the test appeared.
 
 ## Privacy
 

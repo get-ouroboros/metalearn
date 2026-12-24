@@ -1,5 +1,6 @@
-/* The voice call bar, above the composer, and the API key dialog. Colours are upstream's tokens (global.css). */
-.bar {
+/* The voice call bar, above the composer, the transcript above it, and the API key dialog. Colours are upstream's tokens
+   (global.css). */
+.bar, .transcript {
 	flex: none; align-self: center; box-sizing: border-box; width: calc(100% - 40px); max-width: 44rem; margin: 0 20px 8px;
 	padding: 8px 10px 8px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow);
 }
@@ -21,6 +22,12 @@
 .partial bdi { direction: ltr; }
 .partial:empty, .note:empty { display: none; }
 .note { margin: 4px 0 0; color: var(--danger); font-size: 12.5px; }
+/* What was said in calls: a few lines' height, then it scrolls. */
+.transcript summary { font-weight: 500; }
+.lines { max-height: min(12rem, 25vh); margin: 6px 0 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; list-style: none; font-size: 13px; }
+.lines li { display: flex; gap: 10px; padding-block: 2px; }
+.lines time { flex: none; }
+.lines bdi { min-width: 0; overflow-wrap: anywhere; color: var(--text-soft); }
 .dialog label { display: block; font-size: 12.5px; }
 .input { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: transparent; font-size: 16px; }
 .hint { margin: 0 0 8px; color: var(--muted); font-size: 12.5px; }
@@ -29,7 +36,7 @@
 .error:empty { display: none; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 @media (max-width: 640px) {
-	.bar { width: calc(100% - 24px); margin-inline: 12px; }
+	.bar, .transcript { width: calc(100% - 24px); margin-inline: 12px; }
 	.floating { width: calc(100% - 24px); }
 	.controls button { padding-inline: 10px; }
 }

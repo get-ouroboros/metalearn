@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { MAX_SAY_CHARS } from "@get-ouroboros/metalearn-protocol";
-import { BLOCK_PAUSE_MS, callDuration, callStatus, isMeaningful, isRealSpeech, outbox, parseSttMessage, reconnectDelay, SEND_NOW_WAIT_MS, speechQueue, type Timers, UNCOMMITTED_WAIT_MS, UNFINISHED_GRACE_MS, UTTERANCE_GRACE_MS, utteranceJoiner, looksUnfinished } from "../src/voice-call.ts";
+import { MAX_SAY_CHARS, spokenMessage } from "@get-ouroboros/metalearn-protocol";
+import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
+import { BLOCK_PAUSE_MS, callDuration, callStatus, isMeaningful, isRealSpeech, outbox, parseSttMessage, reconnectDelay, SEND_NOW_WAIT_MS, speechQueue, spokenShown, spokenTracker, type Timers, UNCOMMITTED_WAIT_MS, UNFINISHED_GRACE_MS, UTTERANCE_GRACE_MS, utteranceJoiner, looksUnfinished } from "../src/voice-call.ts";
 
 const msg = (m: object) => parseSttMessage(JSON.stringify(m));
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -169,6 +170,61 @@ describe("utteranceJoiner", () => {
 test("looksUnfinished", () => {
 	for (const t of ["I think,", "as follows:", "it is -", "well\u2014", "and then...", "so\u2026", "It is blue and", "Because.", "the", "I would, um.", "Hmm", "It depends on whether"]) expect([t, looksUnfinished(t)]).toEqual([t, true]);
 	for (const t of ["", "Yes.", "No", "42", "It is blue.", "I don't know.", "Turn it on", "The second one", "What?", "a well-known fact"]) expect([t, looksUnfinished(t)]).toEqual([t, false]);
+});
+
+describe("spokenTracker", () => {
+	const chat = (text: string, extra: object = {}) => ({ type: "user", role: "tutor", source: "chat", text, ...extra }) as SessionEvent;
+	const said = (text: string, extra: object = {}) => chat(spokenMessage(text), { hidden: true, ...extra });
+	const queued = (text: string, id: string) => ({ type: "user", role: "tutor", source: "steer", id, queued: true, after: true, hidden: true, text: spokenMessage(text) }) as SessionEvent;
+	const texts = (t: ReturnType<typeof spokenTracker>) => t.lines.map((l) => l.text);
+	test("lists the hidden spoken messages of the role, from a history and live", () => {
+		const t = spokenTracker("tutor");
+		t.reset([
+			said("one", { ts: 5 }),
+			chat("typed"),
+			// Typed with the tags, a harness message, another role's.
+			chat(spokenMessage("typed")),
+			chat("Submitted answers", { hidden: true }),
+			said("other", { role: "planner" }),
+			queued("two", "s1"),
+		]);
+		expect(t.lines).toEqual([{ text: "one", ts: 5 }, { text: "two", ts: undefined }]);
+		expect(t.event(said("three"))).toBe(true);
+		expect(t.event({ type: "turn-start", role: "tutor", turn: 1 })).toBe(false);
+		expect(t.event({ type: "steer-cancelled", role: "tutor", id: "s1" })).toBe(true);
+		expect(texts(t)).toEqual(["one", "three"]);
+		t.reset([]);
+		expect(t.lines).toEqual([]);
+	});
+	test("follows clears and edits", () => {
+		const t = spokenTracker("tutor");
+		t.reset([said("one", { mid: "m1" }), chat("typed", { mid: "m2" }), said("two", { mid: "m3" })]);
+		t.event({ type: "rewound", role: "planner", mid: "m1" });
+		t.event({ type: "rewound", role: "tutor", mid: "gone" });
+		expect(texts(t)).toEqual(["one", "two"]);
+		// An edit of a typed message takes what was said after it.
+		t.event({ type: "rewound", role: "tutor", mid: "m2" });
+		expect(texts(t)).toEqual(["one"]);
+		t.event({ type: "rewound", role: "tutor", mid: "m1", events: [said("rest")] });
+		expect(texts(t)).toEqual(["rest"]);
+		t.event({ type: "cleared", role: "planner" });
+		expect(texts(t)).toEqual(["rest"]);
+		t.event({ type: "cleared", role: "tutor" });
+		expect(texts(t)).toEqual([]);
+	});
+});
+
+test("spokenShown hides what was said before an open closed-book test", () => {
+	const at = Date.parse("2026-01-01T10:00:00.000Z");
+	const lines = [{ text: "before", ts: at - 1 }, { text: "no time" }, { text: "after", ts: at + 1 }];
+	const open = { sessionId: "a", createdAt: new Date(at).toISOString() };
+	expect(spokenShown(lines, undefined, "a")).toBe(lines);
+	expect(spokenShown(lines, open, "a")).toEqual([lines[2]!]);
+	// Another chat's test, an unknown chat or an unreadable time hide everything.
+	expect(spokenShown(lines, open, "b")).toEqual([]);
+	expect(spokenShown(lines, open, undefined)).toEqual([]);
+	expect(spokenShown(lines, { createdAt: open.createdAt }, undefined)).toEqual([]);
+	expect(spokenShown(lines, { sessionId: "a", createdAt: "?" }, "a")).toEqual([]);
 });
 
 describe("outbox", () => {

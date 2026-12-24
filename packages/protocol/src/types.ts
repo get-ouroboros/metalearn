@@ -736,7 +736,8 @@ export type LearnClientMessage =
 	 *  page). Replies learn.ok. */
 	| { type: "learn.renewCall"; id?: string; workspaceId: string; sessionId: string }
 	| { type: "learn.endCall"; id?: string; workspaceId: string; sessionId: string }
-	/** What the learner said in a call (the transcript): sent to the tutor as their chat message. Replies learn.ok. */
+	/** What the learner said in a call (the transcript): sent to the tutor as their message, wrapped by spokenMessage and
+	 *  hidden (no chat bubble: the page lists it in the voice call transcript). Replies learn.ok. */
 	| { type: "learn.say"; id?: string; workspaceId: string; sessionId: string; text: string };
 
 /** A voice the tutor can speak with (ElevenLabs). */
@@ -756,6 +757,10 @@ export interface SpeechRequest {
 export const MAX_SPEECH_CHARS = 2000;
 /** The most characters one learn.say may have. */
 export const MAX_SAY_CHARS = 20_000;
+/** A call's transcript as the message the tutor gets: the tags tell speech from what was typed. */
+export const spokenMessage = (text: string) => `<spoken>\n${text}\n</spoken>`;
+/** What was said in a message made by spokenMessage; undefined unless the whole message is so wrapped. */
+export const spokenText = (message: string): string | undefined => /^<spoken>\n([\s\S]*)\n<\/spoken>$/.exec(message)?.[1];
 /** How often the page renews a call, and how long the server keeps one that is not renewed. */
 export const CALL_RENEW_MS = 45_000;
 export const CALL_EXPIRES_MS = 150_000;
