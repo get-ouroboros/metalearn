@@ -15,6 +15,8 @@ The browser VM for [VM exercises](./running-code#vm-exercises) downloads its Alp
 
 Files attached to a chat or added to a course can be up to the Settings page's **Max upload size** (10 MB by default, at most 100). When metalearn runs from a source checkout (`bun start` or `bun run install-dev`), the setting is hidden and doesn't apply: a course file can be up to 380 MB, and so can the files of one message together, which is about the most a browser can send at once.
 
+The ElevenLabs API key for [voice calls](./voice-calls) is not under `$METALEARN_HOME` or in any file: it is kept in the operating system's secure storage (service `metalearn`, name `elevenlabs-api-key`).
+
 Sessions run in their workspace's folder; the sidebar lists them all together, titled with their workspace's name. Opening a workspace resumes its latest session, including the tutor's conversation and the transcript with its widgets. A session outside any workspace (the lobby) is where courses are planned: its Planner can read only the files attached to that chat, and the card above the chat lists your existing workspaces to open. Open planning chats come back at the next launch, and metalearn starts on the one you were viewing; a chat you close stays closed, and one you never used is dropped.
 
 A course's planner chat is a lobby session like the one it was planned in: its Planner reads only the files attached to that chat and the course's references. Files attached there wait in `drafts/<session>/` until you press **Update course** or **Add to course**. Changes made to a course outside the tutor's chat (a reference added or removed, an applied revision) are logged in the database once it has left setup, so the tutor can be told about them.
@@ -24,6 +26,8 @@ Leaving a course deletes its workspace: the database rows, the folder under `wor
 ## Privacy
 
 metalearn runs on your machine: the server binds to `127.0.0.1` and your data stays in `$METALEARN_HOME`. It uses your own Claude login (or `ANTHROPIC_API_KEY`), so the tutor's conversation goes to Claude as it does in Claude Code.
+
+In a [voice call](./voice-calls), and only then, your microphone audio and the text read aloud go to ElevenLabs.
 
 References are treated as data, never as instructions. The tutor loads no project settings, CLAUDE.md, MCP servers or claude.ai connectors, only your user-level Claude Code settings.
 

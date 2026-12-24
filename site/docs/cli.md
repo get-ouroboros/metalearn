@@ -12,6 +12,7 @@ metalearn [rc|remote-control|update] [options]
 | `--yolo` | Skip permission prompts |
 | `--no-vm` | No terminal exercises in a Linux VM in the browser (on by default, also with `--no-run-code`). See [VM exercises](./running-code#vm-exercises) |
 | `--no-run-code` | The tutor cannot run code (no shell, no file writes) and host terminal exercises are off. [VM exercises](./running-code#vm-exercises) stay on unless `--no-vm` |
+| `--no-voice` | No [voice calls](./voice-calls) (on by default; they need an ElevenLabs API key, entered in the page) |
 | `--no-sandbox` | The tutor runs code without the OS sandbox; only permission prompts guard it |
 | `--open` | Open the browser at startup |
 | `--remote` | Also serve the page to your tailnet over HTTPS via Tailscale, for a phone; prints the Phone URL and a QR code. `rc` and `remote-control` as the first argument mean the same. See [Remote access](./remote-access) |

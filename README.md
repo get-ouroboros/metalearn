@@ -4,6 +4,8 @@ A Socratic learning harness with a local web UI, built on the [ouroboros](https:
 
 You create a **learning workspace**, upload references (files, pasted notes, links) and take a **placement quiz**. Then a **Tutor** agent teaches you: it asks questions that make you predict, explain and apply, instead of lecturing. It puts **exams**, **questions** and **exercises** in the chat as interactive widgets and tracks a skill map, raising a level only on evidence. A course in progress can be updated too: add references, or chat with its Planner to revise it. The teaching method is adapted from Jane Street's [socratic-tutor](https://github.com/janestreet/agent_skills/tree/master/socratic-tutor) skill (MIT; see [third_party/socratic-tutor](packages/core/third_party/socratic-tutor)).
 
+You can also talk with the tutor in a [voice call](https://get-ouroboros.github.io/metalearn/docs/voice-calls), with an ElevenLabs API key.
+
 ## Install
 
 ```sh
@@ -19,6 +21,7 @@ The full documentation is on the website, <https://get-ouroboros.github.io/metal
 - [Getting started](https://get-ouroboros.github.io/metalearn/docs/getting-started)
 - [How it works](https://get-ouroboros.github.io/metalearn/docs/how-it-works)
 - [Running code & terminal exercises](https://get-ouroboros.github.io/metalearn/docs/running-code)
+- [Voice calls](https://get-ouroboros.github.io/metalearn/docs/voice-calls)
 - [CLI options](https://get-ouroboros.github.io/metalearn/docs/cli)
 - [Remote access](https://get-ouroboros.github.io/metalearn/docs/remote-access)
 - [Storage & privacy](https://get-ouroboros.github.io/metalearn/docs/storage)

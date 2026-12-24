@@ -22,6 +22,7 @@ export default defineConfig({
 						{ text: "Getting started", link: "/docs/getting-started" },
 						{ text: "How it works", link: "/docs/how-it-works" },
 						{ text: "Running code & terminal exercises", link: "/docs/running-code" },
+						{ text: "Voice calls", link: "/docs/voice-calls" },
 						{ text: "CLI options", link: "/docs/cli" },
 						{ text: "Remote access", link: "/docs/remote-access" },
 						{ text: "Storage & privacy", link: "/docs/storage" },

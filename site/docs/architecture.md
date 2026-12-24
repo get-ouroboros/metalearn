@@ -29,6 +29,7 @@ Each also depends on the matching upstream packages. The `metalearn` command (`s
 | `packages/core/src/terminal.ts` | The learner's shell for terminal exercises |
 | `packages/core/src/tutor-backend.ts` | Upstream's `ClaudeBackend` configured for the tutor: tools, isolation, sandbox, hooks |
 | `packages/core/src/session.ts` | Sessions per workspace, saving and resuming |
+| `packages/core/src/voice.ts` | [Voice calls](./voice-calls): the API key store, the ElevenLabs requests, which chats are in a call and the note that tells the tutor |
 | `packages/core/src/defaults.ts` | metalearn's name and model defaults |
 | `packages/vm/src/server.ts` | The routes the browser VM needs: the Alpine image with range requests, and a proxy to the Alpine package mirror (served under `/ext/learn/vm/`) |
 | `packages/vm/src/urls.ts` | The URLs of those routes, shared by the page and the server |

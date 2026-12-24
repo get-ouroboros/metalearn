@@ -1,0 +1,27 @@
+# Voice calls
+
+You can talk with the tutor instead of typing. A voice call uses [ElevenLabs](https://elevenlabs.io): your speech is turned into text, sent to the tutor as your chat message, and the tutor's reply is read aloud.
+
+## Set up
+
+You need an ElevenLabs account and an API key with **Speech to Text** and **Text to Speech** access. Add **Voices** read access too if you want to pick a voice; without it calls use the default one. Calls count against your ElevenLabs quota.
+
+The first time, the page asks for the key. metalearn checks it with ElevenLabs and saves it in your operating system's secure storage (the macOS Keychain, or the Secret Service on Linux), never in a file. On a system without one, the key is only kept until metalearn stops. The key stays on the server: the page gets a single-use token for each connection. To replace or remove it, press **Change key** during a call.
+
+## Make a call
+
+Open a course's chat and press **Call** next to the message box (it appears once the placement quiz has started). Allow the browser to use the microphone, then talk. The bar above the message box shows what is happening and has the voice picker, **Mute** and **End**.
+
+- The tutor keeps its turns short and speakable. Questions still appear as widgets in the chat.
+- Answer a question aloud or on screen. Code, terminal, exam and matching questions are answered on screen.
+- What you say may be transcribed wrongly. The tutor doesn't count spelling against you, and asks when a transcript is unclear.
+- Talk over the tutor, or press **Skip**, to stop it speaking.
+- Headphones help: they keep the tutor's voice out of your microphone.
+
+The browser only gives a page the microphone on `localhost` or over HTTPS. The URL metalearn prints and the [remote access](./remote-access) URL both qualify.
+
+Calls are on by default; start metalearn with `--no-voice` to turn them off. In an [embedded](./embedding#voice-calls) metalearn they are off unless the host enables them.
+
+## Privacy
+
+During a call, your microphone audio goes from the browser to ElevenLabs, and the text read aloud goes to ElevenLabs through the metalearn server. Outside a call nothing is sent to it, apart from checking a key you enter and listing voices.

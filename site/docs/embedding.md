@@ -45,6 +45,7 @@ await ml.stop();
 | `yolo` | Skip permission prompts. Throws with `permissionPrompts: false` |
 | `terminal` | Allow host terminal exercises (the learner's shell in the scratch folder); default on, but always off with `code: "off"` (the tutor prepares the scratch folder with its own tools) |
 | `vm` | Allow terminal exercises that run in a Linux VM in the learner's browser; default `true`, independent of `code`: with `code: "off"` the tutor runs no code but can still set them, as they run entirely in the browser (see [Running code](./running-code)) |
+| `voice` | [Voice calls](#voice-calls) with the tutor through ElevenLabs: `true` or `{ apiKey }`; default `false` |
 | `agy` | Also offer Google Antigravity (`agy:<id>`) models for the tutor in the model picker; default `false`. agy runs on the host with its own sign-in (the `agy` CLI, 1.5.5 or later), read-only in its sandbox: an agy tutor runs no code and sets no host terminal exercises, but it can read files outside the workspace. It calls the tutor's tools at `/ext/learn/mcp/` on `127.0.0.1`, routes that skip the token and `authenticate` because each chat's URL carries its own secret. macOS only for now (see [Antigravity models](./cli#antigravity-models)) |
 | `webDir` | The built page to serve; default the prebuilt page in `@get-ouroboros/metalearn-web`'s `dist` |
 | `onWarning` | Called with warnings instead of printing them |
@@ -55,6 +56,15 @@ await ml.stop();
 It returns `{ url, host, port, token, store, open, newChat, openPlanner, deleteWorkspace, publish, listFeedback, closeUser, stop() }`. `store` is the SQLite store. `open(workspaceId, userId?)`, `newChat(workspaceId, userId?)`, `openPlanner(workspaceId, userId?)`, `deleteWorkspace(workspaceId, userId?)`, `publish(msg, userId?)` and `closeUser(userId)` are for [many users](#many-users-in-one-process). `closeUser` closes and saves every live session of that user and closes their sockets without opening a replacement; their next connection starts afresh. It also returns `sessions`, the session manager of ouroboros-core, which is deprecated: use `open`, `closeUser` and `publish`.
 
 The server package exports `startMetalearn`, `learnPage` and the types `Metalearn`, `MetalearnOptions`, `LearnPage`, `LearnPageOptions` and `ApiUsage`. The building blocks are in `@get-ouroboros/metalearn-core` (`LearnStore`, `createSessionManager`, `buildSession`, `createTutorBackend`, `createTerminalRunner` and the rest) and their types in `@get-ouroboros/metalearn-protocol`.
+
+## Voice calls
+
+`voice` turns on [voice calls](./voice-calls):
+
+- `voice: true`: the user enters an ElevenLabs API key in the page, kept in the secure storage of the account metalearn runs under. One keychain can't be shared between users, so this throws with `authenticate` or `hosted`.
+- `voice: { apiKey }`: your key, used for every user and never sent to a page. The page can't change it.
+
+The page's Content-Security-Policy then allows `wss://api.elevenlabs.io`, and speech is served at `/ext/learn/voice/speech` behind the usual access check. There is no per-user limit on calls or speech, so with your own key every signed-in user spends your ElevenLabs quota. The page needs HTTPS or `localhost` for the microphone.
 
 ## Host hooks
 
