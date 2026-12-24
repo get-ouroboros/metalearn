@@ -248,6 +248,9 @@ fieldset.question > legend + * { clear: both; }
 .answerLabel { font: 500 12.5px/1.4 var(--sans); color: var(--muted); margin-bottom: 5px; }
 .answerText { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 15px/1.55 var(--sans); color: var(--text); max-width: 62ch; }
 .blank { color: var(--muted); font-style: italic; }
+/* what was said aloud: a paragraph per utterance, on its own sheet below an open form or an exam's questions */
+.answerText + .answerText, .parts + .answerText { margin-top: 8px; }
+.said { margin-top: 18px; }
 .picked { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .picked li { display: flex; gap: 10px; }
 
@@ -255,6 +258,7 @@ fieldset.question > legend + * { clear: both; }
 	display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; padding: 12px 14px 14px;
 	border-top: 1px solid color-mix(in srgb, var(--v) 26%, var(--line)); background: color-mix(in srgb, var(--v) 8%, var(--raised));
 }
+.grade:first-child { border-top: 0; }
 /* Mixing toward the text colour darkens the fill in the light theme and lightens it in the dark one, so the glyph
    (the surface colour) keeps its contrast in both. */
 .mark {

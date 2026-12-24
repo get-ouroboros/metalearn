@@ -71,6 +71,9 @@ import {
 	currentSessionId,
 	currentSnapshot,
 	learn,
+	onSpokenChange,
+	spoken,
+	spokenAnswer,
 	subscribe,
 } from "@get-ouroboros/metalearn-client";
 import type { NodeBootProgress, Vm, VmCommandResult } from "@get-ouroboros/metalearn-vm/web";
@@ -108,6 +111,34 @@ interface Entry {
 }
 const entries = new Map<string, Entry>();
 let counter = 0;
+
+// --- spoken answers ---
+
+/** What the learner said aloud for this widget in the shown chat's voice calls. */
+function saidFor(w: Widget): string[] {
+	const { lines, sessionId } = spoken();
+	return spokenAnswer(w, lines, sessionId);
+}
+
+/** The lines as a block of an answer sheet, each the learner's own text. */
+function spokenView(label: string, lines: readonly string[]): HTMLElement {
+	const box = el("div", s.answer);
+	box.append(el("div", s.answerLabel, label));
+	for (const line of lines) box.appendChild(el("p", s.answerText)).append(el("bdi", null, line));
+	return box;
+}
+
+/** Fills an open card's "What you said" block in place: rendering the form again would lose the caret and the focus. */
+function paintSaid(root: HTMLElement, w: Widget) {
+	const block = root.querySelector<HTMLElement>("[data-ml-said]");
+	if (!block) return;
+	const lines = saidFor(w);
+	const key = JSON.stringify(lines);
+	if (block.dataset.mlSaid === key) return;
+	block.dataset.mlSaid = key;
+	block.hidden = !lines.length;
+	block.replaceChildren(spokenView("What you said", lines));
+}
 
 // --- drafts ---
 
@@ -1602,6 +1633,11 @@ function renderOpen(entry: Entry, w: Widget): HTMLElement {
 		form.append(list);
 	}
 
+	const said = form.appendChild(el("div", `${s.response} ${s.said}`));
+	said.dataset.mlSaid = "";
+	said.hidden = true;
+	paintSaid(form, w);
+
 	const actions = el("div", s.actions);
 	actions.append(progress, submit, error);
 	form.append(actions);
@@ -1722,7 +1758,13 @@ function partsView(q: QuestionSpec, texts?: readonly string[]): HTMLElement {
 	return list;
 }
 
-function answerView(q: QuestionSpec, value: string | undefined, note = false): HTMLElement {
+function answerView(q: QuestionSpec, value: string | undefined, note = false, said: readonly string[] = []): HTMLElement {
+	// Answered aloud: what was said stands for the blank answer, under the parts when there are any.
+	if (said.length) {
+		const spokenBox = spokenView("Your spoken answer", said);
+		if (q.parts?.length) spokenBox.firstElementChild!.after(partsView(q));
+		return spokenBox;
+	}
 	const box = el("div", s.answer);
 	box.append(el("div", s.answerLabel, note ? "Your note to the tutor" : "Your answer"));
 	if (q.parts?.length) {
@@ -1794,16 +1836,17 @@ function gradeView(grade: Grade): HTMLElement {
 	return g;
 }
 
-/** One sheet per question: the learner's answer, and once graded the tutor's mark below it. */
-function responseView(q: QuestionSpec, value: string | undefined, grade: Grade | undefined, note = false): HTMLElement {
+/** One sheet per question: the learner's answer (`answer`), and once graded the tutor's mark below it. */
+function responseView(answer: HTMLElement | undefined, grade: Grade | undefined): HTMLElement {
 	const sheet = el("div", s.response);
 	if (grade) sheet.dataset.verdict = grade.verdict;
-	sheet.append(answerView(q, value, note));
+	if (answer) sheet.append(answer);
 	if (grade) sheet.append(gradeView(grade));
 	return sheet;
 }
 
-function renderReadOnly(w: Widget, status: Widget["status"]): HTMLElement {
+/** `said`: what was said aloud for a graded widget with no answers on screen; an exam shows it once, for all its questions. */
+function renderReadOnly(w: Widget, status: Widget["status"], said: readonly string[]): HTMLElement {
 	const p = w.payload;
 	const questions = widgetQuestions(w);
 	const numbered = p.kind === "exam";
@@ -1825,14 +1868,20 @@ function renderReadOnly(w: Widget, status: Widget["status"]): HTMLElement {
 		if (p.kind !== "exercise") set.append(promptRow(q, i, numbered));
 		const body = set.appendChild(el("div", numbered ? s.indent : undefined));
 		const grade = status === "graded" ? w.grades?.find((g) => g.questionId === answerKey(q)) : undefined;
-		if (status !== "superseded") body.append(responseView(q, w.answers?.[answerKey(q)], grade, terminal));
-		else if (q.parts?.length) body.append(partsView(q));
+		if (status === "superseded") {
+			if (q.parts?.length) body.append(partsView(q));
+		} else if (p.kind === "exam" && said.length) {
+			// No blank answer per question, but its parts are questions of their own and stay.
+			if (q.parts?.length) body.append(partsView(q));
+			if (grade) body.append(responseView(undefined, grade));
+		} else body.append(responseView(answerView(q, w.answers?.[answerKey(q)], terminal, said), grade));
 	});
 	if (status === "submitted") {
 		const wait = root.appendChild(el("div", s.waiting));
 		wait.setAttribute("role", "status");
 		wait.append(spinner(), document.createTextNode("Waiting for the tutor…"));
 	}
+	if (p.kind === "exam" && said.length) root.appendChild(el("div", `${s.response} ${s.said}`)).append(spokenView("Your spoken answer", said));
 	if (status === "graded" && (w.summary || (p.kind === "exam" && w.grades?.length))) {
 		const sum = root.appendChild(el("div", s.summary));
 		if (p.kind === "exam" && w.grades?.length) sum.append(el("div", s.score, scoreLine(w.grades, p.questions.length)));
@@ -1877,7 +1926,10 @@ function sync(entry: Entry, cause: "state" | "live", widget?: Widget, missing = 
 		const st = termState(view);
 		if (view.status === "open") st.paint?.();
 	}
-	const sig = view ? widgetSignature(view) : `none:${missing}`;
+	// What was said changes without the widget: an open card takes it in place, a graded one is rendered with it.
+	if (view?.status === "open") paintSaid(entry.root, view);
+	const said = view?.status === "graded" ? saidFor(view) : [];
+	const sig = view ? `${widgetSignature(view)}${JSON.stringify(said)}` : `none:${missing}`;
 	if (sig === entry.sig) return;
 	const wasInteractive = entry.root.querySelector("form") !== null;
 	entry.sig = sig;
@@ -1901,7 +1953,7 @@ function sync(entry: Entry, cause: "state" | "live", widget?: Widget, missing = 
 		}
 	} else {
 		if (wasInteractive && root.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
-		root.replaceChildren(renderReadOnly(view, view.status));
+		root.replaceChildren(renderReadOnly(view, view.status, said));
 		// A grade arriving live on a card already on screen stamps its marks; graded cards from history stay still.
 		if (cause === "live" && view.status === "graded" && prevStatus !== undefined && prevStatus !== "graded") stampMarks(root);
 	}
@@ -2092,6 +2144,15 @@ function onSubmitShortcut(e: KeyboardEvent) {
 	if (!e.repeat && submit && !submit.disabled) form.requestSubmit();
 }
 
+/** New speech: the cards on show take it. Unlike `scan` this drops no card: during a replay they may not be placed yet. */
+function syncSpoken() {
+	const snapshot = currentSnapshot();
+	for (const entry of entries.values()) {
+		const { widget, missing } = widgetOf(entry, snapshot);
+		if (widget) sync(entry, "state", widget, missing);
+	}
+}
+
 /** Registers the observers; call once at startup (after initState). */
 export function initWidgets() {
 	for (const kind of ["exam", "question", "exercise"] as const) setToolRenderer(`mcp__learn__show_${kind}`, (call) => renderCall(kind, call), { removed: callRemoved });
@@ -2103,4 +2164,5 @@ export function initWidgets() {
 	onConnection(() => {
 		for (const entry of entries.values()) lock(entry);
 	});
+	onSpokenChange(syncSpoken);
 }
