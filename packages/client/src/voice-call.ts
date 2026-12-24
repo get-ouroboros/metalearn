@@ -3,7 +3,7 @@
 // the status the page shows.
 // DOM-free: timers, requests and playback are passed in.
 
-import { MAX_SAY_CHARS, spokenReplaces, spokenText, type Widget } from "@get-ouroboros/metalearn-protocol";
+import { MAX_SAY_CHARS, spokenReplaces, spokenText, spokenWidget, type Widget } from "@get-ouroboros/metalearn-protocol";
 import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
 import { type SpeechChunk, speechChunks } from "./voice.ts";
 
@@ -190,6 +190,8 @@ export interface SpokenLine {
 	text: string;
 	/** When it reached the chat (epoch ms). */
 	ts?: number;
+	/** The widget they had last heard when they began to say it. */
+	widgetId?: number;
 }
 
 /**
@@ -212,7 +214,9 @@ export function spokenTracker(role: string) {
 			const said = e.hidden ? spokenText(e.text) : undefined;
 			const mid = e.source === "chat" ? e.mid : undefined;
 			if (said === undefined && mid === undefined) return false;
-			entries.push({ mid, ...(e.source === "steer" && { id: e.id }), ...(said !== undefined && { line: { text: said, ts: e.ts }, replaces: spokenReplaces(e.text) }) });
+			const widgetId = said === undefined ? undefined : spokenWidget(e.text);
+			const line = said === undefined ? undefined : { text: said, ts: e.ts, ...(widgetId !== undefined && { widgetId }) };
+			entries.push({ mid, ...(e.source === "steer" && { id: e.id }), ...(line && { line, replaces: spokenReplaces(e.text) }) });
 			return said !== undefined;
 		}
 		if (e.type === "cleared") entries = [];

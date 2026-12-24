@@ -274,6 +274,11 @@ describe("spokenTracker", () => {
 		t.reset([again("alone")]);
 		expect(texts(t)).toEqual(["alone"]);
 	});
+	test("keeps the widget a line was said about", () => {
+		const t = spokenTracker("tutor");
+		t.reset([chat(spokenMessage("B", { widgetId: 145 }), { hidden: true, ts: 1 })]);
+		expect(t.lines).toStrictEqual([{ text: "B", ts: 1, widgetId: 145 }]);
+	});
 	test("follows clears and edits", () => {
 		const t = spokenTracker("tutor");
 		t.reset([said("one", { mid: "m1" }), chat("typed", { mid: "m2" }), said("two", { mid: "m3" })]);
