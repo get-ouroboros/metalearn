@@ -2,7 +2,7 @@
 
 import { parseSttMessage, type SttMessage } from "@get-ouroboros/metalearn-client";
 
-const URL_BASE = "wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=scribe_v2_realtime&audio_format=pcm_16000&commit_strategy=vad&vad_silence_threshold_secs=1.2";
+const URL_BASE = "wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=scribe_v2_realtime&audio_format=pcm_16000&commit_strategy=vad&vad_silence_threshold_secs=0.7";
 /** Sent with a commit: 100 ms of silence (16 kHz, 16 bit), as a chunk carries audio. */
 const SILENCE = new ArrayBuffer(3200);
 /** How long to wait for the session to start. */

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { MAX_SAY_CHARS, spokenMessage } from "@get-ouroboros/metalearn-protocol";
 import type { SessionEvent } from "@get-ouroboros/ouroboros-protocol";
-import { BLOCK_PAUSE_MS, callAnswers, callDuration, callStatus, isMeaningful, isRealSpeech, outbox, parseSttMessage, reconnectDelay, SEND_NOW_WAIT_MS, speechQueue, spokenShown, spokenTracker, type Timers, UNCOMMITTED_WAIT_MS, UNFINISHED_GRACE_MS, UTTERANCE_GRACE_MS, utteranceJoiner, looksUnfinished } from "../src/voice-call.ts";
+import { BLOCK_PAUSE_MS, callAnswers, callDuration, callStatus, isMeaningful, isRealSpeech, outbox, parseSttMessage, reconnectDelay, SEND_NOW_WAIT_MS, speechQueue, spokenShown, spokenTracker, type Timers, FINISHED_GRACE_MS, UNCOMMITTED_WAIT_MS, UNFINISHED_GRACE_MS, UTTERANCE_GRACE_MS, utteranceJoiner, looksUnfinished } from "../src/voice-call.ts";
 
 const msg = (m: object) => parseSttMessage(JSON.stringify(m));
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -74,11 +74,27 @@ describe("utteranceJoiner", () => {
 		expect(sent.at(-1)).toBe("well, um");
 		expect(UNCOMMITTED_WAIT_MS).toBeGreaterThan(UNFINISHED_GRACE_MS);
 	});
+	test("waits less after the end of a sentence", () => {
+		for (const text of ["It is blue.", "Why?", "No!", "He said \"no.\"", "\u9752\u3067\u3059\u3002", "\u300c\u9752\uff1f\u300d"]) {
+			const { sent, advance, join } = setup();
+			join.committed(text);
+			advance(FINISHED_GRACE_MS - 1);
+			expect([text, sent.length]).toEqual([text, 0]);
+			advance(1);
+			expect([text, sent.length]).toEqual([text, 1]);
+		}
+		// Trailing dots are no end.
+		const { sent, advance, join } = setup();
+		join.committed("And then..");
+		advance(UTTERANCE_GRACE_MS);
+		expect(sent).toEqual([]);
+		expect([FINISHED_GRACE_MS, UTTERANCE_GRACE_MS, UNFINISHED_GRACE_MS]).toEqual([600, 1500, 3300]);
+	});
 	test("held, sends nothing until released; a reopened text goes first", () => {
 		const { sent, advance, join } = setup();
 		join.hold();
 		join.committed("more.");
-		advance(UTTERANCE_GRACE_MS * 3);
+		advance(FINISHED_GRACE_MS * 3);
 		join.reopen("first");
 		expect([sent, join.held]).toEqual([[], "first more."]);
 		// Its grace passed while held.
@@ -362,7 +378,7 @@ describe("callAnswers", () => {
 		await decide(true);
 		expect(answers.held).toBe("It is blue. Or rather green.");
 		answers.committed("And yellow.");
-		advance(UTTERANCE_GRACE_MS);
+		advance(FINISHED_GRACE_MS);
 		await tick();
 		expect(said.at(-1)).toEqual(["It is blue. Or rather green. And yellow.", true]);
 		answers.tutorSays("Right.");

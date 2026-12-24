@@ -25,7 +25,7 @@ Calls are on by default; start metalearn with `--no-voice` to turn them off. In 
 
 ## When your words are sent
 
-The call waits for you to finish: it sends what you said after about three and a half seconds of silence, or about five and a half if you seem to have stopped mid-sentence (on a comma, "and", "because", "um" and the like). To skip the wait, press **Send now**.
+The call sends what you said after about a second and a quarter of silence when it ends a sentence, after about two seconds when it doesn't, and after about four if you seem to have stopped mid-sentence (on a comma, "and", "because", "um" and the like). To skip the wait, press **Send now**.
 
 Carry on talking before the tutor answers and it starts over with your whole answer: what you had said is sent again, together with the rest, as one message, which the transcript lists once. Once the tutor has spoken or shown something, or while it is busy with something else (marking an answer you sent from the screen, say), what you say next is a new message.
 

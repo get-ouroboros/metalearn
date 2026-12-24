@@ -57,10 +57,12 @@ export interface Timers {
 const realTimers: Timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) };
 
 /** Silence after a committed segment before it is sent, on top of the silence the transcription waits for to commit it
- *  (call-stt.ts). */
-export const UTTERANCE_GRACE_MS = 2300;
-/** The same when what was said so far looks unfinished: the learner is likely thinking how to go on. */
-export const UNFINISHED_GRACE_MS = 4300;
+ *  (call-stt.ts): when what was said so far ends a sentence. */
+export const FINISHED_GRACE_MS = 600;
+/** The same when it ends no sentence. */
+export const UTTERANCE_GRACE_MS = 1500;
+/** The same when it looks unfinished: the learner is likely thinking how to go on. */
+export const UNFINISHED_GRACE_MS = 3300;
 /** How long to wait for the commit of speech that started after one, before sending without it. */
 export const UNCOMMITTED_WAIT_MS = 6000;
 /** How long "Send now" waits for the commit of speech under way. */
@@ -76,11 +78,13 @@ export function looksUnfinished(text: string): boolean {
 	return FILLERS.has(last) || OPEN_WORDS.has(last);
 }
 
-const grace = (text: string) => (looksUnfinished(text) ? UNFINISHED_GRACE_MS : UTTERANCE_GRACE_MS);
+/** A sentence's end, then perhaps closing quotes or brackets. */
+const SENTENCE_END = /[.!?\u3002\uff01\uff1f]["'\u201d\u2019\u00bb)\]}\u300d\u300f\uff09\u3011\u300b]*$/;
+const grace = (text: string) => (looksUnfinished(text) ? UNFINISHED_GRACE_MS : SENTENCE_END.test(text.trim()) ? FINISHED_GRACE_MS : UTTERANCE_GRACE_MS);
 
 /**
- * Joins the committed segments of one utterance: it is sent once no new speech follows a segment for a grace (longer
- * when it looks unfinished), so a pause mid-thought doesn't split an answer. `sendNow` sends it without the grace.
+ * Joins the committed segments of one utterance: it is sent once no new speech follows a segment for a grace (the less
+ * finished it looks, the longer), so a pause mid-thought doesn't split an answer. `sendNow` sends it without the grace.
  * `hold` keeps it from being sent until `release`, and `reopen` takes back what was sent (callAnswers).
  */
 export function utteranceJoiner(send: (text: string) => void, timers: Timers = realTimers) {
