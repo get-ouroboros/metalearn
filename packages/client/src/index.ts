@@ -6,3 +6,4 @@ export * from "./state.ts";
 export * from "./voice.ts";
 export * from "./voice-call.ts";
 export * from "./call-cues.ts";
+export * from "./spoken-answer.ts";
