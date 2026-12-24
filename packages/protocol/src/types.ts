@@ -865,6 +865,9 @@ export interface LearnStoreApi {
 	/** Replaces an attached .zip with the files in it (folders flattened into the names) and returns them. All or none:
 	 *  refused when the files do not fit the limits, and then the archive stays. */
 	extractDraftArchive(sessionId: string, name: string, owner?: string): Promise<DraftFile[]>;
+	/** Extracts a .zip among the file references of the plan's course into the draft files and returns those, all or none.
+	 *  The reference stays: a course changes only with updateFromPlan. */
+	extractReferenceArchive(sessionId: string, referenceId: number, owner?: string): Promise<DraftFile[]>;
 	planSnapshot(sessionId: string): PlanSnapshot;
 	/** Creates the workspace from the plan (name, goal, target; the subskills as its skill map with `technical`; the
 	 *  draft files as file references, then the draft folder is removed) and records its id on the plan. Phase stays

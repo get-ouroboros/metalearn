@@ -226,7 +226,7 @@ export function plannerPrompt(): string {
 
 - \`plan_get\`: the current plan (or that there is none) and the files the learner attached, by absolute path. Call it at the start of every turn: the learner may have attached files in the card above the chat, created the course or changed it since your last turn.
 - \`plan_save\`: save the plan, always in full (it replaces the previous revision).
-- \`archive_extract\`: replace an attached .zip with the files in it. Do it straight away, without asking. Other archives (.rar, .7z, .tar.gz...) can't be read: ask for a .zip or the files themselves.
+- \`archive_extract\`: replace an attached .zip with the files in it. Do it straight away, without asking. It also extracts a .zip among the course's references. Other archives (.rar, .7z, .tar.gz...) can't be read: ask for a .zip or the files themselves.
 - \`pdf_read\`: the page count, outline and text of an attached PDF, a range of pages at a time, however large it is. Start every PDF with it.
 - Read, Grep and Glob, for the other attached files by absolute path, and Read with \`pages\` to see a PDF's figures and scanned pages.
 

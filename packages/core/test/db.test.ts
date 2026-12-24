@@ -1375,3 +1375,21 @@ test("draft archives: concurrent calls extract once; a course created meanwhile 
 	await expect(store.extractDraftArchive("s2", "l.zip")).rejects.toThrow("no attached file");
 	expect(readdirSync(join(home, "drafts"))).toEqual(["s1"]);
 });
+
+test("reference archives: extracted into the drafts, the reference stays, both count toward the limit", async () => {
+	const { store } = makeStore();
+	store.savePlan("s1", plan());
+	const ws = store.createFromPlan("s1");
+	const zip = store.addFile(ws.id, { name: "two.zip", data: makeZip([{ name: "a", data: "x" }, { name: "b", data: "y" }]) });
+	const note = store.addFile(ws.id, { name: "n.md", data: bytes("x") });
+	await expect(store.extractReferenceArchive("s1", note.id)).rejects.toThrow("not a .zip");
+	await expect(store.extractReferenceArchive("s1", 999)).rejects.toThrow("no file reference");
+	await expect(store.extractReferenceArchive("other", zip.id)).rejects.toThrow("no file reference");
+	mkdir(store.draftDir("s1"), { recursive: true });
+	for (let i = 3; i < MAX_REFERENCES; i++) writeFileSync(join(store.draftDir("s1"), `f${i}`), "x");
+	await expect(store.extractReferenceArchive("s1", zip.id)).rejects.toThrow("at most 1 more");
+	rmSync(store.draftDir("s1"), { recursive: true });
+	expect((await store.extractReferenceArchive("s1", zip.id)).map((f) => f.name)).toEqual(["a", "b"]);
+	expect(store.listDraftFiles("s1").map((f) => f.name)).toEqual(["a", "b"]);
+	expect(store.listReferences(ws.id).map((r) => r.name)).toEqual(["two.zip", "n.md"]);
+});

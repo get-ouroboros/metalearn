@@ -1165,8 +1165,7 @@ export class LearnStore implements LearnStoreApi {
 
 	/** Replaces an attached .zip with the files in it: all of them, or (on any failure) none, keeping the archive. */
 	async extractDraftArchive(sessionId: string, name: string, owner?: string): Promise<DraftFile[]> {
-		const dir = this.draftDir(sessionId);
-		const archive = join(dir, name);
+		const archive = join(this.draftDir(sessionId), name);
 		// the files that may take the archive's place; refuses when it can no longer be extracted
 		const room = () => {
 			// gone too when a course was created or updated from this chat meanwhile: its files moved there
@@ -1174,9 +1173,33 @@ export class LearnStore implements LearnStoreApi {
 			if (!files.some((f) => f.name === name)) refuse(`There is no attached file "${name}"`);
 			return Math.max(0, this.draftRoom(sessionId) - (files.length - 1));
 		};
+		return this.extractArchive(sessionId, { name, path: archive, room, replaced: true }, owner);
+	}
+
+	async extractReferenceArchive(sessionId: string, referenceId: number, owner?: string): Promise<DraftFile[]> {
+		const find = () => {
+			const id = this.planRow(sessionId)?.workspace_id;
+			const ref = id ? this.listReferences(id).find((r) => r.id === referenceId && r.kind === "file") : undefined;
+			if (!id || !ref?.path) return refuse(`There is no file reference ${referenceId} in this chat's course`);
+			return { name: ref.name, path: join(this.dirOf(id), ref.path) };
+		};
+		const { name, path } = find();
+		// the reference stays, so the files come on top of it and of the drafts
+		const room = () => {
+			find();
+			return Math.max(0, this.draftRoom(sessionId) - this.listDraftFiles(sessionId).length);
+		};
+		return this.extractArchive(sessionId, { name, path, room, replaced: false }, owner);
+	}
+
+	/** Puts the files of the .zip at `path` among the draft files, all or none. `room`: how many may be added, throwing
+	 *  when the archive can no longer be extracted. `replaced`: the archive is a draft file, removed for them. */
+	private async extractArchive(sessionId: string, { name, path: archive, room, replaced }: { name: string; path: string; room: () => number; replaced: boolean }, owner?: string): Promise<DraftFile[]> {
+		const dir = this.draftDir(sessionId);
 		const maxFiles = room();
 		if (!/\.zip$/i.test(name)) refuse(`"${name}" is not a .zip archive`);
 		const { ino } = statSync(archive);
+		mkdirSync(dirname(dir), { recursive: true });
 		// "." is not allowed in a session id, so this is no chat's folder
 		const staging = mkdtempSync(join(dirname(dir), ".unzip-"));
 		const added: string[] = [];
@@ -1189,6 +1212,7 @@ export class LearnStore implements LearnStoreApi {
 			// another call or a course creation may have run meanwhile
 			if (names.length > room()) refuse(this.draftsFull(sessionId));
 			if (statSync(archive).ino !== ino) refuse(`"${name}" changed while it was being extracted; try again`);
+			mkdirSync(dir, { recursive: true });
 			const start = Date.now();
 			for (const [i, wanted] of names.entries()) {
 				let target = wanted;
@@ -1200,7 +1224,7 @@ export class LearnStore implements LearnStoreApi {
 				renameSync(staged, join(dir, target));
 				added.push(target);
 			}
-			rmSync(archive);
+			if (replaced) rmSync(archive);
 		} catch (e) {
 			for (const f of added) rmSync(join(dir, f), { force: true });
 			if (e instanceof UnzipError) return refuse(e.message);

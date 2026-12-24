@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { LearnStore } from "../src/db.ts";
 import { createLearnServer, createPlanServer, LEARN_TOOLS, learnTool, learnTools, PLAN_TOOLS, planTools, SIDE_TOOLS, TUTOR_TOOLS } from "../src/tools.ts";
 import { makePdf } from "./make-pdf.ts";
+import { makeZip } from "./zip.ts";
 import { DONT_KNOW, PLAN_MARKER_RE, widgetMarker } from "@get-ouroboros/metalearn-protocol";
 
 const homes: string[] = [];
@@ -701,4 +702,39 @@ test("show_exercise: vm_nodes are validated, vm only, stored and shown by widget
 	expect(w.payload).toMatchObject({ vmNodes: ["control", "worker"] });
 	const text = (await s.call("widget_get", { widgetId: w.id })).text;
 	expect(text).toContain("control 10.88.0.11 (k3s server), worker 10.88.0.12");
+});
+
+/** The Planner's tools for chat "lobby-1" over a fresh store. */
+function planSetup() {
+	const home = realpathSync(mkdtempSync(join(tmpdir(), "metalearn-plan-files-")));
+	homes.push(home);
+	const store = new LearnStore(home);
+	stores.push(store);
+	const tools = planTools(store, "lobby-1");
+	const call = async (name: string, args: Record<string, unknown> = {}) => {
+		const r = await tools.find((x) => x.name === name)!.handler(args as never, {});
+		return { text: r.content.map((c) => (c.type === "text" ? c.text : "")).join(""), isError: r.isError === true };
+	};
+	const create = () => {
+		store.savePlan("lobby-1", { name: "LA", goal: "PCA", target: 5, topic: "t", technical: false, subskills: subs });
+		return store.createFromPlan("lobby-1");
+	};
+	return { home, store, call, create };
+}
+
+test("plan tools: a .zip among the course's references is extracted into the attached files", async () => {
+	const { store, call, create } = planSetup();
+	const zip = makeZip([{ name: "in.md", data: "x" }]);
+	const ws = create();
+	// a note titled like the archive must not hide it
+	store.addNote(ws.id, { title: "more.zip", text: "x" });
+	store.addNote(ws.id, { title: "Ideas", text: "x" });
+	store.addFile(ws.id, { name: "more.zip", data: zip });
+	store.addFile(ws.id, { name: "old.rar", data: zip });
+	const course = (await call("plan_get")).text;
+	for (const w of ["more.zip: a .zip, extract it with archive_extract", "old.rar: an archive that can't be read here"]) expect(course).toContain(w);
+	expect((await call("archive_extract", { file: "Ideas" })).text).toContain('There is no attached file "Ideas"');
+	const out = await call("archive_extract", { file: "more.zip" });
+	for (const w of ["stays a reference", "Update course", join(store.draftDir("lobby-1"), "in.md")]) expect(out.text).toContain(w);
+	expect(store.listReferences(ws.id).filter((r) => r.kind === "file").map((r) => r.name)).toContain("more.zip");
 });
