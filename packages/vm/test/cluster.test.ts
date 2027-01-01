@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { combineNodeResults, nodeEnvScript, PREPARE_MIRROR, PREPARE_SHELL, prepareShell, prepareVm, randomToken, runOnNodes, type ClusterNode } from "../src/web/cluster.ts";
 import { APK_MAIN_REPOSITORIES, APK_MAIN_SH } from "../src/web/apk.ts";
 import { labNodes, LabSwitch } from "../src/web/net.ts";
+import { WATCH_SH } from "../src/web/shell.ts";
 import { MAX_TERMINAL_OUTPUT, type VmFeature, type VmScriptResult } from "@get-ouroboros/metalearn-protocol";
 
 const result = (ok: boolean, output: string, exitCode: number | null = ok ? 0 : 1, durationMs = 10): VmScriptResult => ({ ok, output, exitCode, durationMs });
@@ -169,9 +170,10 @@ test("prepareVm progress: the mirror and the shell are separate scripts", async 
 	await prepareVm([{ node }], undefined, [], () => {});
 	expect(node.scripts).toEqual([PREPARE_MIRROR, PREPARE_SHELL]);
 	expect(PREPARE_MIRROR).toContain("/etc/apk/repositories");
-	expect(PREPARE_SHELL).toContain("apk_main bash\n");
+	expect(PREPARE_SHELL).toContain("apk_main bash procps-ng\n");
 	expect(PREPARE_MIRROR).toContain("/etc/apk/repositories.main");
 	expect(PREPARE_SHELL).toContain("hostname alpine");
+	expect(PREPARE_SHELL).toContain(WATCH_SH);
 });
 
 /** A node that reports the steps `steps` (text, fraction) to the `onStep` of each script it runs. */
@@ -232,11 +234,11 @@ async function installsFor(names: string[], features: VmFeature[]): Promise<stri
 
 test("prepareVm: one apk call at the shell step installs bash and what the boot needs", async () => {
 	expect(await installsFor([""], [])).toEqual([PREPARE_SHELL]);
-	expect((await installsFor([""], ["git"]))[0]).toContain("apk_main bash git\n");
-	expect((await installsFor(["a", "b"], []))[0]).toContain("apk_main bash python3\n");
+	expect((await installsFor([""], ["git"]))[0]).toContain("apk_main bash procps-ng git\n");
+	expect((await installsFor(["a", "b"], []))[0]).toContain("apk_main bash procps-ng python3\n");
 	const all = await installsFor(["a", "b"], ["git", "k3s"]);
 	expect(all).toHaveLength(1);
-	expect(all[0]).toContain("apk_main bash git python3\n");
+	expect(all[0]).toContain("apk_main bash procps-ng git python3\n");
 	expect(prepareShell(["git"])).toContain("hostname alpine");
 });
 
@@ -259,5 +261,70 @@ test("PREPARE_MIRROR writes the main-only list, which the main-only install uses
 		expect(apkMain()).toBe("add --no-progress bash git\n");
 	} finally {
 		rmSync(dir, { recursive: true });
+	}
+});
+
+/** Runs WATCH_SH with a stub for /bin/watch that logs its starts and the signals it gets; `exit N` as arguments makes it exit with N. */
+async function withWatch(args: string[], use: (proc: Bun.Subprocess, logged: (lines: string[]) => Promise<void>) => Promise<void>) {
+	const dir = mkdtempSync(join(tmpdir(), "ml-watch-"));
+	const log = join(dir, "log");
+	const stub = join(dir, "stub");
+	const script = join(dir, "watch");
+	writeFileSync(log, "");
+	writeFileSync(
+		stub,
+		`#!/bin/sh
+on() { echo "$1" >> '${log}'; kill "$!" 2>/dev/null; exit 0; }
+trap 'on TERM' TERM
+trap 'on HUP' HUP
+echo "start $*" >> '${log}'
+[ "$1" = exit ] && exit "$2"
+sleep 20 &
+wait
+`,
+		{ mode: 0o755 },
+	);
+	writeFileSync(script, WATCH_SH.replaceAll("/bin/watch", stub));
+	const proc = Bun.spawn(["bash", script, ...args], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+	const lines = () => readFileSync(log, "utf8").split("\n").filter(Boolean);
+	try {
+		await use(proc, async (want) => {
+			for (let i = 0; i < 150 && lines().length < want.length; i++) await Bun.sleep(20);
+			expect(lines()).toEqual(want);
+		});
+	} finally {
+		proc.kill("SIGKILL");
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+test("WATCH_SH passes the arguments and the exit code through", async () => {
+	for (const code of [0, 3]) {
+		await withWatch(["exit", String(code), "a  b"], async (proc, logged) => {
+			expect(await proc.exited).toBe(code);
+			await logged([`start exit ${code} a  b`]);
+		});
+	}
+});
+
+test("WATCH_SH starts watch again when the terminal is resized", async () => {
+	await withWatch(["date"], async (proc, logged) => {
+		await logged(["start date"]);
+		proc.kill("SIGWINCH");
+		await logged(["start date", "TERM", "start date"]);
+		proc.kill("SIGTERM");
+		await proc.exited;
+	});
+});
+
+test("WATCH_SH ends watch before it ends itself when it is terminated or hung up", async () => {
+	for (const [signal, code] of [["TERM", 143], ["HUP", 129]] as const) {
+		await withWatch(["date"], async (proc, logged) => {
+			await logged(["start date"]);
+			proc.kill(`SIG${signal}`);
+			expect(await proc.exited).toBe(code);
+			expect(proc.signalCode).toBeNull();
+			await logged(["start date", signal]);
+		});
 	}
 });

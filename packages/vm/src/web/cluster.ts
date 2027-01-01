@@ -61,7 +61,7 @@ grep '/main$' "$f" > ${APK_MAIN_REPOSITORIES} || true
 
 /** The learner's shell (installShell), once the repositories are usable, and the host name its prompt shows: "alpine",
  *  which a multi-node exercise's lab script (labGuestScript) then replaces with the node's name. `packages` are installed
- *  in the same `apk` call as bash (prepareVm passes what the boot needs: git, python3). */
+ *  in the same `apk` call as bash and procps-ng (prepareVm passes what the boot needs: git, python3). */
 export function prepareShell(packages: readonly string[] = []): string {
 	return `set -e
 hostname alpine
@@ -69,7 +69,7 @@ echo alpine > /etc/hostname
 ${installShell(packages)}`;
 }
 
-/** prepareShell() for bash alone. */
+/** prepareShell() without extra packages. */
 export const PREPARE_SHELL = prepareShell();
 
 /** Runs `script` as root on every node at the same time, with ML_NODE and ML_NODES set, and reports one result. A single VM

@@ -30,19 +30,48 @@ export interface PtyKernel {
 	spawn(file?: string, args?: readonly string[], opts?: PtyOptions): Promise<Pty>;
 }
 
-/** Run as root once per boot, after the package repositories are usable: bash (plus `extra`, other packages the boot needs,
+/** `watch` for the learner, ahead of procps-ng's on the PATH: that one doesn't repaint after a resize, so expanding or collapsing
+ *  the terminal would leave pieces of the old screen for good. This runs it and starts it again at each new size (TERM makes it put
+ *  the screen back first). Ctrl-C is the real one's to handle: the wrapper only waits for it, so the prompt comes after the screen
+ *  is back. A TERM (`timeout 5 watch …`) or HUP goes on to it, or it would stay behind on the terminal. `<&0`: a background
+ *  command's stdin is /dev/null otherwise. */
+export const WATCH_SH = `#!/bin/bash
+trap : INT
+trap 'kill "$!" 2>/dev/null && resized=1' WINCH
+trap 'kill "$!" 2>/dev/null; wait "$!" 2>/dev/null; exit 143' TERM
+trap 'kill -HUP "$!" 2>/dev/null; wait "$!" 2>/dev/null; exit 129' HUP
+while :; do
+  resized=
+  /bin/watch "$@" <&0 &
+  while :; do
+    wait "$!"
+    st=$?
+    kill -0 "$!" 2>/dev/null || break
+  done
+  [ -n "$resized" ] || exit "$st"
+done
+`;
+
+/** Run as root once per boot, after the package repositories are usable: bash and procps-ng (plus `extra`, other packages the boot needs,
  *  so that one `apk` call, with its slow read of the package indexes, installs them all) and its rc file. Alpine's base has
- *  only busybox ash, which can't tell the page which command was typed (no history, no PS0); less, top and vi are busybox's.
+ *  only busybox ash, which can't tell the page which command was typed (no history, no PS0); less and vi are busybox's.
+ *  procps-ng is for its `watch`: busybox's prints on the normal screen without cutting the output to the terminal's height, so a
+ *  longer output scrolls its top away and adds a copy to the scrollback at every refresh (WATCH_SH wraps it). Its ps, top and
+ *  free come along.
  *  Installs from main only (see apk.ts). */
 export function installShell(extra: readonly string[] = []): string {
-	return `${APK_MAIN_SH}apk_main bash${extra.map((p) => ` ${p}`).join("")}
+	return `${APK_MAIN_SH}apk_main bash procps-ng${extra.map((p) => ` ${p}`).join("")}
 cat > ${SHELL_RC_PATH} <<'__ML_RC__'
 ${SHELL_RC}__ML_RC__
 chmod 644 ${SHELL_RC_PATH}
+mkdir -p /usr/local/bin
+cat > /usr/local/bin/watch <<'__ML_WATCH__'
+${WATCH_SH}__ML_WATCH__
+chmod 755 /usr/local/bin/watch
 `;
 }
 
-/** installShell() with bash alone. */
+/** installShell() without extra packages. */
 export const INSTALL_SHELL = installShell();
 
 /** Starts the learner's bash (as `user`, in their home, no time limit) and reports its output and each finished command. */
