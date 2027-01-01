@@ -1280,12 +1280,11 @@ function vmTerminalPanel(entry: Entry, w: Widget, st: TermState, onChange: () =>
 		const byKeyboard = e.detail === 0;
 		st.vmExpanded = !st.vmExpanded;
 		applyExpanded();
+		const term = v.state.kind === "ready" ? v.state.terms[Math.min(v.selected, Math.max(0, names.length - 1))] : undefined;
+		// Before the focus, so the cursor the browser is pointed at is inside the box's new size.
+		term?.fit();
 		if (byKeyboard) expand.focus();
-		else if (v.state.kind === "ready") v.state.terms[Math.min(v.selected, Math.max(0, names.length - 1))]?.focus();
-		// The terminal's box has a new size once the layout has settled.
-		requestAnimationFrame(() => {
-			if (v.state.kind === "ready") v.state.terms[Math.min(v.selected, Math.max(0, names.length - 1))]?.fit();
-		});
+		else term?.focus();
 	});
 
 	const paint = () => {

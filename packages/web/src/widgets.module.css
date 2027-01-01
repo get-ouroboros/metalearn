@@ -401,7 +401,9 @@ fieldset.question > legend + * { clear: both; }
    border-box (whose computed size includes the padding) would fit a row too many and hide the bottom one under overflow:hidden.
    344px + 2 x 8px padding = 360px outside, as before. */
 .termScreen { box-sizing: content-box; height: 344px; padding: 8px 10px; }
-.term .termScreen { overflow: hidden; cursor: text; }
+/* clip, not hidden: a hidden box still scrolls to a focused element, and xterm's textarea sits at the cursor. Collapsing the expanded
+   terminal shrinks this box before xterm's grid, so the box scrolled to the old cursor and stayed there, showing nothing. */
+.term .termScreen { overflow: clip; cursor: text; }
 /* a multi-node vm exercise's tabs, one per node: a segmented control in the style of the workspace panel's */
 .vmTabs { display: flex; gap: 2px; margin-top: 8px; padding: 3px; border-radius: 10px; background: var(--sunken); }
 .vmTab {
